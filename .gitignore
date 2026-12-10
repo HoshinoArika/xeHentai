@@ -47,3 +47,37 @@ runtime/
 .xeh-launcher-*.env
 
 .xeh.lock
+
+# Private overrides and credentials (public examples are separate)
+.env
+.env.*
+*.env
+*.local.*
+*.private.*
+cookie*.txt
+cookies*.json
+url*.txt
+*.pem
+*.key
+*.bundle
+*.bak
+*.backup
+/private/
+/private_backups/
+/downloads/
+/download/
+/test_artifacts/
+/acceptance/
+# Downloaded media and archives are not source assets
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.avif
+*.bmp
+*.tif
+*.tiff
+*.zip
+*.7z
+*.rar

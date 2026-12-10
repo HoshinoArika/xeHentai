@@ -216,3 +216,6 @@ GPLv3
 
 
 多链接优化：参见[后台预检查配置、实测与取消恢复](BACKGROUND_PRECHECK.zh.md)，在原入口中重叠当前下载与后续画廊的只读检查，前后台日志分开。
+
+
+公开仓库与本机 Cookie、链接、配置及别名的分离方式见[隐私说明](PRIVACY.zh.md)。首次运行请复制 config.example.py 为 config.py 并自行填写本地输入。
