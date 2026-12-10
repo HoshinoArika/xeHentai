@@ -202,3 +202,5 @@ GPLv3
 ## 本地优先校验增强
 
 继续使用原入口 xeH.py，双击 download.bat 可读取本机配置。新增图片校验、断点续传清单和本地格式转换。详见 [增强版说明](SAFE_DOWNLOAD.zh.md)。
+
+完整校验的批量进程池、SMB流水线与本地/共享实测见 [性能优化记录](PERFORMANCE_OPTIMIZATION.zh.md)。
