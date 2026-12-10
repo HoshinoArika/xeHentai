@@ -1,0 +1,96 @@
+# 统一配置、近期运行记录与画廊清理
+
+日常仍运行完整版 `download.bat`。配置集中在程序根目录 `config.py`，已有用户配置已迁移并补充中文注释；`config.example.py` 是可提交、不含凭据的示例，`xeHentai/config.py` 是项目默认值的唯一来源。完整版的解释器/源码自检、Cookie字段检查、逐链接或批量模式、终端颜色、画廊分隔、失败汇总、诊断回放和暂停结束流程仍在。简版仅作调用同一配置的参考，不再维护另一套默认值。
+
+## 配置优先级和分类
+
+优先级为：项目默认值 → 指定的用户配置 → 本次显式命令参数。`--config` 优先于 `XEH_CONFIG_FILE`，省略时查找程序根目录 `config.py`。一个完整 BAT 批次使用启动时的配置快照，旧逐 URL 子进程不会中途读到编辑后的另一套设置；下次启动生效。快照在本轮结束后删除，长期保留的有效配置记录已脱敏。
+
+| 配置分组 | 主要内容 |
+|---|---|
+| paths | 下载目录、运行记录目录、URL/Cookie/标签别名文件；配置文件中的相对路径以它所在目录为基准，支持 Windows UNC |
+| download / network | 下载与扫描线程、范围、超时、请求重试、代理 |
+| gallery_naming / name_limits | 原版 `{title}` 默认命名；自定义模板、字段补缺、ID、长度限制 |
+| image_naming | 图片命名模式、页码补零、检查已有文件名、允许自动迁移 |
+| images / archive | 原编码或转换、质量、可选 ZIP |
+| verification | full/hash/quick、串行/并行、逻辑核心、读取线程、RAM预算、进度/检查点间隔、自动资源上限 |
+| background_precheck | 后台预检查开关、窗口、独立日志、元数据有效期与网络预算 |
+| logging | 终端详细度、历史回放、最近保留轮数 |
+| cleanup | 成功后清理、原图保留策略、成功后是否留校验缓存 |
+| launcher / advanced | 原逐 URL 后备模式、顺序处理、自动更新、原会话/RPC等兼容功能 |
+
+原平铺配置键仍受支持，新分组也支持说明中的短别名；未知键和错误布尔/数值会报错，避免拼错后悄悄使用默认值。命令行 `--proxy` 替换配置中的代理列表；`--no-urls-file` 可在逐 URL 调用时排除配置的 URL 文件，防止重复提交整批链接。
+
+```powershell
+py .\xeH.py --show-config
+py .\xeH.py --config .\config.py --show-config
+py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
+```
+
+`--show-config` 显示分组有效值及来源，隐藏 Cookie、账号/密钥及代理认证；不会读取 Cookie/URL 内容、访问网络或创建下载/运行目录。帮助、版本和历史回放不受损坏的下载配置阻塞，也不计入运行轮数。旧参数、原 API 和原 `-r` 命名兼容保留。
+
+## 用户当前配置
+
+- 下载位置沿用当前 UNC 共享；旧位置在用户配置注释中保留。
+- `image_format='original'`，`make_archive=False`；目录仍使用 `{title_enriched} {compact_meta}` 与240字节/保留ID设置。
+- 图片仍为 `id-index-original`、6位页码；`check_image_names=True`、`rename_existing_images=True`。项目默认的已有文件名检查仍为 False，迁移许可为 True。
+- full / parallel / 32个逻辑核心 / 8个读取线程 / 2048 MiB预读取输入预算；后台 True、窗口3，前后台日志分开。
+- `logging.log_keep_recent_runs=10`，`cleanup.cleanup_temp_after_success=True`，`cleanup.original_backup_policy='converted-only'`，`cleanup.keep_check_cache_after_success=False`。
+- 原自定义脚本的 `auto_update='off'` 已迁入配置。
+
+原生默认的预读取预算为512 MiB；用户配置为2 GiB。预算是按需使用的压缩图片输入 RAM，不是磁盘缓存，也不包含解码后像素、进程池和操作系统缓存。接收和转换阶段本来需要的临时文件与 RAM 预读取是不同用途。
+
+## 最近10轮存在哪里
+
+数量改 `config.py` 的 `logging.log_keep_recent_runs`；路径改 `paths.runtime_dir`，当前为程序目录下的 `runtime`。
+
+```text
+runtime/runs/run-时间-随机ID/
+  run.json                    本轮类型、状态、开始/结束与退出码
+  configuration.json          已脱敏的有效配置及来源
+  launcher.log                完整BAT日志
+  foreground.log              前台完整原生日志
+  background_precheck.log      后台细节，保持独立
+  batch_result.json            批量模式汇总
+  check_report.json/html      本轮检查结果
+  check_timing.json           离线检查计时（按操作生成）
+  failed_urls.txt              失败链接
+  legacy/                     已知旧运行日志/根目录报告的迁移副本
+  work/                       运行中的短期快照与接收暂存；结束后清理
+```
+
+文件按操作生成，不保证每轮都有全部文件。一次完整 BAT 中的全部链接算一轮，旧逐 URL 模式的所有子进程也归在同一轮。成功、失败、取消的已结束轮次按结束时间保留最近10轮，仍活跃的轮次额外保留；不是10个文件，也不是10个链接。进程锁与进程创建时间共同保护活跃记录，意外退出的轮次后续识别为 aborted。只清理有本程序标记的轮次，拒绝跟随软链接/联接；权限或占用失败保留并记录警告、后续重试。
+
+已知旧 `download_script.log`、`current_run.log`、`eh.log` 等与下载根目录的检查报告，会移动到当前轮的 `legacy`，参与相同保留规则；不会扫描删除所有 `.log`/`.json`，不会动 Cookie、配置、URL、别名或自定义审计文档。旧根目录校验缓存中的未完成检查点先迁到相应画廊，再将旧缓存归入近期历史。旧 `h.json` 可能含账户/会话状态，不猜测删除。新运行的普通会话文件跟随本轮保留；显式开启旧 `save_tasks` 功能时保留兼容的运行会话，不能把它当画廊元数据索引。
+
+显式配置的外部日志路径仍受尊重，不强制搬迁；若希望全部自动轮换，保留默认日志路径。`runtime_enabled=False` 为直接 CLI 的旧布局兼容选项；完整版 BAT 始终按批次组织记录。
+
+## 什么保留在画廊，什么可以清理
+
+每个画廊的 `.xeh-manifest.json` 长期保留作品ID、URL、标题/标签/分类、页码映射、完整源名、成品/原图哈希、转换/来源信息与最新完成的校验摘要。单独移动画廊后可从其自身恢复，程序没有建立必须长期保留的作品数据库。
+
+- `.partials`：下载接收暂存。成品通过 full、页码明确、暂存哈希符合来源记录后清理；中断、未完成、内容不符或未知文件保留。
+- `.originals`：原图备份，可能有恢复转换的价值，不能一律当垃圾。`converted-only` 仅保留与成品不同的原图；原编码保存且字节完全相同的副本可删除，Manifest 的原图引用先原子改为有效成品。`always` 保留原图副本；`never` 明确放弃原图，和转换后校验原图的要求冲突时会拒绝配置。
+- 删除相同字节的原图备份后，仍可验证成品，但没有第二份独立文件用于修复介质损坏；这符合去除重复副本的目标。
+- `.convert-*`：转换暂存。正常上下文自动退出清理；崩溃残留仅在具有本程序库存标记、对应页通过 full、没有未知/链接条目时清理。旧版无归属标记的目录只报告/保留。
+- `.xeh-check-cache.json`：可再生校验数据。取消后的已验证文件检查点留在各画廊；完成且设置不保留时删除。全目录离线校验仍共用原有一个进程池，检查点按画廊保存，不在下载根目录积累大缓存。正常 full 完成后下一次 full 会重新解码，不能因清缓存优化变成 hash/quick。
+- `.xeh-name-migration.json`：尚未结束的改名事务，恢复完成前不清理。`.xeh.lock` 为1字节互斥锁文件，不是图片副本。
+
+为保留旧API独立原图副本的兼容行为，项目默认 `cleanup_temp_after_success=False`；用户配置和公开示例显式开启。普通自动清理遇到非full会deferred；离线清理始终full。
+
+清理计划先写进画廊 Manifest，再删除有明确归属的副本。取消后根据当前通过验证的成品和记录继续；多页共用原图时必须全部有效才可删除并同步所有引用。删除前重新核对文件状态，发生变化则保留。清理警告不会把有效成品误计成需要重新下载，也不降低 full 的结构/所有帧解码/哈希要求。
+
+## 离线检查旧目录和清理
+
+仍使用原 `xeH.py`，没有第二套下载入口。仅使用已有 Manifest 和本地文件，下面操作不读取 Cookie/URL 文件，不请求画廊或图片：
+
+```powershell
+# 先预览：full验证现有成品，列出可清理的文件数/字节；不写画廊、缓存或运行记录
+py .\xeH.py --cleanup-existing --gallery-id 9000053 --dry-run
+# 实施：保留独立近期记录，Manifest/恢复信息留画廊；可指定多个 --gallery-id
+py .\xeH.py --cleanup-existing --gallery-id 9000053
+# 覆盖本次下载根目录时可继续用 -d；UNC尾部避免原生argv转义歧义，使用\.
+py .\xeH.py --cleanup-existing -d "\\server\share\downloads\GalleryDownload\." --gallery-id 9000053
+```
+
+清理专用参数单独使用会提前拒绝，避免误入下载批次。预览不新建下载目录或锁文件；目录缺失时报错。离线清理强制 full，不会因其他设置为 hash 而降低删除前的验证；未完成改名先明确报告 deferred。范围下载只清理通过验证且选中的页；未知文件不会递归清空。预览也需要读文件，SMB 读取会消耗局域网流量，但不会重新下载网站图片。

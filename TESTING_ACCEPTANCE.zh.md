@@ -33,7 +33,7 @@ $repo = 'C:\path\to\xeHentai'
 $env:PYTHONPATH = $repo
 $env:PYTHONUTF8 = '1'
 $env:XEH_TEST_SMB_PARENT = '\\server\share\downloads\GalleryDownload'
-$env:XEH_TEST_LOG_ARTIFACT_DIR = Join-Path $repo 'temp_downloads\test_artifacts'
+$env:XEH_TEST_LOG_ARTIFACT_DIR = Join-Path $repo 'runtime\acceptance'
 Remove-Item Env:XEH_LOG_NATIVE_TTY -ErrorAction SilentlyContinue
 $testRun = Join-Path $env:TEMP ('xeh-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRun | Out-Null
@@ -73,3 +73,12 @@ Remove-Item Env:XEH_LOG_NATIVE_TTY
 必须有真实时间/事件证据证明后台在当前下载结束前完成，且前台接管不重复解码未变化页。检查缺目录/失效链接零图片读取、ZIP-only、表里站切换、权限/暂时错误不当成不存在、重复 URL/作品/旧目录互斥、元数据过期、配置或认证变化、变化文件 full 重查、暂停、未完成改名事务、前台优先与共享池/预算。目录负查询要固定旧时间戳重现新目录识别，不能靠 sleep 通过。后台工作进程临时错误必须允许前台本地重查而非直接补下载。
 
 真实 CLI 在后台已完成 full 小批次后取消，再新进程恢复，核对检查点、哈希、状态及失败清单；完成正常 full 后再跑须重新检查。前后台细节必须落到不同文件，完整 BAT 的批量及旧逐 URL、真实 SMB、真实 TTY 颜色继续验收。性能区分真实目录查找、现有文件检查和受控下载窗口，不能把固定窗口模拟值称为真实网络下载速度，不重新下载用户图片。详见 BACKGROUND_PRECHECK.zh.md。
+
+
+## 统一配置、轮次保留与副本清理验收
+
+新增 `test_unified_config_cleanup.py`。测试隔离配置，原套件可设置 `XEH_CONFIG_FILE` 指向临时文件 `CONFIG = {"advanced": {"runtime_enabled": False}}`，保持旧 API 布局断言；实际 BAT 验收创建自己的分组配置并开启新布局，不能通过关闭统一配置绕过接线检查。
+
+必须检查：默认/分组/旧平铺/CLI优先级与来源、代理覆盖、无效配置提前失败、预览和帮助零副作用；完整批次及旧子进程计一轮、10轮+活跃轮、按结束时间轮换、损坏/非归属记录保留、短期快照结束即清理；本地及真实SMB的成品哈希不变、同字节副本/转换原图策略、ZIP无重复成员、未知/空/损坏/变化文件保留、范围/共享源图所有者、清理删除中断后新进程恢复。全目录检查取消后的检查点必须在画廊内，正常full结束后再跑必须重新检查。
+
+真实用户文件先dry-run再实施，仅清理已通过full与哈希归属确认的副本；不推断可删除未知文件，不下载图片。取消故障在现有图片的隔离副本上，通过原入口新进程验证；不能拿直接调用 clean 成功代替 CLI 恢复证据。诊断产物放程序运行目录，不放下载根目录。有限轮次内可保留近期报告，长期库信息以画廊 Manifest 为准。
