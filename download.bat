@@ -12,7 +12,7 @@ REM ============================================================
 REM Script Version
 REM ============================================================
 
-set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+IMAGENAMES-20261210"
+set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+IMAGENAMES-20261210-CONFIG2"
 
 
 REM ============================================================
@@ -52,14 +52,40 @@ set "TIMEOUT=30"
 REM Japanese title
 set "JPN_TITLE=True"
 
-REM False = page-order names (000001.ext); True = source filenames, which may sort differently.
+REM ============================================================
+REM 图片文件名配置：只控制图片文件，不改变画廊文件夹名称。
+REM ============================================================
+
+REM 旧版兼容配置。已指定下面的 IMAGE_FILENAME_MODE 时，以新配置为准。
 set "RENAME_ORIGINAL=False"
-REM Explicit image naming overrides RENAME_ORIGINAL; page index is gallery page order.
-set "IMAGE_NAME_MODE=id-index-original"
-set "IMAGE_INDEX_WIDTH=6"
-REM Project default is False. This custom launcher inspects and migrates existing names.
-set "CHECK_IMAGE_NAMES=True"
-set "RENAME_EXISTING_IMAGES=True"
+
+REM 图片文件名规则：新下载图片按此命名；已有图片也以此作为检查目标。
+REM page              = 补零页码，例如 000010.webp
+REM original          = 原文件名，例如 picture.webp；不保证名称排序对应画廊页序
+REM id-index-original = 作品ID_补零页码_原文件名，例如 9000050_000010_picture.webp
+REM 原文件名沿用下载器记录；非法字符会清理，超长按后面的长度配置处理。
+REM 本脚本使用 id-index-original；程序未指定规则时仍兼容旧版 RENAME_ORIGINAL 行为。
+set "IMAGE_FILENAME_MODE=id-index-original"
+
+REM 页码最少位数：6 表示 000001、000002、000010；不足位数在前面补 0。
+REM 使用画廊真实页码，不是下载完成顺序；总页数位数更大时整画廊统一扩宽。
+REM 推荐保持 6。此配置不控制作品 ID 的位数，也不改变原文件名中的数字。
+set "IMAGE_PAGE_NUMBER_DIGITS=6"
+
+REM 是否检查已有图片的文件名：True=检查，False=不检查且不自动改已有名称。
+REM 只检查文件名是否符合上面的规则；图片内容完整性仍按 VERIFY_LEVEL 校验。
+REM 程序默认 False；你的自定义脚本在这里开启为 True。
+REM 关闭后仍复用有效已有图片，不会仅因为名称不同而重新下载。
+set "CHECK_EXISTING_IMAGE_FILENAMES=True"
+
+REM 是否自动重命名已有图片：仅上面的文件名检查为 True 时生效。
+REM True=检查后实际改名；False=只报告待改名数量，不改已有文件。
+REM 此开关不控制新下载图片；新图片始终按 IMAGE_FILENAME_MODE 命名。
+REM 只迁移内容校验通过、页码映射明确的图片；不猜顺序、不覆盖不明文件。
+REM 程序默认 True；你的脚本也开启。重启时会先恢复上次未完成的改名事务。
+REM 常用组合：检查 False=保留已有名称；检查 True + 自动改名 False=只检查。
+REM 当前组合：检查 True + 自动改名 True=检查并迁移已有图片。
+set "AUTO_RENAME_EXISTING_IMAGES=True"
 
 REM False = keep folder
 REM True  = ZIP after download
@@ -510,8 +536,8 @@ REM Append a dot component so a trailing backslash cannot escape the closing quo
 -d "%OUTPUT_DIR%\." ^
 -j %JPN_TITLE% ^
 -r %RENAME_ORIGINAL% ^
---image-name-mode %IMAGE_NAME_MODE% --image-index-width %IMAGE_INDEX_WIDTH% ^
---check-image-names %CHECK_IMAGE_NAMES% --rename-existing-images %RENAME_EXISTING_IMAGES% ^
+--image-name-mode %IMAGE_FILENAME_MODE% --image-index-width %IMAGE_PAGE_NUMBER_DIGITS% ^
+--check-image-names %CHECK_EXISTING_IMAGE_FILENAMES% --rename-existing-images %AUTO_RENAME_EXISTING_IMAGES% ^
 -a %ARCHIVE% ^
 --image-format %IMAGE_FORMAT% ^
 --gallery-name "%GALLERY_NAME%" --gallery-name-conflict %GALLERY_NAME_CONFLICT% ^
@@ -654,8 +680,8 @@ echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress f
 -d "%OUTPUT_DIR%\." ^
 -j %JPN_TITLE% ^
 -r %RENAME_ORIGINAL% ^
---image-name-mode %IMAGE_NAME_MODE% --image-index-width %IMAGE_INDEX_WIDTH% ^
---check-image-names %CHECK_IMAGE_NAMES% --rename-existing-images %RENAME_EXISTING_IMAGES% ^
+--image-name-mode %IMAGE_FILENAME_MODE% --image-index-width %IMAGE_PAGE_NUMBER_DIGITS% ^
+--check-image-names %CHECK_EXISTING_IMAGE_FILENAMES% --rename-existing-images %AUTO_RENAME_EXISTING_IMAGES% ^
 -a %ARCHIVE% ^
 --image-format %IMAGE_FORMAT% ^
 --gallery-name "%GALLERY_NAME%" --gallery-name-conflict %GALLERY_NAME_CONFLICT% ^

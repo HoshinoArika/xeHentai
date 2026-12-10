@@ -2,25 +2,40 @@
 
 ## 配置与默认值
 
-所有功能继续使用原 xeH.py / xeH 和完整版 download.bat。原图片格式、full 校验、归档开关、范围下载、原逐 URL 模式及日志布局保留。
+所有功能继续使用原 xeH.py / xeH 和完整版 download.bat。
+
+2026-12-10 配置名称说明：本轮仅优化 BAT 中实际编辑的变量名称并增加中文注释；命令行参数和 Python 配置键继续兼容原名称，功能与默认值不变。原图片格式、full 校验、归档开关、范围下载、原逐 URL 模式及日志布局保留。
 
 | 设置 | 项目默认 | 示例配置的完整版 download.bat |
 |---|---|---|
-| image_name_mode / IMAGE_NAME_MODE | None，沿用原 -r/rename_ori | id-index-original |
-| image_index_width / IMAGE_INDEX_WIDTH | 6 | 6 |
-| check_image_names / CHECK_IMAGE_NAMES | False，关闭已有文件名检查 | True |
-| rename_existing_images / RENAME_EXISTING_IMAGES | True，检查开启后允许迁移 | True |
+| image_name_mode / IMAGE_FILENAME_MODE | None，沿用原 -r/rename_ori | id-index-original |
+| image_index_width / IMAGE_PAGE_NUMBER_DIGITS | 6 | 6 |
+| check_image_names / CHECK_EXISTING_IMAGE_FILENAMES | False，关闭已有文件名检查 | True |
+| rename_existing_images / AUTO_RENAME_EXISTING_IMAGES | True，检查开启后允许迁移 | True |
 
 ```bat
-set "IMAGE_NAME_MODE=id-index-original"
-set "IMAGE_INDEX_WIDTH=6"
-set "CHECK_IMAGE_NAMES=True"
-set "RENAME_EXISTING_IMAGES=True"
+set "IMAGE_FILENAME_MODE=id-index-original"
+set "IMAGE_PAGE_NUMBER_DIGITS=6"
+set "CHECK_EXISTING_IMAGE_FILENAMES=True"
+set "AUTO_RENAME_EXISTING_IMAGES=True"
 ```
 
-已有图片的内容校验不受 CHECK_IMAGE_NAMES 影响，仍由 verify_images/verify_level 控制。False 只关闭额外的文件名检查及自动迁移，不会因名称不同重新下载；True + RENAME_EXISTING_IMAGES=False 只检查并报告待迁移数。新下载图片始终使用当前命名规则。简版保留 page/检查关闭供参考。
+已有图片的内容校验不受 CHECK_EXISTING_IMAGE_FILENAMES 影响，仍由 verify_images/verify_level 控制。False 只关闭额外的文件名检查及自动迁移，不会因名称不同重新下载；True + AUTO_RENAME_EXISTING_IMAGES=False 只检查并报告待迁移数。新下载图片始终使用当前命名规则。简版保留 page/检查关闭供参考。
 
 显式 --image-name-mode 优先于旧 -r；不指定时保持旧行为。page 为补零页码，original 为源文件名，id-index-original 为作品 ID_页码_源文件名。新显式命名/迁移依赖 verify_images=True 和清单，以保证恢复安全；旧的 verify_images=False + -r 路径仍保留，检测到未完成迁移时拒绝继续旧路径写入并要求先恢复。
+
+## 脚本变量名称对照与开关组合
+
+| 旧 BAT 变量 | 当前 BAT 变量 | 含义 |
+|---|---|---|
+| `IMAGE_NAME_MODE` | `IMAGE_FILENAME_MODE` | 新图片命名方式，以及已有图片的目标规则 |
+| `IMAGE_INDEX_WIDTH` | `IMAGE_PAGE_NUMBER_DIGITS` | 画廊页码最少位数，不是作品 ID 位数 |
+| `CHECK_IMAGE_NAMES` | `CHECK_EXISTING_IMAGE_FILENAMES` | 是否检查已有图片的文件名，不是内容校验开关 |
+| `RENAME_EXISTING_IMAGES` | `AUTO_RENAME_EXISTING_IMAGES` | 检查后是否实际改名，不控制新图片 |
+
+检查 False：保留已有名称；检查 True + 自动改名 False：只检查并报告；两者 True：检查并迁移。新图片始终按命名方式处理，已有有效图片不因名称不同而重下。未完成迁移恢复仍按原安全规则执行。
+
+这些名称只用于 BAT 配置区及变量引用。底层继续使用 --image-name-mode、--image-index-width、--check-image-names、--rename-existing-images；Python 的 image_name_mode、image_index_width、check_image_names、rename_existing_images 不变，旧命令和旧 Python 配置仍可用。不要在脚本中另加旧 BAT 变量来覆盖新项，应直接编辑新的四项。
 
 ## 名称与页序
 
