@@ -1,0 +1,17 @@
+{
+  "artist": {
+    "example artist": [
+      "示例作者"
+    ]
+  },
+  "group": {
+    "example circle": [
+      "示例社团"
+    ]
+  },
+  "parody": {
+    "example series": [
+      "示例作品"
+    ]
+  }
+}

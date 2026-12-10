@@ -1,0 +1,26 @@
+@echo off
+REM Optional simplified reference. Main launcher: download.bat
+setlocal
+cd /d "%~dp0"
+chcp 65001 >nul
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+REM Previous download directory (preserved; inactive):
+REM set "OUTPUT_DIR=\\server\share\Comics\GalleryDownload"
+set "OUTPUT_DIR=%~dp0temp_downloads"
+set "PROXY=socks5h://127.0.0.1:1080"
+set "FORMAT=original"
+REM Verification settings, independent of download THREADS.
+REM serial requires VERIFY_CORES=1; parallel accepts available logical CPUs.
+set "VERIFY_MODE=parallel"
+set "VERIFY_CORES=8"
+set "VERIFY_LEVEL=full"
+set "VERIFY_ORIGINALS=False"
+
+REM -a False: keep folders; do not create ZIP.
+py -u xeH.py -d "%OUTPUT_DIR%\." --urls-file "%~dp0urls.txt" --cookie-file "%~dp0cookie.txt" -p "%PROXY%" --proxy-image --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% --image-format "%FORMAT%" -a False -r False --auto-update off --timeout 30
+set "RESULT=%ERRORLEVEL%"
+echo.
+echo Exit code: %RESULT%  (0=all galleries verified, 1=failed or unconfirmed)
+pause
+exit /b %RESULT%

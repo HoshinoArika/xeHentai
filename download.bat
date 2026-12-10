@@ -1,0 +1,678 @@
+@echo off
+setlocal DisableDelayedExpansion
+cd /d "%~dp0"
+chcp 65001 >nul
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
+title xeHentai Python Batch Downloader
+
+
+REM ============================================================
+REM Script Version
+REM ============================================================
+
+set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1"
+
+
+REM ============================================================
+REM Configuration
+REM ============================================================
+
+REM Prefer local venv; otherwise resolve the installed Python using py
+set "PYTHON=%~dp0.venv\Scripts\python.exe"
+if not exist "%PYTHON%" for /f "delims=" %%P in ('py -c "import sys; print(sys.executable)" 2^>nul') do set "PYTHON=%%P"
+
+REM xeHentai source entry
+set "XEH=%~dp0xeH.py"
+
+REM URL list
+set "URL_FILE=%~dp0urls.txt"
+
+REM Cookie file
+set "COOKIE_FILE=%~dp0cookie.txt"
+
+REM Download directory
+REM SMB shares: use Windows UNC paths, for example:
+set "OUTPUT_DIR=\\server\share\downloads\GalleryDownload\"
+REM Previous download directory (preserved; inactive):
+REM set "OUTPUT_DIR=\\server\share\Comics\GalleryDownload"
+rem set "OUTPUT_DIR=%~dp0temp_downloads"
+
+REM Proxy
+REM Use the SAME proxy type that worked in your successful test.
+set "PROXY=socks5h://127.0.0.1:1080"
+
+REM Download threads
+set "THREADS=5"
+
+REM Timeout
+set "TIMEOUT=30"
+
+REM Japanese title
+set "JPN_TITLE=True"
+
+REM Original filenames
+set "RENAME_ORIGINAL=False"
+
+REM False = keep folder
+REM True  = ZIP after download
+set "ARCHIVE=False"
+
+REM Keep downloaded encoding; no conversion
+set "IMAGE_FORMAT=original"
+
+REM Original title first; fill missing creators and append separately boxed metadata.
+REM Suffix example: [9000067] [DJ] [43p]
+REM Program default remains {title}; these are this launcher's custom settings.
+set "GALLERY_NAME={title_enriched} {compact_meta}"
+set "GALLERY_NAME_CONFLICT=error"
+set "NAME_LIST_SEPARATOR=、"
+set "NAME_MAX_VALUES=0"
+set "NAME_ALIASES_FILE=%~dp0naming_aliases.json"
+REM Limits include UTF-8 bytes per name and UTF-16 units per full path.
+set "NAME_TRUNCATE=True"
+set "NAME_TRUNCATE_MODE=keep-id"
+set "DIR_NAME_MAX_UTF8_BYTES=240"
+set "FILE_NAME_MAX_UTF8_BYTES=240"
+set "PATH_MAX_UTF16_UNITS=240"
+REM Verification settings, independent of download THREADS.
+REM serial requires VERIFY_CORES=1; parallel accepts available logical CPUs.
+set "VERIFY_MODE=parallel"
+set "VERIFY_CORES=32"
+set "VERIFY_LEVEL=full"
+set "VERIFY_ORIGINALS=False"
+
+
+
+REM ============================================================
+REM Internal Files
+REM ============================================================
+
+set "SCRIPT_LOG=%~dp0download_script.log"
+set "RUN_LOG=%~dp0current_run.log"
+set "FAILED_FILE=%~dp0failed_urls.txt"
+set "DEBUG_HTML=%~dp0debug.htm"
+
+set "URL_COUNT=0"
+set "CURRENT_INDEX=0"
+set "FAILED_COUNT=0"
+set "FATAL_ERROR=0"
+
+
+REM ============================================================
+REM Header
+REM ============================================================
+
+echo.
+echo ============================================================
+echo xeHentai Python Batch Downloader
+echo Script Version: %SCRIPT_VERSION%
+echo ============================================================
+echo.
+
+
+>>"%SCRIPT_LOG%" echo.
+>>"%SCRIPT_LOG%" echo ============================================================
+>>"%SCRIPT_LOG%" echo NEW RUN
+>>"%SCRIPT_LOG%" echo Script Version: %SCRIPT_VERSION%
+>>"%SCRIPT_LOG%" echo Date: %DATE%
+>>"%SCRIPT_LOG%" echo Time: %TIME%
+>>"%SCRIPT_LOG%" echo ============================================================
+
+
+REM ============================================================
+REM Check Python
+REM ============================================================
+
+if not exist "%PYTHON%" (
+    call :FATAL "Python executable not found; check py installation"
+    echo.
+    echo Expected:
+    echo   "%PYTHON%"
+    goto :FINISH
+)
+
+echo [OK] Python interpreter found.
+
+
+REM ============================================================
+REM Check xeH.py
+REM ============================================================
+
+if not exist "%XEH%" (
+    call :FATAL "xeH.py not found"
+    echo.
+    echo Expected:
+    echo   "%XEH%"
+    goto :FINISH
+)
+
+echo [OK] xeH.py found.
+
+
+REM ============================================================
+REM Test Version
+REM ============================================================
+
+echo.
+echo Testing xeHentai...
+echo.
+
+"%PYTHON%" "%XEH%" --version
+
+if errorlevel 1 (
+    call :FATAL "xeHentai source test failed"
+    goto :FINISH
+)
+
+
+REM ============================================================
+REM Check urls.txt
+REM ============================================================
+
+if not exist "%URL_FILE%" (
+    type nul >"%URL_FILE%"
+
+    call :FATAL "urls.txt not found"
+
+    echo.
+    echo An empty urls.txt has been created.
+    echo Add one Gallery URL per line.
+    echo.
+
+    goto :FINISH
+)
+
+
+REM ============================================================
+REM Check cookie.txt
+REM ============================================================
+
+if not exist "%COOKIE_FILE%" (
+    type nul >"%COOKIE_FILE%"
+
+    call :FATAL "cookie.txt not found"
+
+    echo.
+    echo Put your Cookie on ONE line:
+    echo.
+    echo ipb_member_id=XXXXX; ipb_pass_hash=XXXXX; igneous=XXXXX
+    echo.
+
+    goto :FINISH
+)
+
+
+for %%A in ("%COOKIE_FILE%") do set "COOKIE_SIZE=%%~zA"
+
+if "%COOKIE_SIZE%"=="0" (
+    call :FATAL "cookie.txt is empty"
+    goto :FINISH
+)
+
+
+REM ============================================================
+REM Cookie Debug
+REM ============================================================
+
+echo.
+echo ============================================================
+echo Cookie Debug
+echo ============================================================
+echo.
+
+echo Cookie file:
+echo   %COOKIE_FILE%
+echo.
+
+echo Cookie file size:
+echo   %COOKIE_SIZE% bytes
+echo.
+
+
+set "COOKIE_BAD="
+
+findstr /I /C:"ipb_member_id=" "%COOKIE_FILE%" >nul 2>&1
+if errorlevel 1 (
+    echo [MISSING] ipb_member_id
+    set "COOKIE_BAD=1"
+) else (
+    echo [OK]      ipb_member_id
+)
+
+findstr /I /C:"ipb_pass_hash=" "%COOKIE_FILE%" >nul 2>&1
+if errorlevel 1 (
+    echo [MISSING] ipb_pass_hash
+    set "COOKIE_BAD=1"
+) else (
+    echo [OK]      ipb_pass_hash
+)
+
+findstr /I /C:"igneous=" "%COOKIE_FILE%" >nul 2>&1
+if errorlevel 1 (
+    echo [MISSING] igneous
+    set "COOKIE_BAD=1"
+) else (
+    echo [OK]      igneous
+)
+
+if defined COOKIE_BAD (
+    call :FATAL "Required Cookie fields are missing"
+    goto :FINISH
+)
+
+
+REM ============================================================
+REM Load Cookie
+REM ============================================================
+
+set "COOKIE="
+set /p "COOKIE="<"%COOKIE_FILE%"
+
+if not defined COOKIE (
+    call :FATAL "Failed to read cookie.txt"
+    goto :FINISH
+)
+
+
+REM ============================================================
+REM Create Download Directory
+REM ============================================================
+
+if not exist "%OUTPUT_DIR%" (
+    mkdir "%OUTPUT_DIR%" >>"%SCRIPT_LOG%" 2>&1
+)
+
+if not exist "%OUTPUT_DIR%" (
+    call :FATAL "Failed to create Downloads directory"
+    goto :FINISH
+)
+
+
+REM ============================================================
+REM Clear Previous Failed List
+REM ============================================================
+
+if exist "%FAILED_FILE%" (
+    del /q "%FAILED_FILE%" >nul 2>&1
+)
+
+
+REM ============================================================
+REM Configuration
+REM ============================================================
+
+echo.
+echo ============================================================
+echo Configuration
+echo ============================================================
+echo.
+
+echo Python:
+echo   %PYTHON%
+echo.
+
+echo xeHentai:
+echo   %XEH%
+echo.
+
+echo Proxy:
+echo   %PROXY%
+echo.
+
+echo URL File:
+echo   %URL_FILE%
+echo.
+
+echo Output:
+echo   %OUTPUT_DIR%
+echo.
+
+echo Threads:
+echo   %THREADS%
+echo.
+
+echo Timeout:
+echo   %TIMEOUT%
+echo.
+
+echo Archive:
+echo   %ARCHIVE%
+echo.
+
+
+REM ============================================================
+REM Count URLs
+REM ============================================================
+
+for /f "usebackq delims= eol=#" %%U in ("%URL_FILE%") do (
+    call :COUNT_URL
+)
+
+if "%URL_COUNT%"=="0" (
+    call :FATAL "urls.txt contains no URLs"
+    goto :FINISH
+)
+
+echo Found %URL_COUNT% URL(s).
+echo.
+
+
+REM ============================================================
+REM Start Downloads
+REM ============================================================
+
+echo ============================================================
+echo Starting Downloads
+echo ============================================================
+
+for /f "usebackq delims= eol=#" %%U in ("%URL_FILE%") do (
+    call :DOWNLOAD_ONE "%%U"
+)
+
+
+REM ============================================================
+REM Summary
+REM ============================================================
+
+set /a SUCCESS_COUNT=URL_COUNT-FAILED_COUNT
+
+echo.
+echo ============================================================
+echo Download Summary
+echo ============================================================
+echo.
+
+echo Total:
+echo   %URL_COUNT%
+echo.
+
+echo Successful:
+echo   %SUCCESS_COUNT%
+echo.
+
+echo Failed:
+echo   %FAILED_COUNT%
+echo.
+
+
+if exist "%FAILED_FILE%" (
+    echo Failed URLs:
+    echo.
+    type "%FAILED_FILE%"
+    echo.
+    echo Saved to:
+    echo   "%FAILED_FILE%"
+    echo.
+)
+
+goto :FINISH
+
+
+
+REM ============================================================
+REM Count URL
+REM ============================================================
+
+:COUNT_URL
+
+set /a URL_COUNT+=1
+exit /b
+
+
+
+REM ============================================================
+REM Download One Gallery
+REM ============================================================
+
+:DOWNLOAD_ONE
+
+set "THIS_URL=%~1"
+set /a CURRENT_INDEX+=1
+
+echo.
+echo.
+echo ============================================================
+echo [DOWNLOAD %CURRENT_INDEX%/%URL_COUNT%]
+echo.
+echo %THIS_URL%
+echo.
+echo ============================================================
+echo.
+
+
+>>"%SCRIPT_LOG%" echo.
+>>"%SCRIPT_LOG%" echo ------------------------------------------------------------
+>>"%SCRIPT_LOG%" echo DOWNLOAD %CURRENT_INDEX%/%URL_COUNT%
+>>"%SCRIPT_LOG%" echo URL: %THIS_URL%
+>>"%SCRIPT_LOG%" echo Date: %DATE% %TIME%
+>>"%SCRIPT_LOG%" echo ------------------------------------------------------------
+
+
+REM Remove previous per-task log/debug
+
+if exist "%RUN_LOG%" (
+    del /q "%RUN_LOG%" >nul 2>&1
+)
+
+if exist "%DEBUG_HTML%" (
+    del /q "%DEBUG_HTML%" >nul 2>&1
+)
+
+
+REM ============================================================
+REM Run xeHentai Source
+REM ============================================================
+REM Boolean CLI parsing is fixed; ARCHIVE=False now works.
+REM Append a dot component so a trailing backslash cannot escape the closing quote.
+
+"%PYTHON%" -u "%XEH%" ^
+--cookie-file "%COOKIE_FILE%" ^
+-p "%PROXY%" ^
+--proxy-image ^
+-d "%OUTPUT_DIR%\." ^
+-j %JPN_TITLE% ^
+-r %RENAME_ORIGINAL% ^
+-a %ARCHIVE% ^
+--image-format %IMAGE_FORMAT% ^
+--gallery-name "%GALLERY_NAME%" --gallery-name-conflict %GALLERY_NAME_CONFLICT% ^
+--name-list-separator "%NAME_LIST_SEPARATOR%" --name-max-values %NAME_MAX_VALUES% --name-aliases-file "%NAME_ALIASES_FILE%" ^
+--name-truncate %NAME_TRUNCATE% --name-truncate-mode %NAME_TRUNCATE_MODE% ^
+--dir-name-max-utf8-bytes %DIR_NAME_MAX_UTF8_BYTES% --file-name-max-utf8-bytes %FILE_NAME_MAX_UTF8_BYTES% --path-max-utf16-units %PATH_MAX_UTF16_UNITS% ^
+--verify-images True ^
+--verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
+-t %THREADS% ^
+--timeout %TIMEOUT% ^
+--auto-update off ^
+-l "%RUN_LOG%" ^
+"%THIS_URL%"
+
+set "XEH_EXIT=%ERRORLEVEL%"
+set "TASK_FAILED=0"
+
+REM Startup errors (for example argument parsing) can occur before the logger opens.
+if not "%XEH_EXIT%"=="0" if not exist "%RUN_LOG%" (
+    echo [ERROR] xeHentai exited before creating the task log. See the terminal error above.
+    >>"%SCRIPT_LOG%" echo [ERROR] xeHentai exited before log creation. ExitCode=%XEH_EXIT%
+    >>"%SCRIPT_LOG%" echo OutputDirectory="%OUTPUT_DIR%"
+)
+
+
+REM ============================================================
+REM Check Exit Code
+REM ============================================================
+
+if not "%XEH_EXIT%"=="0" (
+    set "TASK_FAILED=1"
+)
+
+
+REM ============================================================
+REM Check xeHentai Log
+REM ============================================================
+
+if exist "%RUN_LOG%" (
+
+    findstr /C:"ERROR -" "%RUN_LOG%" >nul 2>&1
+
+    if not errorlevel 1 (
+        set "TASK_FAILED=1"
+    )
+
+    >>"%SCRIPT_LOG%" echo.
+    >>"%SCRIPT_LOG%" echo ----- xeHentai Task Log -----
+    type "%RUN_LOG%" >>"%SCRIPT_LOG%"
+    >>"%SCRIPT_LOG%" echo ----- End xeHentai Task Log -----
+)
+
+
+if "%TASK_FAILED%"=="1" (
+    goto :DOWNLOAD_FAILED
+)
+
+goto :DOWNLOAD_SUCCESS
+
+
+
+REM ============================================================
+REM Failed
+REM ============================================================
+
+:DOWNLOAD_FAILED
+
+set /a FAILED_COUNT+=1
+
+echo.
+echo ============================================================
+echo [FAILED]
+echo.
+echo %THIS_URL%
+echo.
+echo ============================================================
+echo.
+
+>>"%FAILED_FILE%" echo %THIS_URL%
+
+>>"%SCRIPT_LOG%" echo [FAILED] %THIS_URL%
+>>"%SCRIPT_LOG%" echo ExitCode=%XEH_EXIT%
+
+
+if exist "%RUN_LOG%" (
+    echo Historical WARN/ERROR replay for the finished task - NOT new live events:
+    echo.
+    findstr /C:"WARN -" /C:"ERROR -" "%RUN_LOG%"
+    echo End historical replay. The next URL, if any, starts a new download process.
+    echo.
+)
+
+
+if exist "%DEBUG_HTML%" (
+    echo debug.htm generated:
+    echo.
+    echo   "%DEBUG_HTML%"
+    echo.
+)
+
+exit /b
+
+
+
+REM ============================================================
+REM Success
+REM ============================================================
+
+:DOWNLOAD_SUCCESS
+
+echo.
+echo ============================================================
+echo [DONE]
+echo.
+echo %THIS_URL%
+echo.
+echo ============================================================
+echo.
+
+>>"%SCRIPT_LOG%" echo [DONE] %THIS_URL%
+
+exit /b
+
+
+
+REM ============================================================
+REM Fatal Error
+REM ============================================================
+
+:FATAL
+
+set "FATAL_ERROR=1"
+
+echo.
+echo ============================================================
+echo [FATAL ERROR]
+echo ============================================================
+echo.
+echo %~1
+echo.
+
+>>"%SCRIPT_LOG%" echo.
+>>"%SCRIPT_LOG%" echo [FATAL ERROR]
+>>"%SCRIPT_LOG%" echo Date: %DATE% %TIME%
+>>"%SCRIPT_LOG%" echo Message: %~1
+
+exit /b
+
+
+
+REM ============================================================
+REM Finish
+REM ============================================================
+
+:FINISH
+
+echo.
+echo.
+echo ============================================================
+echo Script Finished
+echo ============================================================
+echo.
+
+if "%FATAL_ERROR%"=="1" (
+    echo Result:
+    echo   STOPPED BECAUSE OF AN ERROR
+) else if not "%FAILED_COUNT%"=="0" (
+    echo Result:
+    echo   FINISHED WITH FAILED TASKS
+) else (
+    echo Result:
+    echo   FINISHED
+)
+
+echo.
+
+echo Downloads:
+echo   "%OUTPUT_DIR%"
+echo.
+
+echo Script Log:
+echo   "%SCRIPT_LOG%"
+echo.
+
+if exist "%FAILED_FILE%" (
+    echo Failed URLs:
+    echo   "%FAILED_FILE%"
+    echo.
+)
+
+echo ============================================================
+echo Press any key to exit.
+echo ============================================================
+echo.
+
+pause >nul
+
+REM Return failure to callers when any gallery failed.
+set "FINAL_EXIT=0"
+if "%FATAL_ERROR%"=="1" set "FINAL_EXIT=1"
+if not "%FAILED_COUNT%"=="0" set "FINAL_EXIT=1"
+endlocal & exit /b %FINAL_EXIT%
