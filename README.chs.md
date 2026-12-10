@@ -206,3 +206,5 @@ GPLv3
 完整校验的批量进程池、SMB流水线与本地/共享实测见 [性能优化记录](PERFORMANCE_OPTIMIZATION.zh.md)。
 
 大型动态WEBP的RAM预算、5秒进度和本地/SMB实测见[动画校验记录](ANIMATION_VERIFICATION.zh.md)。
+
+日志、原入口断点续检及手动取消后的恢复实测与修复见[全面复查记录](CANCELLATION_REVIEW.zh.md)。
