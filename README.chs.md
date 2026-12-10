@@ -210,3 +210,6 @@ GPLv3
 日志、原入口断点续检及手动取消后的恢复实测与修复见[全面复查记录](CANCELLATION_REVIEW.zh.md)。
 
 日志等级、阶段、历史颜色与文件排序见[日志视图记录](LOGGING_REVIEW.zh.md)；贡献与修改前阅读[验收要求](TESTING_ACCEPTANCE.zh.md)。
+
+
+增强版图片命名：参见[图片命名与已有文件迁移](IMAGE_NAMING.zh.md)，支持作品 ID + 补零页码 + 原文件名，以及下载前可选的本地迁移。
