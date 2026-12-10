@@ -451,7 +451,7 @@ class Task(object):
                         stored = set(archive.namelist())
                     cache = {'.partials/%06d.part' % int(k) for k in self._verification['pages']}
                     extras = [file for file in folder.rglob('*') if file.is_file()
-                              and file.relative_to(folder).as_posix() not in stored | cache | {'.xehdone'}]
+                              and file.relative_to(folder).as_posix() not in stored | cache | {'.xehdone','.xeh-check-cache.json'}]
                     if extras:
                         self.logger.warning('ZIP verified; retained source folder because extra files are not in the ZIP')
                     else:

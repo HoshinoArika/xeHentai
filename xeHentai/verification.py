@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from .integrity import (MANIFEST, atomic_json, find_gallery, inspect_image,
                         legacy_pages, local_path, store_image, verify_manifest,
@@ -14,12 +15,18 @@ from .check_engine import VerificationSession
 def get_session(task):
     if not hasattr(task, '_verifier'):
         task._verifier = VerificationSession(task.config,
-            Path(task.config['dir']) / '.xeh-check-cache.json', task.logger.info)
+            Path(task.get_fpath()) / '.xeh-check-cache.json', task.logger.info,
+            runtime=getattr(task,'_verification_runtime',None))
+        elapsed=getattr(task,'_directory_seconds',0.)
+        task._verifier.stats['directory_seconds']+=elapsed
+        task._verifier.started-=elapsed
+        task._directory_seconds=0.
     return task._verifier
 
 
 def folder_for(task):
     if not hasattr(task, '_verified_path'):
+        started=time.perf_counter()
         from .naming import gallery_path
         meta = dict(task.meta, gid=str(task.gid), url=task.url)
         root = Path(task.config['dir']).resolve()
@@ -33,6 +40,7 @@ def folder_for(task):
         task._naming_decision = decision
         task.logger.info('Gallery naming: %s -> %s' % (decision['template'],task._verified_path))
         if decision.get('truncated'): task.logger.warning('Gallery name truncated; complete name retained in manifest')
+        task._directory_seconds=time.perf_counter()-started
     return task._verified_path
 
 
@@ -48,6 +56,7 @@ def selected(task, fid):
 
 
 def scan(task):
+    preparation_started=time.perf_counter()
     from .const import TASK_STATE_FINISHED
     folder = Path(task.get_fpath())
     folder.mkdir(parents=True, exist_ok=True)
@@ -95,7 +104,11 @@ def scan(task):
     data['naming'] = getattr(task,'_naming_decision',{})
     data.setdefault('known_files', {}).update({k: v['file'] for k, v in data['pages'].items()})
     task._verification = data
+    preparation=max(0.,time.perf_counter()-preparation_started-getattr(task,'_directory_seconds',0.))
+    created=not hasattr(task,'_verifier')
     session = get_session(task)
+    session.stats['preparation_seconds']+=preparation
+    if created:session.started-=preparation
     good, errors = verify_manifest(folder, data, inspector=session)
     if task.config.get('download_ori'):
         for key, item in list(good.items()):
@@ -254,6 +267,7 @@ def finish(task):
     task._verification.update(pages=good, errors=errors, complete=not errors,
                               selected_complete=True, download_range=task.config.get('download_range'))
     atomic_json(folder / MANIFEST, task._verification)
+    session.flush_cache()
     row = dict(gid=str(task.gid), url=task.url, total=task.meta['total'], valid=len(good), errors=errors,
                status='warning' if source_errors else ('passed' if not errors else ('partial' if not selected_errors else 'failed')),
                source_errors=source_errors,
@@ -266,7 +280,14 @@ def finish(task):
                      (task.gid, len(good), task.meta['total']))
     task.logger.info('Verification: %s; %d logical CPUs; %d file checks, %d cache hits; %.2fs' %
         (session.options['mode'], session.options['cores'], session.stats['checked'],
-         session.stats['cache_hits'], session.summary()['elapsed_seconds']))
+         session.stats['cache_hits'], session.summary()['active_seconds']))
+    task.logger.info('Verification timing: %.2fs active, %.2fs session; %.2fs discover, %.2fs prepare, %.2fs state, %.2fs paths, %.2fs cache; %d pool creations/%d reuses' %
+        (session.summary()['active_seconds'],session.summary()['session_age_seconds'],session.stats['directory_seconds'],session.stats['preparation_seconds'],session.stats['stat_seconds'],
+         session.stats['path_seconds'],session.stats['cache_read_seconds']+session.stats['cache_write_seconds'],
+         session.stats['pool_creations'],session.stats['pool_reuses']))
+    task.logger.info('Verification workers (cumulative): %.2fs read, %.2fs decode, %.2fs hash; %.2fs pool setup, %.2fs queue wait; prefetch %.2f/%d MiB' %
+        (session.stats['read'],session.stats['decode'],session.stats['hash'],session.stats['pool_setup_seconds'],
+         session.stats['queue_wait_seconds'],session.stats['prefetch_peak_bytes']/(1024*1024),session.options['prefetch_mib']))
     return []
 
 
@@ -360,13 +381,17 @@ def check_directory(root, options=None, progress=None):
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
         # Batch all galleries into a single bounded pool; do not start a pool per gallery.
         jobs = []
-        for path, data in manifests:
-            for item in data.get('pages', {}).values():
-                try:
-                    jobs.append((local_path(path.parent, item['file']), item))
+        from .integrity import manifest_files
+        for path,data in manifests:
+            try:
+                stamp=__import__('time').perf_counter()
+                paths=manifest_files(path.parent,data)
+                session.stats['path_seconds']+=__import__('time').perf_counter()-stamp
+                for key,file in paths.items():
+                    item=data['pages'][key];jobs.append((file,item))
                     if session.options['originals'] and item.get('original'):
-                        jobs.append((local_path(path.parent, item['original']), _original_baseline(item)))
-                except Exception: pass  # Report structural errors below, without losing other galleries.
+                        jobs.append((local_path(path.parent,item['original']),_original_baseline(item)))
+            except Exception:pass  # Structural failures are reported per gallery below.
         if progress:
             progress('Checking %d files: %s, %s, logical CPUs %s' %
                      (len(jobs), session.options['level'], session.options['mode'], session.options['cpus']))

@@ -153,32 +153,54 @@ def local_path(folder, relative):
         raise ValueError('path escapes gallery directory')
     return target
 
+def manifest_files(folder, manifest):
+    paths={}
+    base = Path(folder).resolve()
+    # Flat image names dominate galleries. A single directory enumeration provides
+    # reparse-point information without resolving every ordinary file over SMB.
+    try:
+        with os.scandir(base) as iterator:entries={entry.name:entry for entry in iterator}
+    except OSError:entries={}
+    for key, item in manifest['pages'].items():
+        if isinstance(item, dict) and item.get('file'):
+            relative=Path(item['file'])
+            entry=entries.get(str(relative)) if len(relative.parts)==1 else None
+            ordinary=False
+            if entry is not None:
+                try:
+                    info=entry.stat(follow_symlinks=False)
+                    ordinary=not entry.is_symlink() and not (getattr(info,'st_file_attributes',0)&0x400)
+                except OSError:pass
+            candidate=base/relative if ordinary else (base/relative).resolve()
+            if not candidate.is_relative_to(base):
+                raise ValueError('path escapes gallery directory')
+            paths[key] = candidate
+    return paths
+
+
 def verify_manifest(folder, manifest, inspector=None):
     if type(manifest.get('total')) is not int or manifest['total'] <= 0 or not isinstance(manifest.get('pages'), dict):
         raise ValueError('invalid manifest: positive total and page mapping required')
     good, errors = {}, {}
     owners = {}
     paths = {}
-    base = Path(folder).resolve()
-    for key, item in manifest['pages'].items():
-        if isinstance(item, dict) and item.get('file'):
-            candidate = (base / item['file']).resolve()
-            if not candidate.is_relative_to(base):
-                raise ValueError('path escapes gallery directory')
-            paths[key] = candidate
-            owners.setdefault(str(candidate), []).append(key)
+    stamp=time.perf_counter()
+    paths=manifest_files(folder,manifest)
+    for key,path in paths.items():owners.setdefault(os.path.normcase(str(path)),[]).append(key)
+    if inspector is not None:
+        with inspector._lock:inspector.stats['path_seconds']+=time.perf_counter()-stamp
     if inspector is not None:
         inspector.check_many([(path, manifest['pages'][key]) for key, path in paths.items()
-                              if len(owners[str(path)]) == 1])
+                              if len(owners[os.path.normcase(str(path))]) == 1])
     for page in range(1, manifest['total'] + 1):
         key = str(page)
         item = manifest.get('pages', {}).get(key)
         try:
             if not item:
                 raise ValueError('missing page mapping')
-            if len(owners.get(str(paths[key]), [])) > 1:
+            if len(owners.get(os.path.normcase(str(paths[key])), [])) > 1:
                 raise ValueError('multiple pages map to the same local file')
-            info = inspector.inspect(paths[key], item) if inspector else inspect_image(paths[key])
+            info = inspector.result(paths[key]) if inspector else inspect_image(paths[key])
             if item.get('sha256') and info['sha256'] != item['sha256']:
                 raise ValueError('file changed since validation')
             good[key] = dict(item, **info)
