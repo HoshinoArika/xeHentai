@@ -186,12 +186,14 @@ def _write_batch_result(xeH,opt,interrupted):
     from .integrity import atomic_json
     tasks=list(xeH._all_tasks.values())
     failed=[task.url for task in tasks if task.state!=TASK_STATE_FINISHED]
+    from .outcomes import task_rows
+    outcomes=task_rows(xeH,vars(opt),interrupted)
     atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed),failed=len(failed),
         failed_urls=failed,interrupted=interrupted,cancelled_by_user=getattr(xeH,'_user_cancelled',False),
-        pool_creations=xeH._verification_runtime.created))
+        pool_creations=xeH._verification_runtime.created,outcomes=outcomes))
 
 
-def _write_task_outcome(xeH,opt,interrupted):
+def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
     failed=[t for t in xeH._all_tasks.values() if t.state!=TASK_STATE_FINISHED]
     if opt.verify_images:
         from .verification import write_report
@@ -200,7 +202,11 @@ def _write_task_outcome(xeH,opt,interrupted):
         user_cancel=interrupted and getattr(xeH,'_user_cancelled',False)
         rows=[dict(gid=str(getattr(t,'gid','')),url=t.url,
             status='interrupted' if user_cancel and t.state!=TASK_STATE_FAILED else 'failed',checked_at=checked_at,
-            error='Task interrupted; rerun to resume' if user_cancel and t.state!=TASK_STATE_FAILED else 'Task did not finish; consult task log',
+            title=getattr(t,'_display_title',''),input_url=getattr(t,'input_url',t.url),
+            error=getattr(t,'_last_error','Task interrupted; rerun to resume' if user_cancel and t.state!=TASK_STATE_FAILED else 'Task did not finish; consult task log'),
+            images_complete=bool(getattr(t,'_current_images_complete',False)),
+            valid=getattr(t,'_last_verified_count',None),total=t.meta.get('total',getattr(t,'_verification',{}).get('total')),
+            phase='not-started' if user_cancel and not t.meta and t.state!=TASK_STATE_FAILED else getattr(t,'_last_log_phase',None),
             errors=getattr(t,'_verification',{}).get('errors',{}),
             source_errors=getattr(t,'_verification',{}).get('source_errors',{})) for t in failed]
         if rows:write_report(opt.dir,rows,merge=True,options=vars(opt))
@@ -208,6 +214,9 @@ def _write_task_outcome(xeH,opt,interrupted):
     with failed_path(opt.dir,vars(opt)).open('w',encoding='utf-8') as stream:
         stream.write(''.join(t.url+'\n' for t in failed))
     _write_batch_result(xeH,opt,interrupted)
+    if show_summary and getattr(xeH,'logger',None) is not None and not getattr(opt,'launcher_joined',False):
+        from .outcomes import task_rows,print_summary
+        print_summary(xeH.logger,task_rows(xeH,vars(opt),interrupted))
     return failed
 
 
@@ -239,7 +248,7 @@ def _run_tasks(xeH, opt):
                 log.info(i18n.XEH_CLEANUP)
         if completed:
             if 'task_thread' in locals(): task_thread.join()
-            failed=_write_task_outcome(xeH,opt,False)
+            failed=_write_task_outcome(xeH,opt,False,show_summary=False)
             sys.exit(1 if failed else 0)
         xeH._term_threads()
     except Exception as ex:
@@ -471,6 +480,9 @@ def parse_opt():
         parser.error('--dry-run and --gallery-id require --cleanup-existing')
     from .check_engine import settings
     try:
+        if preliminary.run_directory and not args.finish_launcher:
+            from .run_history import apply_launcher_context
+            apply_launcher_context(vars(args),origins)
         config_loader.validate(vars(args))
         settings(vars(args))
         from .naming import settings as naming_settings

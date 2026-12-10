@@ -14,7 +14,7 @@ from .integrity import atomic_json, output_lock
 FORMAT='xeHentai-run-v1'
 RUN_NAME=re.compile(r'run-\d{8}T\d{12}Z-[a-f0-9]{12}$')
 FILES={'SCRIPT_LOG':'launcher.log','RUN_LOG':'foreground.log','FAILED_FILE':'failed_urls.txt',
-       'BACKGROUND_PRECHECK_LOG':'background_precheck.log','BATCH_RESULT_FILE':'batch_result.json','DEBUG_HTML':'debug.htm'}
+       'BATCH_RESULT_FILE':'batch_result.json','DEBUG_HTML':'debug.htm'}
 
 
 def _identity(pid):
@@ -184,6 +184,9 @@ def prepare_launcher(options, bridge):
     exported['PROXY']=proxies[0] if proxies else ''
     exported['RUN_DIR']=str(run.path)
     exported.update({key:str(run.path/value) for key,value in FILES.items()})
+    exported['NATIVE_LOG']=options['log_path']
+    exported['CONFIG_LOG_MIRROR']=options.get('log_mirror') or ''
+    exported['BACKGROUND_PRECHECK_LOG']=options['background_precheck_log']
     exported['BACKGROUND_PRECHECK_EFFECTIVE']=str(options['background_precheck_enabled'] and options['batch_reuse'])
     for key,value in exported.items():
         if any(char in value for char in ('"','\r','\n','\x00')):raise ValueError('launcher field contains an unsupported quote/control character: '+key)
@@ -200,6 +203,18 @@ def finish_launcher(options, directory, code):
     if result.exists():
         batch=json.loads(result.read_text(encoding='utf-8'))
         if batch.get('cancelled_by_user'):code=130
+    from .outcomes import print_summary,reports_for_run
+    from .util.logger import Logger
+    summary=Logger()
+    try:
+        frozen,_,_=load_snapshot(path)
+    except (ValueError,OSError):frozen=options
+    summary.set_additional_files([str(path/'foreground.log'),str(path/'launcher.log'),frozen.get('log_path'),frozen.get('log_mirror')])
+    try:
+        rows=reports_for_run(path,code)
+        atomic_json(path/'outcome_summary.json',dict(rows=rows,problems=[row for row in rows if row.get('status') not in ('passed','partial')]))
+        print_summary(summary,rows)
+    finally:summary.cleanup()
     meta.update(status='cancelled' if code==130 else ('completed' if code==0 else 'failed'),exit_code=code,ended_at=datetime.now(timezone.utc).isoformat())
     atomic_json(path/'run.json',meta)
     _clean_work_safely(path,meta)
@@ -238,3 +253,25 @@ def load_snapshot(directory):
     meta=json.loads((path/'run.json').read_text(encoding='utf-8'))
     if meta['status']!='running' or not _alive(meta):raise ValueError('run snapshot is no longer active')
     return values,payload['origins'],payload['file']
+
+
+def apply_launcher_context(options, origins):
+    """Only operational BAT integration; business values remain in the frozen config."""
+    path=Path(options['run_directory']).resolve()
+    meta=json.loads((path/'run.json').read_text(encoding='utf-8'))
+    if not meta.get('launcher'):raise ValueError('run context was not prepared by the full launcher')
+    options['_launcher_capture']=str(path/'foreground.log')
+    options['_launcher_script_log']=str(path/'launcher.log')
+    options['batch_progress']=options['batch_reuse']
+    options['batch_result_file']=str(path/'batch_result.json')
+    if not options['batch_reuse']:
+        # The original per-URL branch must not submit the list for every child.
+        options['urls_file']=None
+        origins['urls_file']='launcher-mode: single URL'
+        if options['background_precheck_enabled']:
+            options['background_precheck_enabled']=False
+            origins['background_precheck_enabled']='launcher-mode: legacy per-URL (unsupported background)'
+    if options['background_precheck_enabled']:
+        background=Path(options['background_precheck_log']).resolve()
+        if any(background==Path(options[key]).resolve() for key in ('_launcher_capture','_launcher_script_log')):
+            raise ValueError('background precheck log must differ from launcher capture/script log')

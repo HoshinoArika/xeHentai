@@ -30,6 +30,7 @@ class GalleryIndex:
         self.built=False
         self.folders={};self.zips={};self.legacy_zips={};self.containers={};self.container_names={}
         self.builds=0
+        self.orphan_conflicts=set()
 
     def _check(self):
         if self.cancelled():raise InterruptedError('gallery discovery cancelled')
@@ -45,7 +46,7 @@ class GalleryIndex:
 
     def _build(self):
         self._check()
-        folders={};archives={};legacy={};containers={};children={}
+        folders={};archives={};legacy={};containers={};children={};conflicts=set()
         stack=[self.root]
         while stack:
             self._check();folder=stack.pop()
@@ -59,7 +60,16 @@ class GalleryIndex:
                     folders.setdefault(str(data['gid']),[]).append(folder)
                 except (ValueError,KeyError,TypeError) as exc:
                     if self.log:self.log.warning('Cannot index manifest %s: %s',folder/MANIFEST,exc)
+                    from .local_adoption import identity
+                    inferred=identity(folder,entries)
+                    if inferred:folders.setdefault(inferred,[]).append(folder)
             else:
+                from .local_adoption import identity
+                from .local_adoption import identities
+                ids=identities(folder,entries)
+                if len(ids)>1:conflicts.update(ids)
+                inferred=identity(folder,entries) if len(ids)<=1 else None
+                if inferred:folders.setdefault(inferred,[]).append(folder)
                 containers[folder]=self._stamp(folder)
                 children[folder]=self._children(folder)
             for entry in entries:
@@ -79,6 +89,7 @@ class GalleryIndex:
                     except (OSError,ValueError,zipfile.BadZipFile) as exc:
                         if self.log:self.log.warning('Cannot index ZIP %s: %s',entry.path,exc)
         self.folders,self.zips,self.legacy_zips,self.containers=folders,archives,legacy,containers
+        self.orphan_conflicts=conflicts
         self.container_names=children
         self.built=True;self.builds+=1
 
@@ -128,10 +139,14 @@ class GalleryIndex:
             for path in self.folders.get(gid,[]):
                 if path.is_symlink() or not path.resolve().is_relative_to(self.root):raise ValueError('gallery directory escapes output root')
                 try:data=json.loads((path/MANIFEST).read_text(encoding='utf-8'))
-                except FileNotFoundError:continue
+                except FileNotFoundError:
+                    from .local_adoption import identity
+                    if identity(path)==gid:candidates.append(path)
+                    continue
                 if str(data['gid'])==gid:candidates.append(path)
             if len(candidates)>1:raise ValueError('multiple directories for gallery ID; resolve manually')
             if candidates:return candidates[0]
+            if gid in self.orphan_conflicts:raise ValueError('ambiguous local gallery identity; refusing blind download')
             archives=[]
             for path in self.zips.get(gid,[]):
                 try:path.stat()

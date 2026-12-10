@@ -1,0 +1,69 @@
+"""Final problem summaries use structured outcomes, never text-search old logs."""
+import json
+from pathlib import Path
+from .const import TASK_STATE_FINISHED,TASK_STATE_FAILED
+
+def task_rows(engine,options,interrupted=False):
+    from .run_history import report_root
+    try:
+        if not options.get('dir'):raise ValueError('no report root supplied')
+        reports=json.loads((report_root(options['dir'],options)/'check_report.json').read_text(encoding='utf-8'))
+    except (OSError,ValueError):reports=[]
+    if not isinstance(reports,list) or not options.get('verify_images',True):reports=[]
+    by_id={str(row.get('gid')):row for row in reports if isinstance(row,dict)}
+    rows=[]
+    for task in engine._all_tasks.values():
+        verification=getattr(task,'_verification',{})
+        row=dict(by_id.get(str(getattr(task,'gid','')),{}))
+        row.update(gid=str(getattr(task,'gid','')),url=task.url,input_url=getattr(task,'input_url',None) or task.url,title=getattr(task,'_display_title',getattr(task,'meta',{}).get('title','')))
+        if task.state!=TASK_STATE_FINISHED:
+            row['status']='failed' if task.state==TASK_STATE_FAILED or not interrupted else ('interrupted' if getattr(task,'meta',{}) else 'not-started')
+            row['error']=getattr(task,'_last_error','用户取消，重新运行原脚本可恢复' if interrupted else '任务未完成；请查看本轮任务日志')
+            row['images_complete']=bool(getattr(task,'_current_images_complete',False))
+        elif row.get('status') not in ('partial','warning'):row['status']='passed'
+        cleanup=verification.get('cleanup',row.get('cleanup',{}));naming=verification.get('image_naming',{})
+        if task.state==TASK_STATE_FINISHED and (cleanup.get('status') in ('warning','deferred') or naming.get('unmapped')):
+            row.update(status='warning',error='图片已验证；清理/命名仍需处理',cleanup=cleanup)
+        rows.append(row)
+    return rows
+
+def print_summary(log,rows):
+    problems=[row for row in rows if row.get('status') not in ('passed','partial')]
+    log.info('════════════ 本轮需要处理的链接：%d ════════════',len(problems))
+    if not problems:log.info('本轮任务无未解决的失败或警告。');return
+    labels={'failed':'失败','interrupted':'需恢复','not-started':'未执行','warning':'需处理','unmapped':'映射不明'}
+    for index,row in enumerate(problems,1):
+        status=row.get('status','failed');emit=log.error if status=='failed' else log.warning
+        emit('[%d/%d %s] GID:%s | %s',index,len(problems),labels.get(status,status),row.get('gid',''),row.get('title') or '未取得作品标题')
+        emit('原因：%s',row.get('error') or ('图片已验证，清理/命名有待处理' if status=='warning' else '任务未完成'))
+        if row.get('images_complete'):emit('图片已验证完整；剩余步骤仍需恢复。')
+        if row.get('valid') is not None and row.get('total') is not None:emit('已验证：%s/%s；未检查不等同于缺失。',row['valid'],row['total'])
+        if row.get('errors'):emit('确认有问题的页码：%s','、'.join(sorted(row['errors'],key=lambda key:int(key) if str(key).isdigit() else -1)))
+        for warning in row.get('cleanup',{}).get('warnings',[]):emit('清理提示：%s',warning)
+        if row.get('cleanup',{}).get('error'):emit('清理提示：%s',row['cleanup']['error'])
+        if row.get('image_naming',{}).get('unmapped'):emit('存在未确定页序的额外文件；保留，不猜测或重下。')
+        emit('URL：%s',row.get('url',''))
+        if row.get('input_url') and row['input_url']!=row.get('url'):emit('输入URL：%s',row['input_url'])
+    log.info('════════════ 问题链接汇总结束 ════════════')
+
+
+def reports_for_run(path,code):
+    """Corrupt/missing detailed reports never turn a failed launcher into success."""
+    path=Path(path)
+    try:
+        rows=json.loads((path/'check_report.json').read_text(encoding='utf-8'))
+        if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):raise ValueError('invalid report rows')
+    except (OSError,ValueError):
+        try:
+            batch=json.loads((path/'batch_result.json').read_text(encoding='utf-8'));rows=batch.get('outcomes',[])
+            if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):rows=[]
+        except (OSError,ValueError):rows=[]
+    if not rows:
+        try:urls=[url.strip() for url in (path/'failed_urls.txt').read_text(encoding='utf-8-sig').splitlines() if url.strip()]
+        except OSError:urls=[]
+        rows=[dict(status='failed',url=url,error='未生成有效任务结果；请查看本轮启动/任务日志') for url in urls]
+    if not rows or (code and all(row.get('status') in ('passed','partial') for row in rows)):
+        rows.append(dict(status='failed' if code else 'warning',url='',error='批次结果缺失或退出异常，不能据此确认全部成功；请查看本轮日志'))
+    for row in rows:
+        if row.get('phase')=='not-started':row['status']='not-started'
+    return rows

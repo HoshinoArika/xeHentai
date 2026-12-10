@@ -102,6 +102,7 @@ class xeHentai(object):
             self.rpc.start()
         self.logger.set_logfile(self.cfg['log_path'])
         self.logger.set_mirror(self.cfg.get('log_mirror'))
+        self.logger.set_additional_files([self.cfg.get('_launcher_capture'),self.cfg.get('_launcher_script_log')])
         self.logger.set_console_details(self.cfg.get('log_console_details',False))
         return ERR_NO_ERROR, ""
 
@@ -196,6 +197,11 @@ class xeHentai(object):
             task.state = TASK_STATE_GET_META
         req = self._get_httpreq(util.get_proxy_policy(task.config))
         req.logger=task.logger
+        from .local_adoption import resolve_web_names
+        task._local_mapping_resolver=lambda folder,pages,unknown:resolve_web_names(task,req,folder,pages,unknown)
+        def metadata_filter(response,suc,fail):
+            if response.status_code==200:task._local_gallery_html=response.text
+            return filters.flt_metadata(response,suc,fail)
         if not task.page_q:
             task.page_q = Queue() # per image page queue
         if not task.img_q:
@@ -261,7 +267,7 @@ class xeHentai(object):
                         r=None
                     else:
                         r = req.request("GET", task.url,
-                            filters.flt_metadata,
+                            metadata_filter,
                             lambda x:task.update_meta(x),
                             lambda x:task.set_fail(x))
                 except proxy.PoolException as ex:
@@ -330,7 +336,7 @@ class xeHentai(object):
             elif task.state == TASK_STATE_SCAN_IMG:
                 task.log_stage('download','3/4 补齐缺失图片')
                 # print here so that see it after we can join former threads
-                self.logger.info(i18n.TASK_TITLE % (
+                getattr(task.logger,'detail',task.logger.info)(i18n.TASK_TITLE % (
                     task_guid, task.meta['title']))
                 self.logger.info(i18n.TASK_WILL_DOWNLOAD_CNT % (
                     task_guid, task.meta['total'] - task.meta['finished'],
@@ -445,6 +451,7 @@ class xeHentai(object):
                     if self.cfg.get('batch_progress'):
                         position=list(self._all_tasks).index(task_guid)+1
                         self.logger.gallery_heading(position,len(self._all_tasks),task.url)
+                    task._foreground_started=__import__('time').perf_counter()
                     task.log_stage('metadata','1/4 读取画廊信息')
                     task.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
                     self.save_session()
@@ -456,8 +463,8 @@ class xeHentai(object):
                                 if hasattr(task,name):delattr(task,name)
                             task.cleanup()
                             continue
-                        self._do_task(task_guid)
                         if self._prechecker:self._prechecker.schedule_after(task)
+                        self._do_task(task_guid)
                     except InterruptedError:
                         if self._exit == XEH_STATE_FULL_EXIT and self._user_cancelled:
                             task.mark_cancelled()

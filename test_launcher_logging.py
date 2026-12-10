@@ -11,7 +11,7 @@ REPO=Path(__file__).parent
 
 @unittest.skipUnless(os.name=='nt','Windows full launcher acceptance')
 class FullLauncherLoggingTests(unittest.TestCase):
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -33,8 +33,10 @@ class FullLauncherLoggingTests(unittest.TestCase):
                 integrity.atomic_json(folder/integrity.MANIFEST,dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6))
             self.assertEqual(len(set(expected.values())),11)
             urls=['https://exhentai.org/g/%s/abcdef1234/'%gid for gid in ('0','1')]+['invalid-gallery-url']
-            (local/'urls.txt').write_text('\n'.join(urls)+'\n',encoding='utf-8')
-            (local/'cookie.txt').write_text('ipb_member_id=0; ipb_pass_hash=0; igneous=0',encoding='utf-8')
+            url_file=local/('custom links.txt' if custom_config else 'urls.txt')
+            cookie_file=local/('custom cookie.txt' if custom_config else 'cookie.txt')
+            url_file.write_text('\n'.join(urls)+'\n',encoding='utf-8')
+            cookie_file.write_text('ipb_member_id=0; ipb_pass_hash=0; igneous=0',encoding='utf-8')
             shutil.copyfile(REPO/'naming_aliases.json',local/'naming_aliases.json')
             custom='''import io,json,re,time,requests,os,sys,ctypes,_thread,threading
 from pathlib import Path
@@ -53,6 +55,7 @@ def request(self,method,url,**kw):
     meta=re.fullmatch(r'https://exhentai.org/g/([01])/abcdef1234/+(?:\\?p=0)?',url)
     if meta:
         gid=meta[1]
+        if gid=='1' and HANDOFF_DELAY:time.sleep(12)
         html='<h1 id="gn">fixture'+gid+'</h1><h1 id="gj">fixture'+gid+'</h1><td>Length:</td><td class="gdt2">6 pages</td>Showing 1 - 6 of 6 images'
         for n in range(1,7):html+='<a href="https://exhentai.org/s/%010x/%s-%d"><img alt="%d" title="Page %d">'%(n,gid,n,n,n)
         r._content=html.encode();return r
@@ -79,6 +82,8 @@ real_init=xeHentai.__init__
 def init(self,*a,**kw):
     global CORE
     real_init(self,*a,**kw);CORE=self
+    keys=('log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update')
+    with Path(OBSERVED).open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(values={key:self.cfg.get(key) for key in keys},sources={key:self.cfg.get('_config_origins',{}).get(key) for key in keys}))+chr(10))
 xeHentai.__init__=init
 from xeHentai import precheck,verification,check_engine
 def event(kind,gid):
@@ -106,14 +111,35 @@ def jobs(self,*args,**kw):
             time.sleep(.01)
     return result
 check_engine.VerificationSession._run_jobs=jobs
+from xeHentai import image_names,gallery_cleanup
+real_move=image_names._move
+commit_cancelled=False
+def move(source,target,*args):
+    global commit_cancelled
+    result=real_move(source,target,*args)
+    if source.parent.name=='.partials' and os.environ.get('XEH_LOG_COMMIT_CANCEL')=='1' and not commit_cancelled:
+        commit_cancelled=True;event('original_commit_cancel','0');_thread.interrupt_main();deadline=time.monotonic()+8
+        while not any(getattr(task,'_verifier',None) and task._verifier._cancel.is_set() for task in CORE._all_tasks.values()):
+            if time.monotonic()>deadline:raise RuntimeError('CLI did not cancel original commit')
+            time.sleep(.01)
+        raise InterruptedError('injected after no-copy original move')
+    return result
+image_names._move=move
+if CLEANUP_WARNING:
+    real_clean=gallery_cleanup.clean
+    def clean(folder,data,good,*args,**kw):
+        result=real_clean(folder,data,good,*args,**kw)
+        if str(data['gid'])=='1':result.update(status='warning',warnings=['injected owned cleanup warning'])
+        return result
+    gallery_cleanup.clean=clean
 AUDIT_HTTP_BLOCKED=True
-'''.replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl')))
+'''.replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
             script=(REPO/'download.bat').read_text(encoding='utf-8-sig')
             # Same complete launcher; editable options now come from its classified config file.
-            profile=dict(paths=dict(dir=str(root),runtime_dir=str(local/'runtime'),urls_file=str(local/'urls.txt'),cookie_file=str(local/'cookie.txt'),name_aliases_file=str(local/'naming_aliases.json')),
+            profile=dict(paths=dict(dir=str(root),runtime_dir=str(local/'runtime'),urls_file=str(url_file),cookie_file=str(cookie_file),name_aliases_file=str(local/'naming_aliases.json')),
                 download=dict(download_thread_cnt=1,download_timeout=30),
                 verification=dict(verify_mode='parallel',verify_cores=min(2,len(allowed_cpus())),verify_prefetch_mib=2048),
                 image_naming=dict(image_name_mode='id-index-original',image_index_width=6,check_image_names=True,rename_existing_images=True),
@@ -122,6 +148,17 @@ AUDIT_HTTP_BLOCKED=True
                 cleanup=dict(cleanup_temp_after_success=True),
                 launcher=dict(batch_reuse=reuse),
                 advanced=dict(runtime_enabled=True,sequential_galleries=True,auto_update='off'))
+            custom_primary=local/'custom logs'/'native.log';custom_mirror=local/'custom logs'/'user mirror.log';custom_background=local/'custom logs'/'background.log'
+            if custom_config:
+                custom_primary.parent.mkdir()
+                custom_primary.write_text('ERROR - [old] historical primary sentinel\n',encoding='utf-8')
+                custom_mirror.write_text('historical mirror sentinel\n',encoding='utf-8')
+                profile['logging'].update(log_path=str(custom_primary),log_mirror=str(custom_mirror))
+                profile['background_precheck'].update(background_precheck_log=str(custom_background),background_precheck_lookahead=1)
+                profile['verification'].update(verify_cores=1,verify_prefetch_mib=128)
+                profile['download'].update(download_timeout=17,download_thread_cnt=2)
+                profile['images']=dict(image_format='original',image_quality=61)
+                profile['archive']=dict(make_archive=False)
             (local/'config.py').write_text('CONFIG = '+repr(profile),encoding='utf-8')
             script,count=re.subn(r'(?m)^set "PYTHON=[^"\r\n]*"',lambda m:'set "PYTHON='+sys.executable+'"',script)
             self.assertEqual(count,1)
@@ -131,13 +168,14 @@ AUDIT_HTTP_BLOCKED=True
                 return runs[-1]
             (local/'download.bat').write_bytes(script.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8'))
             result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
-                env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL=str(int(cancel)),XEH_SKIP_FAULT='0',XEH_LOG_BG_CANCEL=str(int(cancel_background))),timeout=50)
+                env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL=str(int(cancel)),XEH_SKIP_FAULT='0',XEH_LOG_BG_CANCEL=str(int(cancel_background)),XEH_LOG_COMMIT_CANCEL=str(int(cancel_commit))),timeout=50)
             console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
             cancelled_console=None
             run=latest_run()
             full=(run/'launcher.log').read_text(encoding='utf-8')
+            background_path=custom_background if custom_config else run/'background_precheck.log'
             first_requests=[]
-            if cancel or cancel_background:
+            if cancel or cancel_background or cancel_commit:
                 first_requests=(local/'image_requests.txt').read_text().splitlines() if (local/'image_requests.txt').exists() else []
                 self.assertEqual(result.returncode,1,console[-3000:])
                 first_batch=json.loads((run/'batch_result.json').read_text(encoding='utf-8'))
@@ -147,9 +185,10 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertNotIn('Traceback',console if not native_tty else full)
                 cancelled_console=console
                 result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
-                    env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL='0',XEH_SKIP_FAULT='1',XEH_LOG_BG_CANCEL='0'),timeout=50)
+                    env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL='0',XEH_SKIP_FAULT='1',XEH_LOG_BG_CANCEL='0',XEH_LOG_COMMIT_CANCEL='0'),timeout=50)
                 console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
                 run=latest_run()
+                background_path=custom_background if custom_config else run/'background_precheck.log'
                 full=(run/'launcher.log').read_text(encoding='utf-8')
                 reports=json.loads((run/'check_report.json').read_text(encoding='utf-8'))
                 self.assertGreaterEqual(next(row for row in reports if row['gid']=='0')['verification']['resumed'],5)
@@ -163,36 +202,78 @@ AUDIT_HTTP_BLOCKED=True
                 shutil.copyfile(run/'foreground.log',saved/'task.log')
                 if native_tty:shutil.copyfile(local/'native_colors.jsonl',saved/'native_colors.jsonl')
                 shutil.copyfile(local/'background_events.jsonl',saved/'background_events.jsonl')
-                if (run/'background_precheck.log').exists():shutil.copyfile(run/'background_precheck.log',saved/'background_precheck.log')
+                if background_path.exists():shutil.copyfile(background_path,saved/'background_precheck.log')
             self.assertFalse((root/'check_report.json').exists())
             self.assertFalse((root/'check_timing.json').exists())
             self.assertFalse((run/'work').exists())
             self.assertNotEqual(json.loads((run/'run.json').read_text())['status'],'running')
+            if custom_config:
+                self.assertTrue(custom_primary.read_text(encoding='utf-8').startswith('ERROR - [old] historical primary sentinel\n'))
+                self.assertTrue(custom_mirror.read_text(encoding='utf-8').startswith('historical mirror sentinel\n'))
+                primary=custom_primary.read_text(encoding='utf-8').splitlines()[1:]
+                mirror=custom_mirror.read_text(encoding='utf-8').splitlines()[1:]
+                self.assertEqual(primary,mirror,'configured native and mirror logs must both be honored')
+                native=lambda lines:[line for line in lines if re.match(r'^(?:VERB|DEBG|INFO|WARN|ERROR|CRIT)\s+- \[',line)]
+                self.assertEqual(native(primary),native(full.splitlines()),'script log must contain every native record exactly once')
+                self.assertNotIn('historical primary sentinel',full)
+                observed=[json.loads(line) for line in (local/'observed_configuration.jsonl').read_text(encoding='utf-8').splitlines()]
+                self.assertEqual(len(observed),1 if reuse else 3)
+                for row in observed:
+                    actual=row['values']
+                    for key,expected_value in dict(log_path=str(custom_primary),log_mirror=str(custom_mirror),background_precheck_log=str(custom_background),verify_cores=1,verify_prefetch_mib=128,download_timeout=17,download_thread_cnt=2,image_format='original',make_archive=False,image_quality=61,cookie_file=str(cookie_file),auto_update='off').items():
+                        self.assertEqual(actual[key],expected_value,(key,actual))
+                        self.assertEqual(row['sources'][key],str(local/'config.py'),key)
+                    self.assertEqual(actual['background_precheck_enabled'],reuse)
+                    self.assertEqual(actual['urls_file'],str(url_file) if reuse else None)
+                    self.assertEqual(actual['batch_progress'],reuse)
             self.assertEqual(result.returncode,1,console[-5000:]+(result.stderr or b'').decode('utf-8',errors='replace'))
             self.assertEqual((run/'failed_urls.txt').read_text(encoding='utf-8').strip(),'invalid-gallery-url')
             if reuse:
                 batch=json.loads((run/'batch_result.json').read_text(encoding='utf-8'))
-                self.assertEqual((batch['successful'],batch['failed'],batch['pool_creations']),(2,1,1))
+                self.assertEqual((batch['successful'],batch['failed'],batch['pool_creations']),(2,1,0 if cancel_commit else 1))
             if cancel_background:
                 self.assertIn(first_requests,([],['1']))
                 self.assertEqual((local/'image_requests.txt').read_text().splitlines(),first_requests+['2'])
+            elif cancel_commit:
+                self.assertEqual(first_requests,['1','2']);self.assertEqual((local/'image_requests.txt').read_text().splitlines(),first_requests,'resume must not download the already committed image again')
             else:self.assertEqual((local/'image_requests.txt').read_text().splitlines(),['1','2','2'] if cancel else ['1','2'])
             events=[json.loads(line) for line in (local/'background_events.jsonl').read_text().splitlines()]
-            if reuse and not cancel and not cancel_background:
+            if reuse and not cancel and not cancel_background and not cancel_commit:
                 background_done=next(row['time'] for row in events if row['kind']=='background_done' and row['gid']=='1')
                 foreground_done=next(row['time'] for row in events if row['kind']=='foreground_finished' and row['gid']=='0')
-                self.assertLess(background_done,foreground_done,'background must actually finish while the first gallery is still running')
+                if handoff_wait:
+                    self.assertGreater(background_done,foreground_done,'delayed metadata must force a real foreground handoff wait')
+                else:
+                    self.assertLess(background_done,foreground_done,'background must actually finish while the first gallery is still running')
             if reuse:
-                self.assertIn('后台检查完成',(run/'background_precheck.log').read_text(encoding='utf-8'))
+                self.assertIn('后台检查完成',background_path.read_text(encoding='utf-8'))
                 self.assertNotIn('后台检查完成',full)
                 self.assertNotIn('后台读取画廊信息',full)
-            else:self.assertFalse((run/'background_precheck.log').exists())
+            else:self.assertFalse(background_path.exists())
             view=full if native_tty else console
+            for title in ('fixture0','fixture1'):self.assertEqual(view.count('作品：'+title),1,'each foreground gallery needs one visible title even without a download')
+            summary=view[view.rfind('本轮需要处理的链接：'):]
+            self.assertIn('URL：invalid-gallery-url',summary)
+            self.assertIn('网址不够',summary)
+            self.assertNotIn('\x1b',full)
+            if cleanup_warning:
+                self.assertIn('URL：https://exhentai.org/g/1/abcdef1234/',summary)
+                self.assertIn('injected owned cleanup warning',summary)
+                self.assertIn('GID:1 | fixture1',summary)
+                self.assertIn('图片已验证完整',summary)
+
             if native_tty:
                 colors=[json.loads(line) for line in (local/'native_colors.jsonl').read_text().splitlines()]
                 self.assertTrue(all(c['isatty'] and c['result']==1 for c in colors))
-                self.assertIn(6,[c['color'] for c in colors]);self.assertIn(12,[c['color'] for c in colors])
-            retry_view=cancelled_console if cancel and not native_tty else view
+                self.assertIn(6,[c['color'] for c in colors]);self.assertIn(12,[c['color'] for c in colors]);self.assertIn(11,[c['color'] for c in colors])
+            if handoff_wait:
+                waits=[line for line in view.splitlines() if '后台接管等待：当前画廊预检查' in line]
+                self.assertTrue(waits,'real full BAT must print handoff heartbeat even in compact mode')
+                self.assertTrue(all('[GID:1]' in line and '读取画廊信息' in line for line in waits))
+                self.assertGreaterEqual(float(re.search(r'已等待([0-9.]+)秒',waits[0])[1]),4.8)
+                self.assertNotIn('后台接管等待',background_path.read_text(encoding='utf-8'))
+                self.assertNotIn('后台接管等待',view[view.rfind('程序循环已完成'):])
+            retry_view=cancelled_console if (cancel or cancel_commit) and not native_tty else view
             retry=[line for line in retry_view.splitlines() if '#6' in line and '出错' in line]
             if not cancel_background:self.assertTrue(retry,console[-5000:])
             self.assertTrue(all('WARN -' in line for line in retry))
@@ -230,6 +311,10 @@ AUDIT_HTTP_BLOCKED=True
     def test_full_batch_compact_ordered_retry_and_summary(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='local_compact')
 
+    def test_full_bat_handoff_wait_before_session_prints_default_five_second_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.run_case(Path(root),label='local_handoff_wait',handoff_wait=True)
+
     def test_legacy_script_details_and_replay_remain_available(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),reuse=False,details=True,replay=True,label='local_legacy_verbose')
 
@@ -238,6 +323,32 @@ AUDIT_HTTP_BLOCKED=True
 
     def test_background_check_cancelled_via_real_cli_then_restarts(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),cancel_background=True,label='background_cancel_restart')
+
+    def test_configured_log_paths_and_preferences_survive_full_batch(self):
+        with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),custom_config=True,label='custom_config_batch')
+
+    def test_configured_logs_append_without_old_errors_failing_legacy_tasks(self):
+        with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),reuse=False,custom_config=True,label='custom_config_legacy')
+
+    def test_original_no_copy_commit_cancel_then_new_process_resumes_without_images(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.run_case(Path(root),label='original_commit_restart',cancel_commit=True)
+
+    def test_final_problem_summary_includes_successful_gallery_cleanup_warning(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.run_case(Path(root),label='cleanup_warning_summary',cleanup_warning=True)
+
+    def test_full_bat_only_passes_launcher_control_arguments(self):
+        text=(REPO/'download.bat').read_text(encoding='utf-8-sig').replace('^\n',' ')
+        commands=[line for line in text.splitlines() if '"%XEH%"' in line and '"%PYTHON%"' in line]
+        flags=set(re.findall(r'--[a-z][a-z-]*|(?<!\S)-l(?=\s)', '\n'.join(commands)))
+        self.assertEqual(flags,{'--config','--prepare-launcher','--run-directory','--version','--replay-log','--finish-launcher','--run-exit-code'})
+        self.assertEqual(text.count('--config'),1,'configuration is read once, not re-forwarded for every child')
+
+    def test_smb_original_commit_cancel_new_process_reuses_existing_image(self):
+        parent=os.environ.get('XEH_TEST_SMB_PARENT')
+        if not parent:self.skipTest('actual SMB not configured')
+        self.run_case(Path(parent),label='smb_original_commit_restart',cancel_commit=True)
 
     def test_smb_full_launcher_contract(self):
         parent=os.environ.get('XEH_TEST_SMB_PARENT')

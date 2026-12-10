@@ -288,6 +288,23 @@ def find_gallery(root, meta, options=None, index=None):
     root = Path(root).resolve()
     match = find_id(root,meta['gid'])
     if match: return match
+    # The normal (non-background) entry must also find mixed-name galleries without a manifest.
+    from .local_adoption import identity,identities
+    from .naming import gallery_directories
+    orphans=[]
+    for folder in gallery_directories(root):
+        if folder.is_symlink() or (hasattr(folder,'is_junction') and folder.is_junction()) or not folder.resolve().is_relative_to(root):continue
+        if (folder/MANIFEST).exists():
+            try:
+                value=json.loads((folder/MANIFEST).read_text(encoding='utf-8'))
+                if isinstance(value,dict) and str(value.get('gid','')).isdigit():continue
+            except (ValueError,TypeError):pass
+        entries=list(os.scandir(folder))
+        ids=identities(folder,entries)
+        if str(meta['gid']) in ids and len(ids)>1:raise ValueError('ambiguous local gallery identity; refusing blind download')
+        if identity(folder,entries)==str(meta['gid']):orphans.append(folder)
+    if len(orphans)>1:raise ValueError('multiple directories for gallery ID; resolve manually')
+    if orphans:return orphans[0]
     archived = []
     for archive_path, archive in readable_archives(root):
         with archive:

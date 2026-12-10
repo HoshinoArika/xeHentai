@@ -12,6 +12,7 @@ from threading import RLock, Event, Condition, Thread, get_native_id
 from contextlib import contextmanager
 import time
 import zipfile
+from collections import deque
 
 from .integrity import inspect_image, atomic_json, _json_write_lock
 
@@ -201,11 +202,26 @@ class VerificationRuntime:
         self.admission=Condition(RLock())
         self.active=False
         self.foreground_waiters=0
+        self.background_queue=deque()
         self.pool = self.tokens = None
         self.activity = None
         self.key = None
         self.closed = False
+        self._io_gate=None
         self.created = 0
+
+    @contextmanager
+    def io_lease(self,options,cancel):
+        from threading import BoundedSemaphore
+        with self.admission:
+            if self._io_gate is None:self._io_gate=BoundedSemaphore(options['io_threads'])
+            gate=self._io_gate
+        while not gate.acquire(timeout=.1):
+            if cancel.is_set():raise InterruptedError('I/O admission cancelled')
+        try:
+            if cancel.is_set():raise InterruptedError('I/O admission cancelled')
+            yield
+        finally:gate.release()
 
     @contextmanager
     def lease(self, options, background=False, cancel=None):
@@ -213,15 +229,21 @@ class VerificationRuntime:
         # decoder CPUs, image readers and compressed-input buffers at a time.
         start=time.perf_counter()
         with self.admission:
-            if not background:self.foreground_waiters+=1
+            token=object()
+            if background:self.background_queue.append(token)
+            else:self.foreground_waiters+=1
+            admitted=False
             try:
-                while self.active or (background and self.foreground_waiters):
+                while self.active or (background and (self.foreground_waiters or self.background_queue[0] is not token)):
                     if cancel is not None and cancel.is_set():raise InterruptedError('verification cancelled while waiting for pool')
                     self.admission.wait(.05)
                 if cancel is not None and cancel.is_set():raise InterruptedError('verification cancelled while waiting for pool')
-                self.active=True
+                self.active=True;admitted=True
             finally:
-                if not background:self.foreground_waiters-=1
+                if background:
+                    self.background_queue.remove(token)
+                    if not admitted:self.admission.notify_all()
+                else:self.foreground_waiters-=1
         try:
             with self._exclusive_lease(options,start) as result:yield result
         finally:
@@ -333,6 +355,7 @@ class VerificationSession:
         self.progress = progress
         self.cache, self.errors, self.history = {}, {}, {}
         self._dirty = {}
+        self._retired_keys=set()
         self._saved_checkpoint = None
         self._pool = self._tokens = None
         self.runtime=runtime or VerificationRuntime()
@@ -420,6 +443,8 @@ class VerificationSession:
             self.progress('Verified %d files (%s, %d logical CPUs)' % (count, self.options['mode'], self.options['cores']))
 
     def _completed(self):
+        aggregate=getattr(self,'_filesystem_progress',None)
+        if aggregate is not None:aggregate.advance()
         with self._status_lock:
             self._status['completed']=self._status.get('completed',0)+1
             self._status['last_complete']=time.perf_counter()
@@ -473,6 +498,9 @@ class VerificationSession:
 
     @contextmanager
     def _monitor(self,total):
+        if getattr(self,'_filesystem_progress',None) is not None:
+            yield
+            return
         now=time.perf_counter()
         with self._status_lock:
             self._status=dict(started=now,last_complete=now,total=total,completed=0,
@@ -505,14 +533,15 @@ class VerificationSession:
                 self._reader_phase(native_id,'read')
                 try:
                     start=time.perf_counter()
-                    with open(path,'rb') as stream:
-                        chunks=[];remaining=size
-                        while remaining:
-                            if self._cancel.is_set():raise InterruptedError('verification cancelled')
-                            chunk=stream.read(min(remaining,1024*1024))
-                            if not chunk:break
-                            chunks.append(chunk);remaining-=len(chunk)
-                        extra=stream.read(1)
+                    with self.runtime.io_lease(self.options,self._cancel):
+                        with open(path,'rb') as stream:
+                            chunks=[];remaining=size
+                            while remaining:
+                                if self._cancel.is_set():raise InterruptedError('verification cancelled')
+                                chunk=stream.read(min(remaining,1024*1024))
+                                if not chunk:break
+                                chunks.append(chunk);remaining-=len(chunk)
+                            extra=stream.read(1)
                     data=b''.join(chunks)
                     elapsed=time.perf_counter()-start
                     if not remaining and not extra and before==signature(path):
@@ -671,10 +700,17 @@ class VerificationSession:
                     self.errors[key]=(sig,'%s: %s'%(type(exc).__name__,exc));self.stats['errors']+=1;self._completed()
                 try:
                     entries=list(jobs.items())
-                    chunk=max(1,self.options['cores']) if self.background else max(1,len(entries))
-                    for offset in range(0,len(entries),chunk):
+                    batches=[];batch=[];size=0
+                    limit=max(1,self.options['prefetch_mib']*1024*1024//max(1,self.options['io_threads']))
+                    for key,job in entries:
+                        cost=(job[2] or {}).get('bytes',0)
+                        if self.background and batch and (len(batch)>=self.options['cores'] or size+cost>limit):
+                            batches.append(batch);batch=[];size=0
+                        batch.append((key,job));size+=cost
+                    if batch:batches.append(batch)
+                    for batch in batches:
                         if self._cancel.is_set():raise InterruptedError('verification cancelled')
-                        self._run_jobs(dict(entries[offset:offset+chunk]),error)
+                        self._run_jobs(dict(batch),error)
                         if self.background and time.perf_counter()-self._background_checkpoint_at>=self.checkpoint_interval:
                             self.flush_cache()
                             self._background_checkpoint_at=time.perf_counter()
@@ -702,10 +738,10 @@ class VerificationSession:
         with self._reader_lock:_cancel_sync_reads(list(self._active_readers))
 
 
-    def remember(self, path, info):
+    def remember(self, path, info, stamp=None):
         """Only for a verified file moved atomically without changing its bytes."""
         key = self._key(path)
-        info = dict(info, validation=dict(info.get('validation', {}), full=info.get('validation', {}).get('full', True), signature=signature(path)))
+        info = dict(info, validation=dict(info.get('validation', {}), full=info.get('validation', {}).get('full', True), signature=signature(path) if stamp is None else stamp))
         self.cache[key] = (info['validation']['signature'], info)
         self._run_validated.add(key)
         self.errors.pop(key, None)
@@ -713,10 +749,33 @@ class VerificationSession:
             self._dirty[key] = info
         return info
 
+    def retire_path(self,path):
+        key=self._key(path)
+        for field in ('cache','errors','history','_dirty'):getattr(self,field).pop(key,None)
+        self._run_validated.discard(key);self._resume_paths.discard(key);self._retired_keys.add(key)
+
+    def relocate_folder(self, before, after):
+        """Retain same-run verified bytes after an atomic gallery-directory move."""
+        before=Path(before);after=Path(after)
+        def key(value):
+            parts=json.loads(value);old=Path(parts[0])
+            if old.is_relative_to(before):parts[0]=os.path.normcase(str(after/old.relative_to(before)))
+            return json.dumps(parts,ensure_ascii=False)
+        with self._lock:
+            self._retired_keys.update(self.history);self._retired_keys.update(self.cache)
+            for field in ('cache','errors','history','_dirty'):
+                setattr(self,field,{key(k):v for k,v in getattr(self,field).items()})
+            self._run_validated={key(k) for k in self._run_validated};self._resume_paths={key(k) for k in self._resume_paths}
+            self._dirty.update({k:info for k,(stamp,info) in self.cache.items() if self._persistable(k)})
+            if self.cache_path and self.cache_path.is_relative_to(before):self.cache_path=after/self.cache_path.relative_to(before)
+
     def summary(self):
-        active=sum(self.stats[k] for k in ('check_wall_seconds','directory_seconds','preparation_seconds','path_seconds','cache_read_seconds','cache_write_seconds','shutdown_seconds'))
+        active=self.stats.get('filesystem_overhead_seconds',0.)+sum(self.stats[k] for k in ('check_wall_seconds','directory_seconds','preparation_seconds','path_seconds','cache_read_seconds','cache_write_seconds','shutdown_seconds'))
         return dict(self.stats, **self.options, active_seconds=active,session_age_seconds=time.perf_counter()-self.started,
                     elapsed_seconds=time.perf_counter()-self.started,
+                    content_check_seconds=max(0.,self.stats['check_wall_seconds']-self.stats['queue_wait_seconds']),
+                    background_ready_wait_seconds=self.stats.get('background_ready_wait_seconds',0.),
+                    foreground_handoff_wait_seconds=self.stats.get('foreground_handoff_wait_seconds',0.),
                     observed_cpus=sorted(self.observed_cpus), worker_processes=len(self.pids),
                     sum_worker_peak_rss_bytes=sum(self.worker_peaks.values()))
 
@@ -753,7 +812,7 @@ class VerificationSession:
                 self.stats['cache_skipped_missing_directory']=True
                 return
             checkpoint=(self.interrupted,tuple(sorted(self._run_validated)))
-            if self.cache_path and (self._dirty or (self.resume_enabled and checkpoint!=self._saved_checkpoint)):
+            if self.cache_path and (self._dirty or self._retired_keys or (self.resume_enabled and checkpoint!=self._saved_checkpoint)):
                 start=time.perf_counter()
                 try:
                     self._save_history()
@@ -788,6 +847,7 @@ class VerificationSession:
                     files=data.get('files',{}) if data.get('version')==2 else {}
                     if not isinstance(files,dict):files={}
                 except (OSError,ValueError,AttributeError):files={}
+                for key in self._retired_keys:files.pop(key,None)
                 files.update({key:value for key,value in self._dirty.items() if belongs(key)})
                 output=dict(version=2,files=files)
                 if self.resume_enabled and self.interrupted:
@@ -795,7 +855,7 @@ class VerificationSession:
                     output['interrupted']=dict(level=self.options['level'],originals=self.options['originals'],files=sorted(key for key in retained if belongs(key)))
                 if path.parent.is_dir():
                     atomic_json(path,output);self.stats['cache_write_bytes']+=path.stat().st_size
-            self.history.update(self._dirty);self._dirty.clear()
+            self.history.update(self._dirty);self._dirty.clear();self._retired_keys.clear()
 
     def _save_history(self):
         if hasattr(self,"_gallery_cache_routes"):
@@ -808,6 +868,7 @@ class VerificationSession:
                 files = current.get('files', {}) if current.get('version') == 2 else {}
                 if not isinstance(files, dict): files = {}
             except (ValueError, OSError): files = {}
+            for key in self._retired_keys:files.pop(key,None)
             files.update(self._dirty)
             output = dict(version=2, files=files)
             if self.resume_enabled:
@@ -818,7 +879,7 @@ class VerificationSession:
                 output['interrupted'] = current['interrupted']
             atomic_json(self.cache_path, output)
             self.stats['cache_write_bytes']+=self.cache_path.stat().st_size
-            self.history.update(self._dirty); self._dirty.clear()
+            self.history.update(self._dirty); self._dirty.clear();self._retired_keys.clear()
 
     def __enter__(self): return self
     def __exit__(self, *unused): self.close()

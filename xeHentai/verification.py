@@ -32,6 +32,7 @@ def folder_for(task):
         meta = dict(task.meta, gid=str(task.gid), url=task.url)
         root = Path(task.config['dir']).resolve()
         task._verified_path = str(find_gallery(root, meta, task.config, index=getattr(task,'_gallery_index',None)))
+        if not Path(task._verified_path).resolve().is_relative_to(root):raise ValueError('gallery escaped download root')
         if getattr(task,'_background_manager',None):task._background_manager.reserve_folder(task._verified_path,task)
         try:
             proposed, decision = gallery_path(root,meta,task.config)
@@ -61,10 +62,13 @@ def selected(task, fid):
 def scan(task):
     task.log_stage('local','2/4 检查本地文件')
     preparation_started=time.perf_counter()
+    task._current_images_complete=False
     from .const import TASK_STATE_FINISHED
     folder = Path(task.get_fpath())
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / MANIFEST
+    if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json')):
+        raise ValueError('rename transaction exists but its manifest is missing; refusing image download')
     if not path.exists():
         from .integrity import readable_archives
         archive_sources=(task._gallery_index.readable_archives(task.gid) if getattr(task,'_gallery_index',None) else readable_archives(Path(task.config['dir'])))
@@ -96,13 +100,13 @@ def scan(task):
         if str(data['gid']) != str(task.gid):
             raise ValueError('gallery ID mismatch')
     else:
-        pages = legacy_pages(folder, task.meta['total'])
+        from .local_adoption import discover
+        pages,unknown=discover(folder,task.gid,task.meta['total'])
+        if unknown and len(pages)<task.meta['total']:
+            resolver=getattr(task,'_local_mapping_resolver',None)
+            if resolver:pages=resolver(folder,pages,unknown)
+            else:raise ValueError('legacy files need explicit page mapping; refusing to redownload everything')
         data = dict(gid=str(task.gid), url=task.url, title=task.meta['title'], pages=pages)
-        # Do not guess the identity of arbitrary original filenames.
-        from .integrity import EXTENSIONS
-        existing = [p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS]
-        if len(existing) > len(pages):
-            raise ValueError('legacy files need explicit page mapping; refusing to redownload everything')
     data['total'] = task.meta['total']
     from .naming import metadata
     data['metadata'] = metadata(task.meta, task.gid, task.url)
@@ -115,32 +119,48 @@ def scan(task):
     session.stats['preparation_seconds']+=preparation
     if created:session.started-=preparation
     from .image_names import recover, migrate
+    from .original_commit import recover as recover_original
+    recover_original(folder,data,session)
     recover(folder,data,session,task.logger)
+    from .local_adoption import discover
+    adopted,unknown=discover(folder,task.gid,data['total'],data['pages'])
+    data['pages']=adopted
+    present={entry.name for entry in folder.iterdir() if entry.is_file()}
+    physically_complete=all(str(n) in adopted and adopted[str(n)]['file'] in present for n in range(1,data['total']+1))
+    if unknown and not physically_complete:
+        resolver=getattr(task,'_local_mapping_resolver',None)
+        if resolver:data['pages']=resolver(folder,adopted,unknown);unknown=[]
+        else:raise ValueError('legacy files need explicit page mapping; refusing to download over local candidates')
     good, errors = verify_manifest(folder, data, inspector=session)
     if task.config.get('download_ori'):
         for key, item in list(good.items()):
             if not item.get('download_ori', False):
                 del good[key]
                 errors[key] = 'original-resolution download requested; cached preview is insufficient'
-    # Repair locally whenever a trustworthy original is available.
-    for key, item in list(data['pages'].items()):
-        if key not in errors or not item.get('original_sha256'):
-            continue
-        if task.config.get('download_ori') and not item.get('download_ori', False):
-            continue
-        try:
-            source = local_path(folder, item['original'])
-            if session.inspect(source)['sha256'] == item['original_sha256']:
+    # Existing checksum/source evidence can repair a bad mapping from a retained original
+    # or an extra local file. Never download before trying these trustworthy candidates.
+    from .local_adoption import page_hint
+    for key,item in list(data['pages'].items()):
+        if key not in errors:continue
+        if task.config.get('download_ori') and not item.get('download_ori',False):continue
+        expected=item.get('original_sha256') or item.get('sha256')
+        if not expected:continue
+        if task.config.get('image_format','original')=='original' and item.get('conversion',{}).get('target') not in (None,'original') and not item.get('original_sha256'):continue
+        candidates=[]
+        if item.get('original'):candidates.append(item['original'])
+        candidates += [name for name in unknown if name==item.get('source_name') or page_hint(name,task.gid)==key]
+        for candidate in dict.fromkeys(candidates):
+            try:
+                source=local_path(folder,candidate)
+                if session.inspect(source)['sha256']!=expected:continue
                 from .image_names import source_name
-                original_name, origin = source_name(item,task.gid,key)
-                restored = materialize(task, source, int(key), original_name)
-                restored.update(download_ori=item.get('download_ori', False), source_name=original_name, source_name_origin=origin)
-                good[key] = restored
-                del errors[key]
-        except InterruptedError:
-            raise
-        except Exception:
-            pass
+                original_name,origin=source_name(item,task.gid,key)
+                restored=materialize(task,source,int(key),original_name)
+                restored.update(download_ori=item.get('download_ori',False),source_name=original_name,source_name_origin=origin)
+                good[key]=restored;del errors[key];break
+            except InterruptedError:raise
+            except Exception:continue
+    if unknown and errors:raise ValueError('unmapped local files coexist with failed pages; refusing blind image download')
     data['pages'] = good
     task._flist_done = set()
     for fid in range(1, data['total'] + 1):
@@ -173,6 +193,9 @@ def scan(task):
                 item.update(session.remember(local_path(folder, item['file']), item))
             task.renamed_map[fid] = item['file']
             task._flist_done.add(fid)
+    from .gallery_migration import maybe_relocate
+    folder=maybe_relocate(task,data,good,session)
+    path=folder/MANIFEST
     if task.config.get('check_image_names',False):
         task._verification['image_naming'] = migrate(folder,data,good,task.config,session,task.logger)
         for key,item in good.items():
@@ -191,6 +214,11 @@ def record(task, fid):
         folder = Path(task.get_fpath())
         source = Path(raw_path(task, fid))
         info = get_session(task).inspect(source)
+        from .original_commit import receive
+        direct=receive(task,source,fid,task.renamed_map.get(fid,'%06d'%fid),info)
+        if direct is not None:
+            task.renamed_map[fid]=direct['file']
+            return
         original = folder / '.originals' / ('%06d.source' % fid)
         original.parent.mkdir(exist_ok=True)
         shutil.copyfile(source, original)
@@ -271,6 +299,9 @@ def _finish(task):
     folder = Path(task.get_fpath())
     session = get_session(task)
     good, errors = verify_manifest(folder, task._verification, inspector=session)
+    task._last_verified_count=len(good)
+    task._verification['errors']=errors
+    if errors:task._current_images_complete=False
     selected_errors = {k: v for k, v in errors.items() if selected(task, int(k))}
     if selected_errors:
         raise ValueError('verification failed: %s' % selected_errors)
@@ -292,9 +323,10 @@ def _finish(task):
     task._verification['source_errors'] = source_errors
     task._verification.update(pages=good, errors=errors, complete=not errors,
                               selected_complete=True, download_range=task.config.get('download_range'))
+    task._current_images_complete=not errors
     atomic_json(folder / MANIFEST, task._verification)
     session.flush_cache()
-    row = dict(gid=str(task.gid), url=task.url, total=task.meta['total'], valid=len(good), errors=errors,
+    row = dict(gid=str(task.gid), url=task.url, input_url=getattr(task,'input_url',None) or task.url,title=task.meta['title'],images_complete=not errors,total=task.meta['total'], valid=len(good), errors=errors,
                status='warning' if source_errors else ('passed' if not errors else ('partial' if not selected_errors else 'failed')),
                source_errors=source_errors,
                checked_at=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
@@ -309,11 +341,16 @@ def _finish(task):
         except Exception as exc:
             row['cleanup']=dict(status='warning',error=str(exc))
             task.logger.warning('图片已验证，临时清理未完成：%s；不会重新下载有效图片。',exc)
+    row['verification']=session.summary()
+    row['foreground_seconds']=max(0.,time.perf_counter()-getattr(task,'_foreground_started',session.started))
+    row['image_naming']=task._verification.get('image_naming',{})
+    if row.get('cleanup',{}).get('status') in ('warning','deferred') or row['image_naming'].get('unmapped'):row['status']='warning'
     task._verification['last_verification']={key:row[key] for key in ('status','checked_at','total','valid','errors','source_errors')}
     atomic_json(folder/MANIFEST,task._verification)
     write_report(task.config['dir'], [row], merge=True,options=task.config)
-    task.logger.info('Verified %s: %d/%d pages; selected range complete; %s; %.2fs active' %
-                     (task.gid, len(good), task.meta['total'],session.options['level'],session.summary()['active_seconds']))
+    metrics=session.summary()
+    task.logger.info('Verified %s: %d/%d pages; selected range complete; %s; 前台%.2f秒，内容校验%.2f秒，校验池排队%.2f秒',
+        task.gid,len(good),task.meta['total'],session.options['level'],row['foreground_seconds'],metrics['content_check_seconds'],metrics['queue_wait_seconds'])
     getattr(task.logger,'detail',task.logger.info)('Verification: %s; %d logical CPUs; %d file checks, %d cache hits, %d resumed; %.2fs' %
         (session.options['mode'], session.options['cores'], session.stats['checked'],
          session.stats['cache_hits'], session.stats['resumed'], session.summary()['active_seconds']))
@@ -350,7 +387,7 @@ def write_report(root, results, merge=False, options=None):
         (root / 'check_report.html').write_text('<meta charset="utf-8"><p>每条记录按 checked_at 标识实际检查时间；下载模式仅更新当前画廊。</p><pre>' +
             html.escape(json.dumps(results, ensure_ascii=False, indent=2)) + '</pre>', encoding='utf-8')
         failed_path(source_root,options).write_text(''.join(row['url'] + '\n' for row in results
-            if row.get('url') and row['status'] not in ('passed', 'partial')), encoding='utf-8')
+            if row.get('url') and row['status'] in ('failed','interrupted','unmapped')), encoding='utf-8')
     return results
 
 

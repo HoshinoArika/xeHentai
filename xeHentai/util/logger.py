@@ -54,6 +54,7 @@ class Logger(object):
         self.console_details=False
         self.logf = None
         self.mirrorf = None
+        self.additional_files = []
         self._write_lock = RLock()
         self.__write = __write = lambda x: sys.stdout.write(safestr(x))
         self.console_enabled=kwargs.get('console',True)
@@ -62,6 +63,7 @@ class Logger(object):
         self.__set_warning_color = lambda: None
         self.__set_debug_color = lambda: None
         self.__set_verbose_color = lambda: None
+        self.__set_title_color = lambda: None
         self.__reset_color = lambda: None
         if self.isatty:
             if os.name == 'nt':
@@ -74,6 +76,7 @@ class Logger(object):
                 self.__set_debug_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x02))
                 self.__set_verbose_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x08))
                 self.__set_bright_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x0F))
+                self.__set_title_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x0B))
                 self.__reset_color = lambda: (SetConsoleTextAttribute(GetStdHandle(-11), 0x07), self._nt_color_lock.release())
             elif os.name == 'posix':
                 self.__set_error_color = lambda: __write('\033[31m')
@@ -81,6 +84,7 @@ class Logger(object):
                 self.__set_debug_color = lambda: __write('\033[32m')
                 self.__set_verbose_color = lambda: __write('\033[36m')
                 self.__set_bright_color = lambda: __write('\033[32m')
+                self.__set_title_color = lambda: __write('\033[1;36m')
                 self.__reset_color = lambda: __write('\033[0m')
 
 
@@ -98,6 +102,10 @@ class Logger(object):
                 handle,self.mirrorf=self.mirrorf,None
                 handle.flush();handle.close()
 
+            for handle in self.additional_files:
+                handle.flush();handle.close()
+            self.additional_files=[]
+
     def set_logfile(self, fpath):
         with self._write_lock:
             self.cleanup()
@@ -108,6 +116,18 @@ class Logger(object):
             if self.mirrorf:self.mirrorf.close();self.mirrorf=None
             if fpath and (not self.logf or os.path.normcase(os.path.abspath(fpath))!=os.path.normcase(os.path.abspath(self.logf.name))):
                 self.mirrorf=open(fpath,'ab')
+
+    def set_additional_files(self, paths):
+        """Internal launcher capture/mirror; never replaces the user's configured sinks."""
+        with self._write_lock:
+            for handle in self.additional_files:handle.close()
+            self.additional_files=[]
+            seen={os.path.normcase(os.path.abspath(handle.name)) for handle in (self.logf,self.mirrorf) if handle}
+            for path in paths:
+                if not path:continue
+                key=os.path.normcase(os.path.abspath(path))
+                if key not in seen:
+                    self.additional_files.append(open(path,'ab'));seen.add(key)
 
     def bind_task(self,task):
         return TaskLogger(self,task)
@@ -149,8 +169,22 @@ class Logger(object):
             except IOError:
                 pass
         encoded=text.replace('\n',endl).encode('utf-8','replace')
-        for handle in (self.logf,self.mirrorf):
-            if handle:handle.write(encoded);handle.flush()
+        seen=set()
+        for handle in (self.logf,self.mirrorf,*self.additional_files):
+            if not handle:continue
+            key=os.path.normcase(os.path.abspath(handle.name))
+            if key in seen:continue
+            seen.add(key);handle.write(encoded);handle.flush()
+
+    def gallery_title(self,title,gid='',category='',language='',total=0,url='',**kwargs):
+        if self._level>self.INFO:return
+        title=re.sub(r'[\x00-\x1f\x7f]',' ',str(title))
+        with self._write_lock:
+            self._write_record('\n'+'='*60+'\n')
+            self._emit('INFO',self.__set_title_color,'作品：%s',title,**kwargs)
+            self.info('分类：%s；语言：%s；页数：%s；GID：%s',category or '未提供',language or '未提供',total,gid,**kwargs)
+            self.info('URL：%s',url,**kwargs)
+            self._write_record('='*60+'\n\n')
 
     def gallery_heading(self, index, total, url):
         # Keep the full launcher's original visual spacing in pooled batches.
@@ -241,7 +275,7 @@ class Logger(object):
 class TaskLogger:
     """Bind asynchronous events to a gallery without storing credentials or task state."""
     _events={'info','debug','verbose','warning','warn','error','critical','exception',
-             'detail','debug_detail','compact_warning','stage','log'}
+             'detail','debug_detail','compact_warning','stage','log','gallery_title'}
 
     def __init__(self,root,task):self.root,self.task=root,task
 

@@ -17,6 +17,19 @@ from xeHentai.worker import HttpReq,HttpWorker,speed_checker
 
 
 class RuntimeLoggingTests(unittest.TestCase):
+    def test_additional_launcher_captures_preserve_user_logs_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as value,patch('sys.stdout',io.StringIO()) as output:
+            root=Path(value);primary=root/'primary.log';mirror=root/'user.log';capture=root/'capture.log';script=root/'script.log'
+            logger=Logger();logger.set_logfile(primary);logger.set_mirror(mirror)
+            logger.set_additional_files([primary,mirror,capture,script,script])
+            try:
+                logger.gallery_heading(1,1,'https://exhentai.org/g/123/abcdef1234/')
+                logger.warning('retry warning');logger.error('final error')
+                expected=output.getvalue()
+                for path in (primary,mirror,capture,script):self.assertEqual(path.read_text(encoding='utf-8'),expected)
+            finally:logger.cleanup()
+            self.assertFalse(logger.additional_files)
+
     def test_concurrent_console_and_file_have_identical_order(self):
         entered=Event()
         class SlowConsole(io.StringIO):

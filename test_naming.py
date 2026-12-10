@@ -129,7 +129,7 @@ class NamingTests(unittest.TestCase):
     def test_long_utf8_name_clips_front_preserving_compact_identity(self):
         path,decision=naming.gallery_path(self.root,self.meta(title='日'*200),self.opts)
         self.assertTrue(decision['truncated']);self.assertTrue(path.name.startswith('[circle a、artist a] 日'))
-        self.assertTrue(path.name.endswith('[123] [DJ] [zh-tr] [series a] [3p]'))
+        self.assertTrue(path.name.endswith('[123] [DJ] [zh-tr] [3p]'))
         self.assertLessEqual(len(path.name.encode('utf-8')),240)
         self.assertLessEqual(naming.units(str(path))+64,240)
         self.assertLessEqual(len((path.name+'.zip.tmp').encode('utf-8')),240)
@@ -144,7 +144,7 @@ class NamingTests(unittest.TestCase):
     def test_extreme_suffix_falls_back_to_id(self):
         meta=self.meta(title='日'*200,tags=['parody:'+'x'*400])
         path,_=naming.gallery_path(self.root,meta,self.opts)
-        self.assertTrue(path.name.endswith('[123]'));self.assertLessEqual(len(path.name.encode('utf-8')),240)
+        self.assertTrue(path.name.endswith('[123] [DJ] [3p]'));self.assertNotIn('x'*20,path.name);self.assertLessEqual(len(path.name.encode('utf-8')),240)
 
     def test_filename_extension_and_collision_are_protected(self):
         one=naming.file_name('日'*200+'.webp',self.root,self.opts)

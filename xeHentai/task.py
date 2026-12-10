@@ -24,6 +24,7 @@ else:
 class Task(object):
     def __init__(self, url, cfgdict, logger):
         self.url = url
+        self.input_url = url
         if url:
             _ = RE_INDEX.findall(url)
             if _:
@@ -98,6 +99,7 @@ class Task(object):
             if self.failcode == ERR_GALLERY_REMOVED and urlsplit(self.url).hostname == 'exhentai.org':
                 message = i18n.EXH_GALLERY_UNAVAILABLE
         first, separator, rest = str(message).partition('\n')
+        self._last_error=str(message).strip().splitlines()[-1] if first.startswith('Traceback') else first
         header = i18n.TASK_ERROR % (self.guid, first)
         self.logger.error('%s | URL: %s%s',header,self.url,('\n'+rest) if separator else '')
 
@@ -123,6 +125,14 @@ class Task(object):
             self.meta['title'] = self.meta['gjname']
         else:
             self.meta['title'] = self.meta['gnname']
+        self._display_title=self.meta['title']
+        if not getattr(self,'_title_logged',False):
+            self._title_logged=True
+            from .naming import tag_lists,CATEGORIES
+            tags=tag_lists(self.meta);category=self.meta.get('category','')
+            heading=getattr(self.logger,'gallery_title',None)
+            if heading:heading(self.meta['title'],gid=getattr(self,'gid',''),category=category+' ('+CATEGORIES.get(category,category)+')' if category else '',language='、'.join(tags.get('language',[])),total=self.meta['total'],url=self.url)
+
 
     # def guess_ori(self):
     #     # guess if this gallery has resampled files depending on some sample hashes

@@ -21,6 +21,7 @@ REM ============================================================
 
 REM 日常设置集中在 config.py：下载/命名/校验/后台/日志保留/临时清理均分类注释。
 REM 本脚本保留完整自检、批量/逐URL、日志颜色、失败汇总与结束流程。
+REM 配置导入后的变量用于显示/流程控制，不是第二份用户配置；请勿在此重新set业务参数。
 set "CONFIG_FILE=%~dp0config.py"
 
 REM 启动解释器仅用于读取配置；优先项目venv，否则使用py解析现有Python。
@@ -300,6 +301,9 @@ echo Verification:
 echo   %VERIFY_LEVEL%, %VERIFY_MODE%, %VERIFY_CORES% cores, %VERIFY_PREFETCH_MIB% MiB RAM input budget
 echo.
 echo Log View:
+echo   Native log from config: "%NATIVE_LOG%"
+echo   Optional mirror from config: "%CONFIG_LOG_MIRROR%"
+echo   Per-task capture: "%RUN_LOG%"
 echo   Ordered galleries: %SEQUENTIAL_GALLERIES%
 echo   Background precheck: %BACKGROUND_PRECHECK_EFFECTIVE%  Lookahead: %BACKGROUND_PRECHECK_LOOKAHEAD%
 echo   Background log: "%BACKGROUND_PRECHECK_LOG%"
@@ -438,14 +442,12 @@ if exist "%DEBUG_HTML%" (
 REM ============================================================
 REM Run xeHentai Source
 REM ============================================================
-REM Boolean CLI parsing is fixed; ARCHIVE=False now works.
-REM Append a dot component so a trailing backslash cannot escape the closing quote.
+REM 业务设置只从本轮 config.py 快照读取；这里不再重新传路径、后台开关或日志配置。
+REM 单URL模式由快照配置识别，并在Python侧排除整批URL文件、关闭不支持的后台预检查。
+>>"%SCRIPT_LOG%" echo ----- xeHentai Task Log -----
 
 "%PYTHON%" -u "%XEH%" ^
---config "%CONFIG_FILE%" --run-directory "%RUN_DIR%" ^
---cookie-file "%COOKIE_FILE%" --no-urls-file ^
---background-precheck-enabled %BACKGROUND_PRECHECK_EFFECTIVE% ^
--l "%RUN_LOG%" ^
+--run-directory "%RUN_DIR%" ^
 "%THIS_URL%"
 
 set "XEH_EXIT=%ERRORLEVEL%"
@@ -480,9 +482,7 @@ if exist "%RUN_LOG%" (
         set "TASK_FAILED=1"
     )
 
-    >>"%SCRIPT_LOG%" echo.
-    >>"%SCRIPT_LOG%" echo ----- xeHentai Task Log -----
-    type "%RUN_LOG%" >>"%SCRIPT_LOG%"
+    REM Native records already mirror live to SCRIPT_LOG, including legacy per-URL mode.
     >>"%SCRIPT_LOG%" echo ----- End xeHentai Task Log -----
 )
 
@@ -568,11 +568,7 @@ if exist "%BATCH_RESULT_FILE%" del /q "%BATCH_RESULT_FILE%" >nul 2>&1
 echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress follows.
 
 "%PYTHON%" -u "%XEH%" ^
---config "%CONFIG_FILE%" --run-directory "%RUN_DIR%" ^
---cookie-file "%COOKIE_FILE%" ^
---background-precheck-enabled %BACKGROUND_PRECHECK_EFFECTIVE% ^
--l "%RUN_LOG%" ^
---urls-file "%URL_FILE%" --batch-progress --batch-result-file "%BATCH_RESULT_FILE%" --log-mirror "%SCRIPT_LOG%"
+--run-directory "%RUN_DIR%"
 
 set "XEH_EXIT=%ERRORLEVEL%"
 set "FAILED_COUNT=%URL_COUNT%"
@@ -590,7 +586,7 @@ if exist "%BATCH_RESULT_FILE%" (
     "%PYTHON%" -c "import sys; from pathlib import Path; p=Path(sys.argv[1]); Path(sys.argv[2]).write_text(''.join(u.strip()+'\n' for u in p.read_text(encoding='utf-8-sig').splitlines() if u.strip() and not u.lstrip().startswith('#')),encoding='utf-8')" "%URL_FILE%" "%FAILED_FILE%"
 )
 if not "%XEH_EXIT%"=="0" if "%FAILED_COUNT%"=="0" call :FATAL "Downloader returned a nonzero exit code"
-REM Native --log-mirror already appended each record live; do not duplicate the batch log.
+REM Native launcher context already appended each record live; do not duplicate the batch log.
 >>"%SCRIPT_LOG%" echo [BATCH] Completed. ExitCode=%XEH_EXIT% Failed=%FAILED_COUNT%
 if not "%FAILED_COUNT%"=="0" (
     echo [FAILED] %FAILED_COUNT% tasks; see failed URL list and task log.
@@ -663,6 +659,12 @@ if exist "%FAILED_FILE%" (
     echo.
 )
 
+REM Return failure to callers when any gallery failed.
+set "FINAL_EXIT=0"
+if "%FATAL_ERROR%"=="1" set "FINAL_EXIT=1"
+if not "%FAILED_COUNT%"=="0" set "FINAL_EXIT=1"
+REM 整个URL列表结束后关闭本轮记录并保留最近配置数量的历史，不触碰画廊数据。
+if defined RUN_DIR "%PYTHON%" -u "%XEH%" --finish-launcher "%RUN_DIR%" --run-exit-code %FINAL_EXIT%
 echo ============================================================
 echo Press any key to exit.
 echo ============================================================
@@ -670,10 +672,4 @@ echo.
 
 pause >nul
 
-REM Return failure to callers when any gallery failed.
-set "FINAL_EXIT=0"
-if "%FATAL_ERROR%"=="1" set "FINAL_EXIT=1"
-if not "%FAILED_COUNT%"=="0" set "FINAL_EXIT=1"
-REM 整个URL列表结束后关闭本轮记录并保留最近配置数量的历史，不触碰画廊数据。
-if defined RUN_DIR "%PYTHON%" -u "%XEH%" --config "%CONFIG_FILE%" --finish-launcher "%RUN_DIR%" --run-exit-code %FINAL_EXIT%
 endlocal & exit /b %FINAL_EXIT%

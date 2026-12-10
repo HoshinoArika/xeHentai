@@ -45,7 +45,8 @@ def read_manifest(folder, meta):
     try:
         raw=path.read_bytes()
     except FileNotFoundError:
-        pages=legacy_pages(folder,meta['total'])
+        from .local_adoption import discover
+        pages,unknown=discover(folder,meta['gid'],meta['total'])
         extra=[p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.is_file()]
         if len(extra)>len(pages):raise ValueError('legacy files need explicit page mapping; refusing to guess image order')
         return dict(gid=str(meta['gid']),total=meta['total'],pages=pages),None
@@ -59,7 +60,7 @@ def inspect_local(folder, meta, options, session, log):
     from .configuration import resolve
     options=resolve(options)
     data,stamp=read_manifest(folder,meta)
-    if (folder/image_names.JOURNAL).exists():
+    if any((folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json')):
         return dict(status='pending-rename-recovery',manifest=stamp,valid=0,errors={})
     good,errors=verify_manifest(folder,data,session)
     if session.options['originals']:
@@ -91,6 +92,8 @@ class Job:
     result: dict = field(default_factory=dict)
     checked_at: float = 0.
     metadata_at: float = 0.
+    local_gid: str = ''
+    phase: str = '等待网页信息'
 
 
 class Prechecker:
@@ -100,7 +103,7 @@ class Prechecker:
         self.ttl=engine.cfg.get("background_metadata_ttl_seconds",__import__("xeHentai.config",fromlist=["background_metadata_ttl_seconds"]).background_metadata_ttl_seconds)
         self.stop=Event();self.lock=RLock()
         self.jobs={};self.metadata_cache=OrderedDict();self.local_cache=OrderedDict()
-        self.foreground_gid=None;self.foreground_folder=None;self.foreground_guid=None;self.local_active=None
+        self.foreground_gid=None;self.foreground_folder=None;self.foreground_guid=None;self.local_active={}
         self.meta_queue=Queue();self.local_queue=Queue()
         self.log=Logger(console=False)
         target=engine.cfg.get('background_precheck_log') or str(Path(engine.cfg['log_path']).with_name('background_precheck.log'))
@@ -109,7 +112,8 @@ class Prechecker:
         self.log.info('后台预检查开始；仅元数据/本地读取；前台日志不写入此文件。')
         self.index=GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set)
         self.stats=dict(scheduled=0,checked=0,missing_directory=0,unavailable=0,temporary=0,taken=0,metadata_reused=0)
-        self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata'),Thread(target=self._local_loop,name='xeh-precheck-local')]
+        self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata')]
+        self.threads += [Thread(target=self._local_loop,name='xeh-precheck-local-%d'%n) for n in range(min(2,self.lookahead))]
         for thread in self.threads:thread.start()
 
     def _auth(self):return fingerprint(dict(headers=dict(self.engine.headers),has_login=self.engine.has_login))
@@ -127,6 +131,7 @@ class Prechecker:
         with self.lock:
             for task in candidates:
                 if task.guid in self.jobs:continue
+                if len(self.jobs)>=self.lookahead:break
                 if Path(task.config['dir']).resolve()!=self.index.root or not task.config.get('verify_images',True):continue
                 job=Job(task.guid,task.url,copy.deepcopy(task.config),self._auth())
                 self.jobs[task.guid]=job;self.stats['scheduled']+=1
@@ -153,6 +158,7 @@ class Prechecker:
                         job.result['status']='unavailable';self.stats['unavailable']+=1
                         job.ready.set();continue
                 else:
+                    job.phase='读取画廊信息'
                     log.info('后台读取画廊信息 | URL: %s',job.url)
                     request=self.engine._get_httpreq(util.get_proxy_policy(job.config))
                     from .configuration import resolve
@@ -182,6 +188,7 @@ class Prechecker:
                     self.metadata_cache[key]=(job.metadata_at,copy.deepcopy(job.metadata),job.resolved_url,0)
                     while len(self.metadata_cache)>self.lookahead*2:self.metadata_cache.popitem(last=False)
                 if not job.metadata_at:job.metadata_at=time.monotonic()
+                job.phase='等待本地准备'
                 self.local_queue.put(job)
             except InterruptedError:
                 job.error='precheck interrupted';job.ready.set()
@@ -189,6 +196,18 @@ class Prechecker:
                 job.error=str(exc);self.stats['temporary']+=1
                 log.warning('后台预检查暂不能确定，留待前台处理：%s | URL: %s',exc,job.url)
                 job.ready.set()
+
+    def _claim_local(self,job,gid):
+        while not self.stop.is_set():
+            with self.lock:
+                if self.foreground_gid==gid and self.foreground_guid!=job.guid:return False
+                active=[other for other in self.local_active.values() if other.local_gid==gid]
+                if not active:
+                    job.local_gid=gid;self.local_active[job.guid]=job;return True
+            for other in active:
+                while not other.ready.wait(.1):
+                    if self.stop.is_set():raise InterruptedError('background reservation cancelled')
+        raise InterruptedError('background reservation cancelled')
 
     def _local_loop(self):
         while not self.stop.is_set():
@@ -206,17 +225,22 @@ class Prechecker:
                 with self.lock:
                     if self.foreground_gid==task.gid and self.foreground_guid!=job.guid:
                         job.result['status']='deferred-same-gallery';continue
+                job.phase='等待同作品准备'
+                if not self._claim_local(job,task.gid):
+                    job.result['status']='deferred-same-gallery';continue
                 meta=dict(job.metadata,gid=task.gid,url=task.url)
+                job.phase='识别本地目录'
                 job.folder=self.index.locate(meta,job.config)
                 with self.lock:
                     if self.foreground_folder==job.folder and self.foreground_guid!=job.guid:
                         job.result['status']='deferred-same-directory';continue
-                    self.local_active=job
+                    if any(other is not job and other.folder==job.folder for other in self.local_active.values()):
+                        job.result['status']='deferred-same-directory';continue
                 try:job.folder.stat()
                 except FileNotFoundError:
                     job.result['status']='missing-directory';self.stats['missing_directory']+=1
                     log.info('本地目录不存在，跳过图片检查 | URL: %s',job.url);continue
-                if (job.folder/image_names.JOURNAL).exists():
+                if any((job.folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json')):
                     job.result['status']='pending-rename-recovery';continue
                 session=VerificationSession(job.config,job.folder/'.xeh-check-cache.json',log.info,resume=True,runtime=self.engine._verification_runtime)
                 with self.lock:
@@ -224,14 +248,18 @@ class Prechecker:
                     session.interrupted=True  # prepared, not yet committed as a completed foreground task
                     if self.stop.is_set():session.request_cancel()
                 cache_key=(task.gid,str(job.folder),fingerprint(job.config))
-                cached=self.local_cache.get(cache_key)
+                with self.lock:cached=self.local_cache.get(cache_key)
                 if cached:
                     session.cache=copy.deepcopy(cached)
                     session._run_validated.update(session.cache)
+                job.phase='核验本地图片及命名'
                 job.result=inspect_local(job.folder,meta,job.config,session,log)
-                self.local_cache[cache_key]=copy.deepcopy(session.cache)
-                while len(self.local_cache)>self.lookahead*2:self.local_cache.popitem(last=False)
-                session.flush_cache();self.stats['checked']+=1
+                with self.lock:
+                    self.local_cache[cache_key]=copy.deepcopy(session.cache)
+                    while len(self.local_cache)>self.lookahead*2:self.local_cache.popitem(last=False)
+                    self.stats['checked']+=1
+                job.phase='保存检查点'
+                session.flush_cache()
                 log.info('后台检查完成：%d/%d，有待命名 %d；仍需前台接管确认 | URL: %s',
                          job.result.get('valid',0),meta['total'],job.result.get('pending_names',0),job.url)
             except InterruptedError:
@@ -240,36 +268,62 @@ class Prechecker:
                 job.error=str(exc);log.warning('后台本地检查暂未完成：%s | URL: %s',exc,job.url)
             finally:
                 with self.lock:
-                    if self.local_active is job:self.local_active=None
+                    self.local_active.pop(job.guid,None)
+                job.phase='准备完成'
                 job.checked_at=time.monotonic();job.ready.set()
+
+    def _wait_ready(self, job, task, reason):
+        # This foreground wait exists before a verification session may be created.
+        # Keep background callbacks isolated; emit only this gallery's snapshot here.
+        from .configuration import resolve
+        interval=resolve(task.config)['verify_progress_interval_seconds']
+        started=time.monotonic();next_progress=started+interval
+        while not job.ready.wait(min(.1,interval)):
+            if self.stop.is_set():raise InterruptedError('precheck handoff/reservation cancelled')
+            now=time.monotonic()
+            if now<next_progress:continue
+            session=job.session
+            if session is None:
+                task.logger.info('后台接管等待：%s；阶段：%s；已等待%.1f秒（尚未开始图片校验）。',reason,job.phase,now-started)
+            else:
+                state=session.progress_snapshot()
+                task.logger.info('后台接管等待：%s；阶段：%s/%s；已检查 %d/%d；读取 %d，执行 %d/%d；RAM %.1f/%d MiB；已等待%.1f秒，最近完成%.1f秒前。',
+                    reason,job.phase,state.get('phase','准备'),state.get('completed',0),state.get('total',0),
+                    state['reading'],state['executing'],session.options['cores'],state['prefetch_bytes']/(1024*1024),
+                    session.options['prefetch_mib'],now-started,state['since_complete'])
+            next_progress=now+interval
+        if self.stop.is_set():raise InterruptedError('precheck handoff/reservation cancelled')
 
     def reserve_folder(self, folder, task):
         with self.lock:
             self.foreground_folder=Path(folder)
-            active=self.local_active
-        if active and active.guid!=task.guid and active.folder==Path(folder):
-            while not active.ready.wait(.1):
-                if self.stop.is_set():raise InterruptedError('precheck reservation cancelled')
+            active=list(self.local_active.values())
+        for job in active:
+            if job.guid!=task.guid and job.folder==Path(folder):
+                self._wait_ready(job,task,'等待同目录的后台准备')
 
     def take(self, task):
         with self.lock:
             self.foreground_gid=getattr(task,'gid',None)
             self.foreground_guid=task.guid
             self.foreground_folder=None
-            active=self.local_active
-        if active and active.guid!=task.guid and active.metadata and str(getattr(task,'gid',''))==str(active.metadata.get('gid',getattr(self.engine._all_tasks.get(active.guid),'gid',''))):
-            while not active.ready.wait(.1):
-                if self.stop.is_set():raise InterruptedError('precheck reservation cancelled')
+            active=list(self.local_active.values())
+        for job in active:
+            if job.guid!=task.guid and job.local_gid==getattr(task,'gid',None):
+                self._wait_ready(job,task,'等待同作品的后台准备')
         with self.lock:
             job=self.jobs.get(task.guid)
             if job is None:return None
             job.promoted=True
             if job.session:
                 job.session.background=False
-                job.session.progress=task.logger.info
-        if not job.ready.is_set():task.logger.info('正在接管后台预检查；等待当前小批次完成。')
-        while not job.ready.wait(.1):
-            if self.stop.is_set():raise InterruptedError('precheck handoff cancelled')
+        if not job.ready.is_set():task.logger.info('正在接管后台预检查；等待当前画廊准备完成。')
+        handoff=time.perf_counter()
+        self._wait_ready(job,task,'当前画廊预检查')
+        wait_seconds=time.perf_counter()-handoff
+        if job.session:
+            job.session.stats['foreground_handoff_wait_seconds']=wait_seconds
+            job.session.stats['background_ready_wait_seconds']=max(0.,time.monotonic()-job.checked_at) if job.checked_at else 0.
         with self.lock:
             self.jobs.pop(task.guid,None);job.taken=True
         compatible=job.auth==self._auth() and fingerprint(job.config)==fingerprint(task.config)

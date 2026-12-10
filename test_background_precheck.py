@@ -164,6 +164,28 @@ class BackgroundTests(unittest.TestCase):
         integrity.atomic_json(other/integrity.MANIFEST,dict(gid='3',total=1,pages={}))
         with self.assertRaisesRegex(ValueError,'multiple directories'):index.locate(dict(gid='3',title='x',gjname=''))
 
+    def test_slow_local_preparation_does_not_block_another_gallery(self):
+        self.fixture(2);self.fixture(3)
+        engine,tasks=self.engine(gids=('1','2','3'))
+        manager,_=self.attach(engine);blocked=Event();release=Event();fast=Event()
+        original=precheck.inspect_local
+        def inspect(folder,meta,*args):
+            if str(meta['gid'])=='2':
+                blocked.set()
+                if not release.wait(8):raise AssertionError('test did not release slow preparation')
+            result=original(folder,meta,*args)
+            if str(meta['gid'])=='3':fast.set()
+            return result
+        with patch.object(precheck,'inspect_local',inspect):
+            try:
+                manager.schedule_after(tasks[0]);self.assertTrue(blocked.wait(4))
+                self.assertTrue(fast.wait(5),'another gallery must finish while the first is blocked in preparation')
+                self.assertFalse(manager.jobs[tasks[1].guid].ready.is_set())
+            finally:release.set()
+            jobs=[self.wait(manager,task.guid) for task in tasks[1:]]
+        self.assertEqual([job.result['valid'] for job in jobs],[3,3])
+        self.assertEqual(engine._verification_runtime.created,1,'coordinators must share the existing CPU pool')
+
     def test_same_gallery_foreground_is_deferred(self):
         self.fixture(1)
         engine,tasks=self.engine(gids=('1','1'))
@@ -355,6 +377,99 @@ class BackgroundTests(unittest.TestCase):
             for thread in threads:thread.join(5);self.assertFalse(thread.is_alive())
             self.assertEqual(entered,['foreground','background'])
         finally:release.set();runtime.close()
+
+
+    def test_default_five_second_handoff_reports_before_session_exists_and_stops(self):
+        engine,tasks=self.engine(gids=('1','2'))
+        manager,calls=self.attach(engine)
+        task=tasks[1]
+        job=precheck.Job(task.guid,task.url,copy.deepcopy(task.config),manager._auth())
+        job.phase='识别本地目录';manager.jobs[task.guid]=job
+        seen=Event();lines=[];failures=[];original=task.logger.info
+        def info(fmt,*args,**kwargs):
+            message=fmt%args if args else fmt
+            if message.startswith('后台接管等待：'):
+                lines.append((time.monotonic(),message));seen.set()
+            return original(fmt,*args,**kwargs)
+        def take():
+            try:manager.take(task)
+            except BaseException as exc:failures.append(exc)
+        start=time.monotonic()
+        with patch.object(task.logger,'info',info):
+            thread=Thread(target=take);thread.start()
+            try:
+                self.assertTrue(seen.wait(7),'default 5-second handoff wait must be visible before session creation')
+                self.assertGreaterEqual(lines[0][0]-start,4.8)
+                self.assertIn('识别本地目录',lines[0][1]);self.assertIn('尚未开始图片校验',lines[0][1])
+            finally:job.ready.set();thread.join(3)
+            self.assertFalse(thread.is_alive());self.assertEqual(failures,[])
+            count=len(lines);Event().wait(.1);self.assertEqual(len(lines),count)
+        self.assertEqual(len(lines),1);self.assertEqual(calls,[])
+
+    def test_handoff_before_session_creation_reports_later_session_and_keeps_logs_separate(self):
+        self.fixture(2);engine,tasks=self.engine(gids=('1','2'),verify_progress_interval_seconds=.05)
+        manager,calls=self.attach(engine);task=tasks[1]
+        located=Event();release_location=Event();checking=Event();release_check=Event()
+        no_session=Event();with_session=Event();failures=[];lines=[]
+        locate=manager.index.locate;inspect=precheck.inspect_local;original=task.logger.info
+        def blocked_location(*args,**kwargs):
+            located.set()
+            if not release_location.wait(4):raise RuntimeError('test location timeout')
+            return locate(*args,**kwargs)
+        def blocked_inspect(*args,**kwargs):
+            checking.set()
+            if not release_check.wait(4):raise RuntimeError('test inspection timeout')
+            return inspect(*args,**kwargs)
+        def info(fmt,*args,**kwargs):
+            message=fmt%args if args else fmt
+            if message.startswith('后台接管等待：'):
+                lines.append(message)
+                (with_session if '已检查' in message else no_session).set()
+            return original(fmt,*args,**kwargs)
+        def take():
+            try:manager.take(task)
+            except BaseException as exc:failures.append(exc)
+        with patch.object(manager.index,'locate',blocked_location),patch.object(precheck,'inspect_local',blocked_inspect),patch.object(task.logger,'info',info):
+            manager.schedule_after(tasks[0]);self.assertTrue(located.wait(3))
+            thread=Thread(target=take);thread.start()
+            try:
+                self.assertTrue(no_session.wait(2));self.assertIsNone(manager.jobs[task.guid].session)
+                release_location.set();self.assertTrue(checking.wait(3));self.assertTrue(with_session.wait(2))
+                job=manager.jobs[task.guid]
+                job.session.progress('background-progress-route-sentinel')
+                self.assertIn('background-progress-route-sentinel',(self.root/'background.log').read_text(encoding='utf-8'))
+                self.assertNotIn('background-progress-route-sentinel',(self.root/'foreground.log').read_text(encoding='utf-8'))
+            finally:release_location.set();release_check.set();thread.join(5)
+        self.assertFalse(thread.is_alive());self.assertEqual(failures,[])
+        self.assertEqual(task._verifier.stats['checked'],3)
+        before=len(lines);Event().wait(.1);self.assertEqual(len(lines),before)
+        self.assertIn('RAM',next(line for line in lines if '已检查' in line))
+        self.assertNotIn('后台检查完成',(self.root/'foreground.log').read_text(encoding='utf-8'))
+        self.assertNotIn('后台接管等待',(self.root/'background.log').read_text(encoding='utf-8'))
+
+    def test_handoff_wait_cancel_and_directory_reservation_report_without_late_output(self):
+        for kind in ('take','reserve'):
+            with self.subTest(kind=kind):
+                engine,tasks=self.engine(gids=('1','2'),verify_progress_interval_seconds=.03)
+                manager,calls=self.attach(engine);task=tasks[1]
+                job=precheck.Job('other',task.url,copy.deepcopy(task.config),manager._auth())
+                job.local_gid=task.gid;job.folder=self.root/'same';manager.local_active[job.guid]=job
+                seen=Event();errors=[];lines=[];original=task.logger.info
+                def info(fmt,*args,**kwargs):
+                    if fmt.startswith('后台接管等待：'):lines.append(fmt%args);seen.set()
+                    return original(fmt,*args,**kwargs)
+                def wait():
+                    try:
+                        if kind=='take':manager.take(task)
+                        else:manager.reserve_folder(job.folder,task)
+                    except BaseException as exc:errors.append(exc)
+                with patch.object(task.logger,'info',info):
+                    thread=Thread(target=wait);thread.start()
+                    try:self.assertTrue(seen.wait(2))
+                    finally:manager.cancel();thread.join(3);job.ready.set()
+                self.assertFalse(thread.is_alive());self.assertEqual(len(errors),1);self.assertIsInstance(errors[0],InterruptedError)
+                self.assertIn('同作品' if kind=='take' else '同目录',lines[0])
+                count=len(lines);Event().wait(.05);self.assertEqual(count,len(lines))
 
 
 class RealSMBBackgroundTests(unittest.TestCase):

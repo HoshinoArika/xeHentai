@@ -171,6 +171,9 @@ class ImageNameTests(unittest.TestCase):
         for stop in (1,4,6):
             with self.subTest(after_move=stop):
                 folder,data=self.fixture(self.root/str(stop))
+                # Force a real naming cycle to retain both legacy transaction phases.
+                for key,item in data['pages'].items():item['source_name']='%06d.png'%(int(key)%3+1)
+                cyclic=self.opts();cyclic['image_name_mode']='original'
                 expected={key:item['sha256'] for key,item in data['pages'].items()}
                 with VerificationSession(self.opts()) as session:
                     good,_=integrity.verify_manifest(folder,data,session)
@@ -182,7 +185,7 @@ class ImageNameTests(unittest.TestCase):
                             session.request_cancel()
                             raise InterruptedError('injected migration cancel')
                     with patch.object(names,'_move',interrupted):
-                        with self.assertRaises(InterruptedError):names.migrate(folder,data,good,self.opts(),session,self.log)
+                        with self.assertRaises(InterruptedError):names.migrate(folder,data,good,cyclic,session,self.log)
                 self.assertTrue((folder/names.JOURNAL).exists())
                 saved=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
                 with VerificationSession(self.opts()) as restarted:
@@ -375,6 +378,17 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
 
 
 class RealSMBNameTests(unittest.TestCase):
+    def test_real_smb_original_cli_direct_rename_cancel_new_process(self):
+        parent=os.environ.get('XEH_TEST_SMB_PARENT')
+        if not parent:self.skipTest('actual SMB not configured')
+        fixture=ImageNameTests('test_real_original_entry_cancel_during_rename_then_restart_without_image_requests')
+        with integrity.staging_directory(Path(parent),prefix='_direct-cli-restart-') as root:
+            fixture.setUp()
+            try:
+                fixture.root=Path(root)
+                fixture.test_real_original_entry_cancel_during_rename_then_restart_without_image_requests()
+            finally:fixture.tearDown()
+
     def test_real_smb_migration_cancel_resume(self):
         parent=os.environ.get('XEH_TEST_SMB_PARENT')
         if not parent:self.skipTest('real SMB not configured')

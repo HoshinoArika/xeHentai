@@ -241,6 +241,81 @@ def file_name(name, parent, options=None, gid='', collision=''):
     return result
 
 
+def title_first_name(name,title,suffix,parent,opts,gid,category,total,reserve,meta=None,details=None):
+    if not opts['name_truncate'] or opts['name_truncate_mode']!='keep-id':
+        return fit_name(name,parent,opts,gid,reserve=reserve,protected=suffix)
+    byte_limit=min(opts['dir_name_max_utf8_bytes'],opts['file_name_max_utf8_bytes']-8)
+    unit_limit=opts['path_max_utf16_units']-units(str(Path(parent).absolute()))-1-reserve
+    fits=lambda value:len(value.encode('utf-8'))<=byte_limit and units(value)<=unit_limit
+    if fits(name):return name
+    meta=meta or {};tags=tag_lists(meta);alias_map=aliases(opts['name_aliases_file'])
+    raw=safe_component(meta.get('title') or title,legacy=True)
+    credits=[];core=raw
+    prefix=re.match(r'^\s*\[([^\]]+)\]\s*',raw)
+    if prefix and any(_represented(prefix.group(1),ns,v,alias_map) for ns in ('group','artist') for v in tags.get(ns,[])):
+        credits.append(prefix.group(1));core=raw[prefix.end():].strip() or raw
+    extra=title[:-len(raw)].strip() if raw and title.endswith(raw) else ''
+    if extra.startswith('[') and extra.endswith(']'):
+        credits.extend(extra[1:-1].split(opts['name_list_separator']))
+    credits=list(dict.fromkeys(credits))
+    languages=tags.get('language',[])
+    codes=[{'chinese':'zh','japanese':'ja','english':'en','korean':'ko'}.get(v,v) for v in languages if v not in ('translated','rewrite')]
+    language=opts['name_list_separator'].join(codes)
+    if 'translated' in languages:language+=('-tr' if language else 'tr')
+    if 'rewrite' in languages:language+=('-rewrite' if language else 'rewrite')
+    def represented(value):
+        if not language:return True
+        known=[v for v in languages if v not in ('translated','rewrite')]
+        if not known:return False
+        def one(v):
+            if v=='chinese':return bool(re.search(r'中国翻[訳译]|中國翻[譯訳]|中[国國]語翻[譯訳]|中文|[简簡繁]体|繁體',value)) or _represented(value,'language',v,alias_map)
+            if v=='japanese':return bool(re.search(r'日本[語语]|日文',value)) or _represented(value,'language',v,alias_map)
+            return _represented(value,'language',v,alias_map)
+        return all(one(v) for v in known) and ('translated' not in languages or bool(re.search(r'翻[訳译譯]|translated',value,re.I))) and ('rewrite' not in languages or _contains(value,'rewrite'))
+    def compose(body,credit='',parody='',force_language=False):
+        lang=language if force_language or not represented(body) else ''
+        return (('['+credit+'] ') if credit else '')+body+' '+' '.join('['+str(v)+']' for v in (gid,category,lang,parody,str(total)+'p') if v)
+    # Reserve known identity/category/language/pages before accepting long credits.
+    if not fits(compose('…',force_language=True)):
+        raise ValueError('name budget cannot preserve gallery identity/category/language/pages')
+    minimum_credit=''
+    for count in range(1,len(credits)+1):
+        value=opts['name_list_separator'].join(credits[:count])+(' +%d'%(len(credits)-count) if count<len(credits) else '')
+        if len(value.encode('utf-8'))<=48 and units(value)<=24:minimum_credit=value
+        else:break
+    if credits and not minimum_credit:
+        minimum_credit=_prefix(credits[0],34,18)+'…'+(' +%d'%(len(credits)-1) if len(credits)>1 else '')
+    if not fits(compose('…',minimum_credit,force_language=True)):minimum_credit=''
+    if not fits(compose(core,minimum_credit)):
+        suffix_bytes=len(compose('',minimum_credit,force_language=True).encode('utf-8'))
+        suffix_units=units(compose('',minimum_credit,force_language=True))
+        core=_prefix(core,byte_limit-suffix_bytes-len('…'.encode('utf-8')),unit_limit-suffix_units-1)+'…'
+        if core=='…':raise ValueError('name budget leaves no title text')
+    def pack(values,render):
+        maximum=opts['name_max_values'] or len(values);accepted=''
+        for count in range(1,min(maximum,len(values))+1):
+            candidate=opts['name_list_separator'].join(values[:count])
+            if count<len(values):candidate+=' +%d'%(len(values)-count)
+            if fits(render(candidate)):accepted=candidate
+            else:break
+        if not accepted and values:
+            tail=(' +%d'%(len(values)-1)) if len(values)>1 else ''
+            for length in range(len(values[0])-1,0,-1):
+                candidate=values[0][:length].rstrip()+'…'+tail
+                if fits(render(candidate)):accepted=candidate;break
+        return accepted
+    credit=pack(credits,lambda value:compose(core,value))
+    parodies=[safe_component('orig' if v=='original' else v,legacy=True) for v in tags.get('parody',[]) if not _represented(core,'parody',v,alias_map)]
+    parody=pack(parodies,lambda value:compose(core,credit,value))
+    result=compose(core,credit,parody)
+    if not fits(result):raise ValueError('structured gallery name exceeded budget')
+    if details is not None:
+        details.update(policy='field-budget-v2',utf8_bytes=len(result.encode('utf-8')),utf16_units=units(result),byte_budget=byte_limit,unit_budget=unit_limit,
+            displayed=dict(title=core,credits=credit,language='' if represented(core) else language,parody=parody),
+            complete=dict(title=raw,credits=credits,language=languages,parody=tags.get('parody',[])))
+    return result
+
+
 def gallery_path(root, meta, options=None, collision=False):
     opts=settings(options); fields, unresolved=values(meta,opts)
     rule=opts['gallery_name']
@@ -254,7 +329,7 @@ def gallery_path(root, meta, options=None, collision=False):
     rendered=rule.format_map(safe).replace('\\','/')
     parts=rendered.split('/')
     if any(p.strip() in ('.','..') for p in parts):raise ValueError('invalid rendered name path')
-    parent=Path(root).resolve(); full=[]
+    parent=Path(root).resolve(); full=[];fitting={}
     for index,part in enumerate(parts):
         name=safe_component(part,legacy=True)
         if not name:
@@ -264,11 +339,16 @@ def gallery_path(root, meta, options=None, collision=False):
         if final and collision:name+=' ['+str(meta['gid'])+']'
         protected=safe['compact_meta'] if final and not collision and name.endswith(safe['compact_meta']) else ''
         if final and collision:protected=' ['+str(meta['gid'])+']'
-        fitted=fit_name(name,parent,opts,str(meta['gid']) if final else '',reserve=64+16*(len(parts)-1-index),protected=protected)
+        reserve=64+16*(len(parts)-1-index)
+        if final and protected and '{title_enriched}' in opts['gallery_name'] and '{compact_meta}' in opts['gallery_name'] and not collision:
+            title=name[:-len(protected)].rstrip()
+            category=CATEGORIES.get(meta.get('category','').lower(),meta.get('category','').lower())
+            fitted=title_first_name(name,title,protected,parent,opts,str(meta['gid']),category,meta.get('total',0),reserve,meta,fitting)
+        else:fitted=fit_name(name,parent,opts,str(meta['gid']) if final else '',reserve=reserve,protected=protected)
         full.append(name);parent=parent/fitted
     if not parent.resolve().is_relative_to(Path(root).resolve()):raise ValueError('gallery name escapes output root')
     decision=dict(template=opts['gallery_name'],full_relative='/'.join(full),relative=str(parent.relative_to(Path(root).resolve())),
-        truncated='/'.join(full)!=parent.relative_to(Path(root).resolve()).as_posix(),unresolved_credit_tags=unresolved)
+        truncated='/'.join(full)!=parent.relative_to(Path(root).resolve()).as_posix(),unresolved_credit_tags=unresolved,field_budget=fitting)
     return parent,decision
 
 

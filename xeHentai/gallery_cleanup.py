@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+from concurrent.futures import ThreadPoolExecutor,as_completed
 
 from .integrity import MANIFEST, atomic_json, local_path, verify_manifest
 from .check_engine import signature, VerificationSession, VerificationRuntime
@@ -32,14 +33,22 @@ def _digest(path, session):
     cached=session.cache.get(session._key(path))
     if cached and cached[0]==before:return cached[1]['sha256'],before
     digest=hashlib.sha256()
-    with path.open('rb') as stream:
-        while data:=stream.read(1024*1024):
-            _cancel(session);digest.update(data)
+    with session.runtime.io_lease(session.options,session._cancel):
+        with path.open('rb') as stream:
+            while data:=stream.read(1024*1024):
+                _cancel(session);digest.update(data)
+                with session._status_lock:session.stats['cleanup_bytes_read']=session.stats.get('cleanup_bytes_read',0)+len(data)
     if signature(path)!=before:raise ValueError('file changed while planning cleanup')
     return digest.hexdigest(),before
 
 
 def clean(folder, data, good, options, session, log, dry_run=False):
+    from .filesystem_progress import stage
+    with stage(session,log,'画廊暂存清理',len(data.get('pages',{}))):
+        return _clean(folder,data,good,options,session,log,dry_run)
+
+
+def _clean(folder, data, good, options, session, log, dry_run=False):
     opts=configuration.resolve(options)
     folder=Path(folder).resolve();_cancel(session)
     if (folder/'.xeh-name-migration.json').exists():
@@ -50,6 +59,16 @@ def clean(folder, data, good, options, session, log, dry_run=False):
     if previous.get('pending') and previous.get('policy')!=policy:
         log.warning('清理策略已改变，保留未完成清理记录和备份，请先检查原清理计划。')
         return dict(status='warning',reason='policy changed during pending cleanup',pending=previous['pending'])
+    inventory={}
+    for private in ('.partials','.originals'):
+        directory=folder/private
+        try:
+            with __import__('os').scandir(directory) as it:entries=list(it)
+        except FileNotFoundError:continue
+        # Validate the directory once even when it contains no owned candidates.
+        if directory.is_symlink() or (hasattr(directory,'is_junction') and directory.is_junction()):
+            raise ValueError('cleanup refuses linked directory')
+        inventory.update({private+'/'+entry.name:entry for entry in entries})
     pages=copy.deepcopy(data['pages'])
     pending={}
     deferred=[]
@@ -60,9 +79,39 @@ def clean(folder, data, good, options, session, log, dry_run=False):
     for key,item in pages.items():
         if item.get('original') and item['original']!=item['file']:originals.setdefault(item['original'],[]).append(key)
 
+    digests={}
+    wanted=set()
+    for key,item in pages.items():
+        if key not in good or not selected(key):continue
+        wanted.add('.partials/%06d.part'%int(key))
+        original=item.get('original')
+        if original and (policy=='never' or (policy=='converted-only' and item.get('original_sha256',item['sha256'])==item['sha256'])):
+            wanted.add(str(original).replace('\\','/'))
+    wanted.update(str(e['path']).replace('\\','/') for e in previous.get('pending',[]) if all(owner in good and selected(owner) for owner in e.get('owners',[str(e.get('page',''))])))
+    paths=[name for name in wanted if name in inventory]
+    def digest_candidate(name):
+        try:return _digest(_private(folder,name),session)
+        except InterruptedError:raise
+        except Exception as exc:return exc
+    if paths:
+        session._filesystem_progress.update('核对候选文件',0,len(paths))
+        with ThreadPoolExecutor(max_workers=min(session.options['io_threads'],len(paths)),thread_name_prefix='xeh-clean-hash') as pool:
+            futures={pool.submit(digest_candidate,name):name for name in paths}
+            for number,future in enumerate(as_completed(futures),1):
+                _cancel(session);digests[futures[future]]=future.result()
+                session._filesystem_progress.update('核对候选文件',number,len(paths))
+
     def candidate(relative, expected, page, owners=None):
-        path=_private(folder,relative)
-        try:digest,stamp=_digest(path,session)
+        normalized=str(relative).replace('\\','/')
+        parts=normalized.split('/')
+        if len(parts)!=2 or parts[0] not in ('.partials','.originals') or parts[1] in ('','.','..'):raise ValueError('unsafe cleanup candidate')
+        if normalized not in inventory:return True
+        path=folder/relative
+        try:
+            result=digests.get(normalized)
+            if result is None:result=_digest(_private(folder,relative),session)
+            if isinstance(result,Exception):raise result
+            digest,stamp=result
         except FileNotFoundError:return True
         if digest!=expected and not (path.parent.name=='.partials' and stamp[0]==0):
             warnings.append('内容不符合已记录的暂存/原图哈希，保留：'+str(relative));return False
@@ -75,7 +124,8 @@ def clean(folder, data, good, options, session, log, dry_run=False):
         expected=pages[key].get('original_sha256') or pages[key]['sha256']
         candidate(entry['path'],expected,key)
 
-    for key,item in pages.items():
+    for number,(key,item) in enumerate(pages.items()):
+        session._filesystem_progress.update('核对副本',number,len(pages))
         if key not in good or not selected(key):continue
         _cancel(session)
         source_hash=item.get('original_sha256') or item['sha256']
@@ -111,15 +161,17 @@ def clean(folder, data, good, options, session, log, dry_run=False):
     data.update(pages=pages,cleanup=dict(status='pending',policy=policy,pending=plan,warnings=warnings))
     atomic_json(folder/MANIFEST,data)
     removed=0;freed=0;remaining=list(deferred)
-    for entry in plan:
+    for number,entry in enumerate(plan):
+        session._filesystem_progress.update('删除已确认副本',number,len(plan))
         _cancel(session)
         try:
-            path=_private(folder,entry['path'])
-            try:current=signature(path)
-            except FileNotFoundError:continue
-            if current!=entry['signature']:
-                warnings.append('计划后文件发生变化，保留：'+entry['path']);remaining.append(entry);continue
-            path.unlink();removed+=1;freed+=current[0]
+            with session.runtime.io_lease(session.options,session._cancel):
+                path=_private(folder,entry['path'])
+                try:current=signature(path)
+                except FileNotFoundError:continue
+                if current!=entry['signature']:
+                    warnings.append('计划后文件发生变化，保留：'+entry['path']);remaining.append(entry);continue
+                path.unlink();removed+=1;freed+=current[0]
         except OSError as exc:
             warnings.append('无法清理 %s: %s'%(entry['path'],exc));remaining.append(entry)
     stage_removed,stage_bytes,stage_warnings=_clean_stages(folder,good,selected,session)
@@ -130,14 +182,16 @@ def clean(folder, data, good, options, session, log, dry_run=False):
         known.update('.partials/%06d.part'%int(key) for key in pages)
         known.update(str(Path(entry['path'])) for entry in plan+deferred)
         if directory.is_dir() and not directory.is_symlink() and not (hasattr(directory,'is_junction') and directory.is_junction()):
+            known={str(Path(value)) for value in known}
             for entry in directory.iterdir():
-                if str(entry.relative_to(folder)) not in {str(Path(value)) for value in known}:
+                if str(entry.relative_to(folder)) not in known:
                     warnings.append('未确认归属的文件/目录，保留：'+str(entry.relative_to(folder)))
     for name in ('.partials','.originals'):
         directory=folder/name
         if directory.is_dir() and not directory.is_symlink() and not (hasattr(directory,'is_junction') and directory.is_junction()):
             try:directory.rmdir()
             except OSError:pass  # Never recurse over unrecognized data.
+    session._filesystem_progress.update('清单收尾',len(plan),len(plan))
     summary=dict(status='warning' if warnings or remaining else 'completed',policy=policy,pending=remaining,
                  removed_files=removed,freed_bytes=freed,warnings=warnings)
     data['cleanup']=summary
