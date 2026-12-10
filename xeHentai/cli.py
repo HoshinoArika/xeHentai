@@ -8,7 +8,7 @@ import os
 import time
 import argparse
 import traceback
-from threading import Thread
+from threading import Thread, Event
 from .i18n import i18n
 from .core import xeHentai
 from .const import *
@@ -114,7 +114,27 @@ def _write_batch_result(xeH,opt,interrupted):
     tasks=list(xeH._all_tasks.values())
     failed=[task.url for task in tasks if task.state!=TASK_STATE_FINISHED]
     atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed),failed=len(failed),
-        failed_urls=failed,interrupted=interrupted,pool_creations=xeH._verification_runtime.created))
+        failed_urls=failed,interrupted=interrupted,cancelled_by_user=getattr(xeH,'_user_cancelled',False),
+        pool_creations=xeH._verification_runtime.created))
+
+
+def _write_task_outcome(xeH,opt,interrupted):
+    failed=[t for t in xeH._all_tasks.values() if t.state!=TASK_STATE_FINISHED]
+    if opt.verify_images:
+        from .verification import write_report
+        from datetime import datetime,timezone
+        checked_at=datetime.now(timezone.utc).isoformat()
+        user_cancel=interrupted and getattr(xeH,'_user_cancelled',False)
+        rows=[dict(gid=str(getattr(t,'gid','')),url=t.url,
+            status='interrupted' if user_cancel and t.state!=TASK_STATE_FAILED else 'failed',checked_at=checked_at,
+            error='Task interrupted; rerun to resume' if user_cancel and t.state!=TASK_STATE_FAILED else 'Task did not finish; consult task log',
+            errors=getattr(t,'_verification',{}).get('errors',{}),
+            source_errors=getattr(t,'_verification',{}).get('source_errors',{})) for t in failed]
+        if rows:write_report(opt.dir,rows,merge=True)
+    with open(os.path.join(opt.dir,'failed_urls.txt'),'w',encoding='utf-8') as stream:
+        stream.write(''.join(t.url+'\n' for t in failed))
+    _write_batch_result(xeH,opt,interrupted)
+    return failed
 
 
 def _run_tasks(xeH, opt):
@@ -124,41 +144,47 @@ def _run_tasks(xeH, opt):
             for u in opt.urls:
                 xeH.add_task(u.strip())
             # Thread(target = lambda:(time.sleep(0.618), setattr(xeH, "_exit", XEH_STATE_SOFT_EXIT))).start()
-        task_thread = Thread(target=xeH._task_loop, name="main")
+        task_done=Event()
+        def run_loop():
+            try:xeH._task_loop()
+            finally:task_done.set()
+        task_thread = Thread(target=run_loop, name="main")
         task_thread.start()
         while xeH._exit < XEH_STATE_CLEAN:
             # if specify urls, finished this task and exit xeHentai
             if opt.urls and not [k for k, v in xeH._all_tasks.items() if TASK_STATE_WAITING <= v.state < TASK_STATE_FINISHED]:
-                xeH._exit = XEH_STATE_SOFT_EXIT
+                xeH._request_soft_exit()
             time.sleep(1)
     except KeyboardInterrupt:
-        xeH._user_cancelled = True
-        log.info(i18n.XEH_CLEANUP)
+        with xeH._state_lock:
+            completed=xeH._exit == XEH_STATE_CLEAN
+            if not completed:
+                xeH._user_cancelled = True
+                log.info(i18n.XEH_CLEANUP)
+        if completed:
+            if 'task_thread' in locals(): task_thread.join()
+            failed=_write_task_outcome(xeH,opt,False)
+            sys.exit(1 if failed else 0)
         xeH._term_threads()
     except Exception as ex:
         log.error(i18n.XEH_CRITICAL_ERROR % traceback.format_exc())
         xeH._term_threads()
     else:
-        failed = [t for t in xeH._all_tasks.values() if t.state != TASK_STATE_FINISHED]
-        if opt.verify_images:
-            from .verification import write_report
-            rows = [dict(gid=str(getattr(t, 'gid', '')), url=t.url, status='failed',
-                         error='Task did not finish; consult task log',
-                         errors=getattr(t, '_verification', {}).get('errors', {}),
-                         source_errors=getattr(t, '_verification', {}).get('source_errors', {})) for t in failed]
-            if rows:
-                write_report(opt.dir, rows, merge=True)
-        with open(os.path.join(opt.dir, 'failed_urls.txt'), 'w', encoding='utf-8') as f:
-            f.write(''.join(t.url + '\n' for t in failed))
-        _write_batch_result(xeH,opt,False)
+        failed = _write_task_outcome(xeH,opt,False)
         sys.exit(1 if failed else 0)
-    try:
-        # we should call cleanup ourself because we break out of task_loop
-        if 'task_thread' in locals(): task_thread.join()
-        xeH._cleanup()
-    except KeyboardInterrupt:
-        pass
-    _write_batch_result(xeH,opt,True)
+    # Keep the output lock until the task loop and workers have actually stopped.
+    # Repeated Ctrl+C must not bypass cleanup or release the directory early.
+    while True:
+        try:
+            if 'task_thread' in locals():
+                task_done.wait()
+                task_thread.join()
+            xeH._cleanup()
+            break
+        except KeyboardInterrupt:
+            xeH._user_cancelled=True
+            xeH._term_threads()
+    _write_task_outcome(xeH,opt,True)
     # this is mandatory for ctrl+c kill
     sys.exit(130)
 

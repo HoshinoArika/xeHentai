@@ -68,6 +68,14 @@ class Task(object):
             # if 'resampled' in self.meta:
             #     del self.meta['resampled']
 
+    def mark_cancelled(self):
+        # Explicit RPC pause stays paused; interrupted active work stays restartable.
+        if self.state in (TASK_STATE_FINISHED,TASK_STATE_FAILED): return
+        if self.state != TASK_STATE_PAUSED: self.state=TASK_STATE_WAITING
+        if not getattr(self,'_cancel_logged',False):
+            self.logger.info('Verification cancelled by user; task unfinished | URL: %s',self.url)
+            self._cancel_logged=True
+
     def set_fail(self, code):
         self.state = TASK_STATE_FAILED
         self.failcode = code

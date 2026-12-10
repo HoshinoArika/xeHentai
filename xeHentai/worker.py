@@ -253,6 +253,7 @@ class HttpWorker(Thread, HttpReq):
                 ))
                 self.flt(_FakeResponse(url), self.f_suc, self.f_fail)
             except Exception as ex:
+                if isinstance(ex,InterruptedError) and self._exit(self): break
                 self.logger.warning(i18n.THREAD_UNCAUGHT_EXCEPTION % (self.tname, traceback.format_exc()))
                 self.flt(_FakeResponse(url), self.f_suc, self.f_fail)
         # notify monitor the last time
@@ -261,26 +262,37 @@ class HttpWorker(Thread, HttpReq):
 
 class ArchiveWorker(Thread):
     # this worker is not managed by monitor
-    def __init__(self, logger, task, exit_check = None):
+    def __init__(self, logger, task, exit_check = None, user_cancelled=None):
         Thread.__init__(self, name = "archiver%s" % task.guid)
         self.daemon = True
         self.logger = logger
         self.task = task
-        self._exit = lambda x: False
+        self._exit = exit_check if exit_check else lambda x: False
+        self._user_cancelled=user_cancelled or (lambda:getattr(task,'_cancelled_by_user',False))
+
+    def _mark_cancelled(self):
+        if self._user_cancelled():
+            if self.task.state==TASK_STATE_FINISHED:self.task.state=TASK_STATE_MAKE_ARCHIVE
+            self.task.mark_cancelled()
 
     def run(self):
         while self.task.state < TASK_STATE_FINISHED:
             if self._exit(self) or self.task.state in (TASK_STATE_PAUSED, TASK_STATE_FAILED):
+                if self._exit(self):self._mark_cancelled()
                 return
             time.sleep(1)
+        if self._exit(self):self._mark_cancelled();return
         self.logger.info(i18n.TASK_START_MAKE_ARCHIVE % self.task.guid)
         self.task.state = TASK_STATE_MAKE_ARCHIVE
         t = time.time()
         try:
             pth = self.task.make_archive()
         except Exception as ex:
-            self.task.state = TASK_STATE_FAILED
-            self.task.log_error(i18n.c(ERR_CANNOT_MAKE_ARCHIVE) % traceback.format_exc())
+            if isinstance(ex,InterruptedError) and self._exit(self) and self._user_cancelled():
+                self._mark_cancelled()
+            else:
+                self.task.state = TASK_STATE_FAILED
+                self.task.log_error(i18n.c(ERR_CANNOT_MAKE_ARCHIVE) % traceback.format_exc())
         else:
             self.task.state = TASK_STATE_FINISHED
             self.logger.info(i18n.TASK_MAKE_ARCHIVE_FINISHED % (self.task.guid, pth, time.time() - t))
@@ -431,12 +443,17 @@ class Monitor(Thread):
                         self.logger.warning(i18n.TASK_STUCK % self.task.guid)
                         break
             time.sleep(0.5)
+        if self._exit('mon') and getattr(self.task,'_cancelled_by_user',False):
+            self.task.mark_cancelled();self.task.cleanup();return
         if self.task.meta['finished'] == self.task.meta['total']:
             try:
                 _err = self.task.rename_fname()
-            except Exception:
-                self.task.state = TASK_STATE_FAILED
-                self.task.log_error(traceback.format_exc())
+            except Exception as exc:
+                if isinstance(exc,InterruptedError) and self._exit('mon') and getattr(self.task,'_cancelled_by_user',False):
+                    self.task.mark_cancelled()
+                else:
+                    self.task.state = TASK_STATE_FAILED
+                    self.task.log_error(traceback.format_exc())
                 self.task.cleanup()
                 return
             if _err:

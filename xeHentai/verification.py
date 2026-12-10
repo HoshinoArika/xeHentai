@@ -16,11 +16,12 @@ def get_session(task):
     if not hasattr(task, '_verifier'):
         task._verifier = VerificationSession(task.config,
             Path(task.get_fpath()) / '.xeh-check-cache.json', task.logger.info,
-            runtime=getattr(task,'_verification_runtime',None))
+            runtime=getattr(task,'_verification_runtime',None), resume=True)
         elapsed=getattr(task,'_directory_seconds',0.)
         task._verifier.stats['directory_seconds']+=elapsed
         task._verifier.started-=elapsed
         task._directory_seconds=0.
+    if getattr(task,'_verification_cancel_requested',False): task._verifier.request_cancel()
     return task._verifier
 
 
@@ -128,6 +129,8 @@ def scan(task):
                 restored.update(download_ori=item.get('download_ori', False), source_name=item.get('source_name', item['file']))
                 good[key] = restored
                 del errors[key]
+        except InterruptedError:
+            raise
         except Exception:
             pass
     data['pages'] = good
@@ -278,9 +281,9 @@ def finish(task):
         raise ValueError('retained originals failed validation: %s' % source_errors)
     task.logger.info('Verified %s: %d/%d pages; selected range complete' %
                      (task.gid, len(good), task.meta['total']))
-    task.logger.info('Verification: %s; %d logical CPUs; %d file checks, %d cache hits; %.2fs' %
+    task.logger.info('Verification: %s; %d logical CPUs; %d file checks, %d cache hits, %d resumed; %.2fs' %
         (session.options['mode'], session.options['cores'], session.stats['checked'],
-         session.stats['cache_hits'], session.summary()['active_seconds']))
+         session.stats['cache_hits'], session.stats['resumed'], session.summary()['active_seconds']))
     task.logger.info('Verification timing: %.2fs active, %.2fs session; %.2fs discover, %.2fs prepare, %.2fs state, %.2fs paths, %.2fs cache; %d pool creations/%d reuses' %
         (session.summary()['active_seconds'],session.summary()['session_age_seconds'],session.stats['directory_seconds'],session.stats['preparation_seconds'],session.stats['stat_seconds'],
          session.stats['path_seconds'],session.stats['cache_read_seconds']+session.stats['cache_write_seconds'],
@@ -304,7 +307,7 @@ def write_report(root, results, merge=False):
             try:
                 previous = json.loads((root / 'check_report.json').read_text(encoding='utf-8'))
                 if not isinstance(previous, list): previous = []
-                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped')]
+                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped','interrupted')]
             except (OSError, ValueError): previous = []
             keys = {str(row.get('gid') or row.get('url') or row.get('path')) for row in results}
             results = [row for row in previous if str(row.get('gid') or row.get('url') or row.get('path')) not in keys] + results

@@ -303,6 +303,7 @@ class VerificationSession:
         self.progress = progress
         self.cache, self.errors, self.history = {}, {}, {}
         self._dirty = {}
+        self._saved_checkpoint = None
         self._pool = self._tokens = None
         self.runtime=runtime or VerificationRuntime()
         self._owns_runtime=runtime is None
@@ -664,6 +665,7 @@ class VerificationSession:
         key = self._key(path)
         info = dict(info, validation=dict(info.get('validation', {}), full=True, signature=signature(path)))
         self.cache[key] = (info['validation']['signature'], info)
+        self._run_validated.add(key)
         self.errors.pop(key, None)
         if self._persistable(key):
             self._dirty[key] = info
@@ -692,6 +694,7 @@ class VerificationSession:
     def close(self):
         with self._lock:
             start=time.perf_counter()
+            if self._cancel.is_set(): self.interrupted=True
             self._phase('cleanup')
             for name in ('_read_pool','_stat_pool'):
                 pool=getattr(self,name)
@@ -707,9 +710,12 @@ class VerificationSession:
             if self.cache_path and not self.cache_path.parent.is_dir():
                 self.stats['cache_skipped_missing_directory']=True
                 return
-            if self.cache_path and (self._dirty or self.resume_enabled):
+            checkpoint=(self.interrupted,tuple(sorted(self._run_validated)))
+            if self.cache_path and (self._dirty or (self.resume_enabled and checkpoint!=self._saved_checkpoint)):
                 start=time.perf_counter()
-                try:self._save_history()
+                try:
+                    self._save_history()
+                    self._saved_checkpoint=checkpoint
                 except OSError as exc:
                     self.stats['cache_write_error']=str(exc)
                     if self.progress:self.progress('Verification cache not saved; next run will recheck files: %s'%exc)
@@ -728,7 +734,8 @@ class VerificationSession:
             output = dict(version=2, files=files)
             if self.resume_enabled:
                 if self.interrupted:
-                    output['interrupted'] = dict(level=self.options['level'], originals=self.options['originals'], files=sorted(self._run_validated))
+                    retained=(self._run_validated | self._resume_paths)-self.errors.keys()
+                    output['interrupted'] = dict(level=self.options['level'], originals=self.options['originals'], files=sorted(retained))
             elif current.get('interrupted'):
                 output['interrupted'] = current['interrupted']
             atomic_json(self.cache_path, output)

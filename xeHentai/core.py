@@ -44,6 +44,7 @@ class xeHentai(object):
         self._exit = False
         self._user_cancelled = False
         self._cleanup_lock = RLock()
+        self._state_lock = RLock()
         self.tasks = Queue() # for queueing, stores gid only
         self.last_task_guid = None
         self._all_tasks = {} # for saving states
@@ -111,10 +112,12 @@ class xeHentai(object):
         return request
 
     def _get_httpworker(self, tid, task_q, flt, suc, fail, keep_alive, proxy_policy, timeout, stream_mode, lowspeed_threshold):
-        return HttpWorker(tid, task_q, flt, suc, fail,
+        worker = HttpWorker(tid, task_q, flt, suc, fail,
             headers = self.headers, proxy = self.proxy, logger = self.logger,
             keep_alive = keep_alive, proxy_policy = proxy_policy, timeout = timeout, stream_mode = stream_mode,
             lowspeed_threshold = lowspeed_threshold)
+        worker._exit=lambda unused:self._exit >= XEH_STATE_FULL_EXIT
+        return worker
 
     def add_task(self, url, **cfg_dict):
         url = url.strip()
@@ -218,7 +221,8 @@ class xeHentai(object):
             if task.state >= TASK_STATE_SCAN_IMG and not monitor_started:
                 self.logger.verbose("state %d >= %d, bring up montior" % (task.state, TASK_STATE_SCAN_IMG))
                 # bring up the monitor here, ahead of workers
-                mon = Monitor(req, self.proxy, self.logger, task, ignored_errors=task.config['ignored_errors'])
+                mon = Monitor(req, self.proxy, self.logger, task, ignored_errors=task.config['ignored_errors'],
+                    exit_check=lambda unused:self._exit >= XEH_STATE_FULL_EXIT)
                 _ = ['down-%d' % (i + 1) for i in range(task.config['download_thread_cnt'])]
                 # if we jumpstart from a saved session to DOQNLOAD
                 # there will be no scan_thread
@@ -362,7 +366,8 @@ class xeHentai(object):
                     if self._all_threads[TASK_STATE_MAKE_ARCHIVE]:
                         self._all_threads[TASK_STATE_MAKE_ARCHIVE][0].join()
                         self._all_threads[TASK_STATE_MAKE_ARCHIVE] = []
-                    _a = ArchiveWorker(self.logger, task)
+                    _a = ArchiveWorker(self.logger, task,exit_check=lambda unused:self._exit >= XEH_STATE_FULL_EXIT,
+                        user_cancelled=lambda:self._user_cancelled)
                     self._all_threads[TASK_STATE_MAKE_ARCHIVE].append(_a)
                     _a.start()
                 # break current task loop
@@ -404,8 +409,7 @@ class xeHentai(object):
                         self._do_task(task_guid)
                     except InterruptedError:
                         if self._exit == XEH_STATE_FULL_EXIT and self._user_cancelled:
-                            task.state = TASK_STATE_PAUSED
-                            self.logger.info('Verification cancelled by user; task unfinished | URL: %s',task.url)
+                            task.mark_cancelled()
                         else:
                             task.state = TASK_STATE_FAILED
                             task.log_error(traceback.format_exc())
@@ -416,14 +420,25 @@ class xeHentai(object):
                         task.cleanup()
         self._cleanup()
 
+    def _request_soft_exit(self):
+        with self._state_lock:
+            if self._exit == XEH_STATE_RUNNING:
+                self._exit = XEH_STATE_SOFT_EXIT
+
     def _term_threads(self):
-        for task in list(self._all_tasks.values()):
-            if hasattr(task, '_verifier'):
-                task._verifier.request_cancel()
-        self._exit = XEH_STATE_FULL_EXIT
+        # Publish stop state and worker exits before waking verification waiters.
+        with self._state_lock:
+            if self._exit == XEH_STATE_CLEAN: return
+            self._exit = XEH_STATE_FULL_EXIT
         for l in self._all_threads:
             for p in l:
                 p._exit = lambda x:True
+        for task in list(self._all_tasks.values()):
+            if task.state in (TASK_STATE_FINISHED,TASK_STATE_FAILED): continue
+            task._verification_cancel_requested=True
+            if self._user_cancelled: task._cancelled_by_user=True
+            if hasattr(task, '_verifier'):
+                task._verifier.request_cancel()
 
     def _cleanup(self):
         with self._cleanup_lock:
@@ -431,7 +446,8 @@ class xeHentai(object):
             return self._cleanup_impl()
 
     def _cleanup_impl(self):
-        self._exit = self._exit if self._exit > 0 else XEH_STATE_SOFT_EXIT
+        with self._state_lock:
+            if self._exit == XEH_STATE_RUNNING: self._exit = XEH_STATE_SOFT_EXIT
         self.save_session()
         self._join_all()
         for task in list(self._all_tasks.values()):
@@ -449,9 +465,10 @@ class xeHentai(object):
         self._verification_runtime.close()
         # save it again in case we miss something
         self.save_session()
-        self.logger.info(i18n.XEH_LOOP_FINISHED)
-        self.logger.cleanup()
-        self._exit = XEH_STATE_CLEAN
+        with self._state_lock:
+            self.logger.info(i18n.XEH_LOOP_FINISHED)
+            self.logger.cleanup()
+            self._exit = XEH_STATE_CLEAN
 
     def _join_all(self):
         for l in self._all_threads:
