@@ -82,6 +82,13 @@ set "VERIFY_MODE=parallel"
 set "VERIFY_CORES=32"
 set "VERIFY_LEVEL=full"
 set "VERIFY_ORIGINALS=False"
+REM Reuse one original xeH process and its check pool for all URLs.
+REM False retains the original per-URL subprocess mode.
+set "BATCH_REUSE=True"
+REM Reader concurrency and compressed prefetch budget; decoder cores remain independent.
+set "VERIFY_IO_THREADS=8"
+set "VERIFY_PREFETCH_MIB=64"
+set "VERIFY_PIPELINE=True"
 
 
 
@@ -93,6 +100,7 @@ set "SCRIPT_LOG=%~dp0download_script.log"
 set "RUN_LOG=%~dp0current_run.log"
 set "FAILED_FILE=%~dp0failed_urls.txt"
 set "DEBUG_HTML=%~dp0debug.htm"
+set "BATCH_RESULT_FILE=%~dp0batch_result.json"
 
 set "URL_COUNT=0"
 set "CURRENT_INDEX=0"
@@ -367,6 +375,11 @@ echo ============================================================
 echo Starting Downloads
 echo ============================================================
 
+if /i "%BATCH_REUSE%"=="True" (
+    call :DOWNLOAD_BATCH
+    goto :SUMMARY
+)
+
 for /f "usebackq delims= eol=#" %%U in ("%URL_FILE%") do (
     call :DOWNLOAD_ONE "%%U"
 )
@@ -375,6 +388,8 @@ for /f "usebackq delims= eol=#" %%U in ("%URL_FILE%") do (
 REM ============================================================
 REM Summary
 REM ============================================================
+
+:SUMMARY
 
 set /a SUCCESS_COUNT=URL_COUNT-FAILED_COUNT
 
@@ -482,6 +497,7 @@ REM Append a dot component so a trailing backslash cannot escape the closing quo
 --dir-name-max-utf8-bytes %DIR_NAME_MAX_UTF8_BYTES% --file-name-max-utf8-bytes %FILE_NAME_MAX_UTF8_BYTES% --path-max-utf16-units %PATH_MAX_UTF16_UNITS% ^
 --verify-images True ^
 --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
+--verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% ^
 -t %THREADS% ^
 --timeout %TIMEOUT% ^
 --auto-update off ^
@@ -602,6 +618,63 @@ exit /b
 REM ============================================================
 REM Fatal Error
 REM ============================================================
+
+
+:DOWNLOAD_BATCH
+
+if exist "%RUN_LOG%" del /q "%RUN_LOG%" >nul 2>&1
+if exist "%BATCH_RESULT_FILE%" del /q "%BATCH_RESULT_FILE%" >nul 2>&1
+echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress follows.
+
+"%PYTHON%" -u "%XEH%" ^
+--cookie-file "%COOKIE_FILE%" ^
+-p "%PROXY%" ^
+--proxy-image ^
+-d "%OUTPUT_DIR%\." ^
+-j %JPN_TITLE% ^
+-r %RENAME_ORIGINAL% ^
+-a %ARCHIVE% ^
+--image-format %IMAGE_FORMAT% ^
+--gallery-name "%GALLERY_NAME%" --gallery-name-conflict %GALLERY_NAME_CONFLICT% ^
+--name-list-separator "%NAME_LIST_SEPARATOR%" --name-max-values %NAME_MAX_VALUES% --name-aliases-file "%NAME_ALIASES_FILE%" ^
+--name-truncate %NAME_TRUNCATE% --name-truncate-mode %NAME_TRUNCATE_MODE% ^
+--dir-name-max-utf8-bytes %DIR_NAME_MAX_UTF8_BYTES% --file-name-max-utf8-bytes %FILE_NAME_MAX_UTF8_BYTES% --path-max-utf16-units %PATH_MAX_UTF16_UNITS% ^
+--verify-images True ^
+--verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
+--verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% ^
+-t %THREADS% ^
+--timeout %TIMEOUT% ^
+--auto-update off ^
+-l "%RUN_LOG%" ^
+--urls-file "%URL_FILE%" --batch-progress --batch-result-file "%BATCH_RESULT_FILE%" --log-mirror "%SCRIPT_LOG%"
+
+set "XEH_EXIT=%ERRORLEVEL%"
+set "FAILED_COUNT=%URL_COUNT%"
+if exist "%BATCH_RESULT_FILE%" (
+    "%PYTHON%" -c "import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); Path(sys.argv[2]).write_text(''.join(u+'\n' for u in d['failed_urls']),encoding='utf-8'); print(d['failed'])" "%BATCH_RESULT_FILE%" "%FAILED_FILE%" >"%RUN_LOG%.counts"
+    if errorlevel 1 (
+        call :FATAL "Cannot read batch result; consult terminal and task log"
+    ) else (
+        set /p FAILED_COUNT=<"%RUN_LOG%.counts"
+    )
+    del /q "%RUN_LOG%.counts" >nul 2>&1
+) else (
+    call :FATAL "Downloader stopped before producing a batch result; consult terminal"
+    >>"%SCRIPT_LOG%" echo [ERROR] Batch result missing. ExitCode=%XEH_EXIT%
+    "%PYTHON%" -c "import sys; from pathlib import Path; p=Path(sys.argv[1]); Path(sys.argv[2]).write_text(''.join(u.strip()+'\n' for u in p.read_text(encoding='utf-8-sig').splitlines() if u.strip() and not u.lstrip().startswith('#')),encoding='utf-8')" "%URL_FILE%" "%FAILED_FILE%"
+)
+if not "%XEH_EXIT%"=="0" if "%FAILED_COUNT%"=="0" call :FATAL "Downloader returned a nonzero exit code"
+REM Native --log-mirror already appended each record live; do not duplicate the batch log.
+>>"%SCRIPT_LOG%" echo [BATCH] Completed. ExitCode=%XEH_EXIT% Failed=%FAILED_COUNT%
+if not "%FAILED_COUNT%"=="0" (
+    echo [FAILED] %FAILED_COUNT% tasks; see failed URL list and task log.
+    if exist "%RUN_LOG%" (
+        echo Historical WARN/ERROR replay for the finished batch - NOT new live events:
+        findstr /C:"WARN -" /C:"ERROR -" "%RUN_LOG%"
+        echo End historical replay.
+    )
+)
+exit /b
 
 :FATAL
 
