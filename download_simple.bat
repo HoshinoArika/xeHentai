@@ -20,9 +20,11 @@ set "VERIFY_IO_THREADS=8"
 REM RAM input budget in MiB, on demand; not total process memory.
 set "VERIFY_PREFETCH_MIB=512"
 set "VERIFY_PIPELINE=True"
+set "SEQUENTIAL_GALLERIES=True"
+set "CONSOLE_DETAILS=False"
 
 REM -a False: keep folders; do not create ZIP.
-py -u xeH.py -d "%OUTPUT_DIR%\." --urls-file "%~dp0urls.txt" --cookie-file "%~dp0cookie.txt" -p "%PROXY%" --proxy-image --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% --verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% --image-format "%FORMAT%" -a False -r False --auto-update off --timeout 30
+py -u xeH.py -d "%OUTPUT_DIR%\." --urls-file "%~dp0urls.txt" --cookie-file "%~dp0cookie.txt" -p "%PROXY%" --proxy-image --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% --verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% --sequential-galleries %SEQUENTIAL_GALLERIES% --console-details %CONSOLE_DETAILS% --image-format "%FORMAT%" -a False -r False --auto-update off --timeout 30
 set "RESULT=%ERRORLEVEL%"
 echo.
 echo Exit code: %RESULT%  (0=all galleries verified, 1=failed or unconfirmed)

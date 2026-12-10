@@ -12,7 +12,7 @@ REM ============================================================
 REM Script Version
 REM ============================================================
 
-set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1"
+set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+LOGVIEW-20261210"
 
 
 REM ============================================================
@@ -52,7 +52,7 @@ set "TIMEOUT=30"
 REM Japanese title
 set "JPN_TITLE=True"
 
-REM Original filenames
+REM False = page-order names (000001.ext); True = source filenames, which may sort differently.
 set "RENAME_ORIGINAL=False"
 
 REM False = keep folder
@@ -85,6 +85,11 @@ set "VERIFY_ORIGINALS=False"
 REM Reuse one original xeH process and its check pool for all URLs.
 REM False retains the original per-URL subprocess mode.
 set "BATCH_REUSE=True"
+REM Ordered gallery blocks; keep detailed diagnostics in files by default.
+set "SEQUENTIAL_GALLERIES=True"
+set "CONSOLE_DETAILS=False"
+REM Optional historical warning/error replay, with original timestamps and colors.
+set "REPLAY_DIAGNOSTICS=False"
 REM RAM budget in MiB, allocated on demand; 2048 MiB = 2 GiB. No image staging to disk.
 REM Covers in-flight compressed inputs, not total process memory or decoded pixels.
 REM Reader concurrency is independent of decoder cores.
@@ -350,6 +355,14 @@ echo.
 echo Archive:
 echo   %ARCHIVE%
 echo.
+echo Verification:
+echo   %VERIFY_LEVEL%, %VERIFY_MODE%, %VERIFY_CORES% cores, %VERIFY_PREFETCH_MIB% MiB RAM input budget
+echo.
+echo Log View:
+echo   Ordered galleries: %SEQUENTIAL_GALLERIES%
+echo   Console details: %CONSOLE_DETAILS%
+echo   Historical replay: %REPLAY_DIAGNOSTICS%
+echo.
 
 
 REM ============================================================
@@ -500,6 +513,7 @@ REM Append a dot component so a trailing backslash cannot escape the closing quo
 --verify-images True ^
 --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
 --verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% ^
+--sequential-galleries %SEQUENTIAL_GALLERIES% --console-details %CONSOLE_DETAILS% ^
 -t %THREADS% ^
 --timeout %TIMEOUT% ^
 --auto-update off ^
@@ -576,13 +590,10 @@ echo.
 >>"%SCRIPT_LOG%" echo ExitCode=%XEH_EXIT%
 
 
-if exist "%RUN_LOG%" (
-    echo Historical WARN/ERROR replay for the finished task - NOT new live events:
-    echo.
-    findstr /C:"WARN -" /C:"ERROR -" "%RUN_LOG%"
-    echo End historical replay. The next URL, if any, starts a new download process.
-    echo.
+if /i "%REPLAY_DIAGNOSTICS%"=="True" if exist "%RUN_LOG%" (
+    "%PYTHON%" -u "%XEH%" --replay-log "%RUN_LOG%"
 )
+echo Detailed diagnostics are saved in the task log above.
 
 
 if exist "%DEBUG_HTML%" (
@@ -644,6 +655,7 @@ echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress f
 --verify-images True ^
 --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
 --verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% ^
+--sequential-galleries %SEQUENTIAL_GALLERIES% --console-details %CONSOLE_DETAILS% ^
 -t %THREADS% ^
 --timeout %TIMEOUT% ^
 --auto-update off ^
@@ -670,11 +682,11 @@ REM Native --log-mirror already appended each record live; do not duplicate the 
 >>"%SCRIPT_LOG%" echo [BATCH] Completed. ExitCode=%XEH_EXIT% Failed=%FAILED_COUNT%
 if not "%FAILED_COUNT%"=="0" (
     echo [FAILED] %FAILED_COUNT% tasks; see failed URL list and task log.
-    if exist "%RUN_LOG%" (
-        echo Historical WARN/ERROR replay for the finished batch - NOT new live events:
-        findstr /C:"WARN -" /C:"ERROR -" "%RUN_LOG%"
-        echo End historical replay.
+    if /i "%REPLAY_DIAGNOSTICS%"=="True" if exist "%RUN_LOG%" (
+        "%PYTHON%" -u "%XEH%" --replay-log "%RUN_LOG%"
     )
+    echo Detailed diagnostics: "%RUN_LOG%"
+
 )
 exit /b
 
