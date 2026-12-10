@@ -1,0 +1,92 @@
+# coding:utf-8
+"""用户配置：日常只修改此文件；不会被程序更新覆盖。
+
+优先级：项目默认值 < 本文件 < 本次显式命令参数。
+完整字段及默认值见 xeHentai/config.py；省略的字段继承默认值。
+Cookie内容仍放在cookie.txt，不写进运行日志。
+"""
+# 仓库临时下载位置参考（未启用）：temp_downloads
+CONFIG = {
+    # 01 路径：相对路径以本配置文件所在目录为基准；UNC路径直接填写。
+    'paths': {'dir': 'temp_downloads',
+     'runtime_dir': 'runtime',
+     'urls_file': 'urls.txt',
+     'cookie_file': 'cookie.txt',
+     'name_aliases_file': 'naming_aliases.json'},
+
+    # 02 下载：下载线程与校验核心数是两套配置。
+    'download': {'download_thread_cnt': 5, 'download_timeout': 30},
+
+    # 03 网络与代理
+    'network': {'proxy': []},
+
+    # 04 画廊文件夹：原标题优先、字段补缺、紧凑后缀。
+    'gallery_naming': {'jpn_title': True,
+     'gallery_name': '{title_enriched} {compact_meta}',
+     'gallery_name_conflict': 'error',
+     'name_list_separator': '、',
+     'name_max_values': 0},
+
+    # 05 图片文件名：作品ID_补零页码_原文件名；检查与自动改名是两个开关。
+    # check_image_names：只检查已有图片名称，与内容校验无关。
+    # rename_existing_images：上项开启后才自动改已有名称，不控制新图片。
+    'image_naming': {'rename_ori': False,
+     'image_name_mode': 'id-index-original',
+     'image_index_width': 6,
+     'check_image_names': True,
+     'rename_existing_images': True},
+
+    # 06 名称限制：UTF-8字节与完整路径UTF-16长度。
+    'name_limits': {'name_truncate': True,
+     'name_truncate_mode': 'keep-id',
+     'dir_name_max_utf8_bytes': 240,
+     'file_name_max_utf8_bytes': 240,
+     'path_max_utf16_units': 240},
+
+    # 07 图片处理：original保存下载编码，不转换。
+    'images': {'image_format': 'original'},
+
+    # 08 内容校验：full完整解码各帧+结构与hash检查，不因优化降低校验强度。
+    # verify_mode=serial时verify_cores必须为1；parallel可指定可用逻辑核心数。
+    # verify_prefetch_mib为RAM内压缩图片输入预算，按需使用，不预写本地硬盘；512MiB为示例预算。
+    # 此预算不包含进程池、解码后像素与系统文件缓存；verify_io_threads独立控制读取并发。
+    'verification': {'verify_mode': 'parallel',
+     'verify_cores': None,
+     'verify_level': 'full',
+     'verify_originals': False,
+     'verify_io_threads': 8,
+     'verify_prefetch_mib': 512,
+     'verify_pipeline': True},
+
+    # 09 后台预检查：只读准备后续画廊，资源与前台共享。
+    'background_precheck': {'background_precheck_enabled': True, 'background_precheck_lookahead': 3},
+
+    # 10 日志：数量在下面 log_keep_recent_runs 修改；默认/当前=10轮，不是10个文件。
+    # 一次完整 download.bat 的所有URL算1轮，旧逐URL模式也如此；成功/失败/取消都计入。
+    # runtime/runs/ 每轮含前台、后台、脚本日志、报告与失败链接；正在运行的轮次额外保留。
+    # console_details=False精简终端，完整诊断仍写文件；回放默认关闭以免旧时间混入末尾。
+    'logging': {'log_console_details': False, 'replay_diagnostics': False, 'log_keep_recent_runs': 10},
+
+    # 11 清理：cleanup_temp_after_success=True，在页面通过full后清理确认归属的暂存/重复副本。
+    # .partials是接收暂存，.originals是保留原图；失败/取消时需要恢复的内容不会按垃圾删除。
+    # original_backup_policy：converted-only仅保留与成品不同的原图（转换后可用来还原）；
+    # always始终保留原图备份；never明确丢弃原图（与转换后verify_originals=True不兼容）。
+    # 不转换且同字节时Manifest的original指向成品本身；删掉重复备份后不再有独立修复副本。
+    # keep_check_cache_after_success=False：成功的完整画廊删冗余校验缓存；中断检查点保留在画廊。
+    # 未知文件、哈希不符、未结束改名事务只报告/保留，不递归清空私人文件夹。
+    'cleanup': {'cleanup_temp_after_success': True,
+     'original_backup_policy': 'converted-only',
+     'keep_check_cache_after_success': False},
+
+    # 12 归档：False保留文件夹、不打包。
+    'archive': {'make_archive': False},
+
+    # 13 启动：batch_reuse=True复用进程；False保留原逐URL模式。
+    'launcher': {'batch_reuse': True},
+
+    # 14 高级：Manifest、标签、页码、来源名与hash长期留在各画廊，移动画廊仍可使用。
+    # runtime_enabled控制直接xeH.py的近期记录布局；完整版BAT始终按完整批次保存，避免拆成多轮。
+    # auto_update=off保留原自定义脚本行为，不在启动时自动更新源码。
+    'advanced': {'sequential_galleries': True, 'runtime_enabled': True, 'auto_update': 'off'},
+
+}
