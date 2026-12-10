@@ -32,6 +32,25 @@ def start():
             log.error('Cannot read historical log: %s',exc)
             sys.exit(1)
         return
+    if opt.preview_image_names or opt.rename_existing:
+        from .image_names import preview_directory, migrate_directory
+        from .integrity import output_lock
+        from pathlib import Path
+        import json
+        if opt.preview_image_names:
+            print(json.dumps(preview_directory(opt.dir, vars(opt)), ensure_ascii=False, indent=2))
+            return
+        log=logger.Logger()
+        log.set_logfile(opt.log_path)
+        log.set_console_details(opt.log_console_details)
+        try:
+            with output_lock(Path(opt.dir)):
+                rows=migrate_directory(opt.dir,vars(opt),log)
+        except (KeyboardInterrupt, InterruptedError):
+            log.warning('本地重命名已取消；重新运行同一命令可恢复。')
+            sys.exit(130)
+        print(json.dumps(rows,ensure_ascii=False,indent=2))
+        sys.exit(0 if rows and all(row['status']=='passed' for row in rows) else 1)
     if opt.preview_names:
         from .verification import preview_names
         print(__import__('json').dumps(preview_names(opt.dir, vars(opt)), ensure_ascii=False, indent=2))
@@ -318,6 +337,13 @@ def parse_opt():
                         help = i18n.XEH_OPT_version)
     parser.add_argument('--urls-file', help='Read additional URLs, one per line')
     parser.add_argument('--cookie-file', help='Read cookie locally without putting it on command line')
+    parser.add_argument('--image-name-mode', choices=('page','original','id-index-original'),default=_def.get('image_name_mode'),help='Explicit mode overrides --rename-ori; omitted preserves original behavior')
+    parser.add_argument('--image-index-width',type=int,default=_def.get('image_index_width',6))
+    parser.add_argument('--check-image-names',type=_parse_bool,default=_def.get('check_image_names',False),help='Inspect existing mapped filenames before download; default false')
+    parser.add_argument('--rename-existing-images',type=_parse_bool,default=_def.get('rename_existing_images',True),help='Migrate valid existing files when filename inspection is enabled; default true')
+    offline_names=parser.add_mutually_exclusive_group()
+    offline_names.add_argument('--preview-image-names',action='store_true',help='Offline filename plan from manifests; no image reads or changes')
+    offline_names.add_argument('--rename-existing',action='store_true',help='Offline validate and migrate mapped images; requires --check-image-names True')
     parser.add_argument('--verify-images', type=_parse_bool, default=_def.get('verify_images', True))
     parser.add_argument('--image-format', choices=('original', 'jpg', 'png', 'webp'), default=_def.get('image_format', 'original'))
     parser.add_argument('--image-quality', type=int, choices=range(1, 101), default=_def.get('image_quality', 95))
@@ -358,12 +384,18 @@ def parse_opt():
         settings(vars(args))
         from .naming import settings as naming_settings
         naming_settings(vars(args))
+        from .image_names import settings as image_name_settings
+        image_name_settings(vars(args))
+        if args.rename_existing and not args.check_image_names:
+            raise ValueError("--rename-existing requires --check-image-names True")
+        if (args.rename_existing or args.preview_image_names) and (args.check_only or args.preview_names):
+            raise ValueError("select only one offline operation")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    if args.cookie_file and not args.cookie and not args.check_only and not args.preview_names:
+    if args.cookie_file and not args.cookie and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing:
         with open(args.cookie_file, encoding='utf-8-sig') as f:
             args.cookie = f.read().strip()
-    if args.urls_file and not args.check_only and not args.preview_names:
+    if args.urls_file and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing:
         with open(args.urls_file, encoding='utf-8-sig') as f:
             args.urls.extend(line.strip() for line in f if line.strip() and not line.lstrip().startswith('#'))
 

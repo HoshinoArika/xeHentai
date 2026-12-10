@@ -182,7 +182,7 @@ def _verify_job(job):
                 info = inspect_image(data, timings=timings)
         after = signature(path)
         if before == after:
-            info['validation'] = dict(full=True, signature=sig, level=used_level,
+            info['validation'] = dict(full=used_level == 'full' or saved.get('full') is True, signature=sig, level=used_level,
                 checked_at=datetime.now(timezone.utc).isoformat())
             return dict(info=info, timings=timings, cpu_seconds=time.process_time()-cpu,
                         wall_seconds=time.perf_counter()-start, pid=os.getpid(),
@@ -663,7 +663,7 @@ class VerificationSession:
     def remember(self, path, info):
         """Only for a verified file moved atomically without changing its bytes."""
         key = self._key(path)
-        info = dict(info, validation=dict(info.get('validation', {}), full=True, signature=signature(path)))
+        info = dict(info, validation=dict(info.get('validation', {}), full=info.get('validation', {}).get('full', True), signature=signature(path)))
         self.cache[key] = (info['validation']['signature'], info)
         self._run_validated.add(key)
         self.errors.pop(key, None)

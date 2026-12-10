@@ -112,6 +112,8 @@ def scan(task):
     session = get_session(task)
     session.stats['preparation_seconds']+=preparation
     if created:session.started-=preparation
+    from .image_names import recover, migrate
+    recover(folder,data,session,task.logger)
     good, errors = verify_manifest(folder, data, inspector=session)
     if task.config.get('download_ori'):
         for key, item in list(good.items()):
@@ -127,8 +129,10 @@ def scan(task):
         try:
             source = local_path(folder, item['original'])
             if session.inspect(source)['sha256'] == item['original_sha256']:
-                restored = materialize(task, source, int(key), item.get('source_name', item['file']))
-                restored.update(download_ori=item.get('download_ori', False), source_name=item.get('source_name', item['file']))
+                from .image_names import source_name
+                original_name, origin = source_name(item,task.gid,key)
+                restored = materialize(task, source, int(key), original_name)
+                restored.update(download_ori=item.get('download_ori', False), source_name=original_name, source_name_origin=origin)
                 good[key] = restored
                 del errors[key]
         except InterruptedError:
@@ -154,15 +158,21 @@ def scan(task):
                     if restore_original:
                         raise ValueError('retained original is unavailable for restoring original encoding')
                     source = local_path(folder, item['file'])
-                updated = materialize(task, source, fid, item.get('source_name', item['file']))
-                updated.update(download_ori=item.get('download_ori', False), source_name=item.get('source_name', item['file']))
+                from .image_names import source_name
+                original_name, origin = source_name(item,task.gid,key)
+                updated = materialize(task, source, fid, original_name)
+                updated.update(download_ori=item.get('download_ori', False), source_name=original_name, source_name_origin=origin)
                 item = updated
                 data['pages'][key] = item
-            if task.config.get('rename_ori') and item.get('source_name') and not converted:
+            if task.config.get('image_name_mode') is None and task.config.get('rename_ori') and item.get('source_name') and not converted:
                 rename_original(folder, data, key, item, task.config)
                 item.update(session.remember(local_path(folder, item['file']), item))
             task.renamed_map[fid] = item['file']
             task._flist_done.add(fid)
+    if task.config.get('check_image_names',False):
+        task._verification['image_naming'] = migrate(folder,data,good,task.config,session,task.logger)
+        for key,item in good.items():
+            task.renamed_map[int(key)] = item['file']
     task.meta['finished'] = len(task._flist_done)
     atomic_json(path, data)
     task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
@@ -226,17 +236,17 @@ def materialize(task, source, fid, source_name):
         staged = Path(staging)
         item = store_image(source, staged, fid, task.config.get('image_format', 'original'),
                            task.config.get('image_quality', 95), inspector=session)
-        name = item['file']
-        if task.config.get('rename_ori'):
-            name = util.legalpath(str(Path(Path(source_name).name).with_suffix(Path(name).suffix)))
+        from .image_names import render
         from .naming import file_name
-        name = file_name(name,folder,task.config)
+        name = render(folder,task.gid,fid,task.meta['total'],source_name,Path(item['file']).suffix,task.config)
         owners = {entry['file']: key for key, entry in data['pages'].items()}
         destination = folder / name
         base = name
         counter = 1
         while (name in owners and owners[name] != str(fid)) or (
             destination.exists() and owners.get(name) != str(fid) and data.get('known_files', {}).get(str(fid)) != name):
+            if task.config.get('image_name_mode') == 'id-index-original':
+                raise FileExistsError('image naming conflict; refusing overwrite: ' + str(destination))
             name = file_name(base,folder,task.config,collision='-%06d-%d' % (fid,counter))
             destination = folder / name
             counter += 1

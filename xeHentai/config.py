@@ -14,6 +14,12 @@ download_ori = False
 jpn_title = True
 # rename gallery image to original name, use sequence name if turned off
 rename_ori = False
+# None preserves the original rename_ori switch; explicit mode takes precedence.
+image_name_mode = None
+image_index_width = 6
+# Existing filename inspection is opt-in; enabling it allows migration by default.
+check_image_names = False
+rename_existing_images = True
 
 # set download proxies
 # currenlty supported: socks5/4a, http(s), glype

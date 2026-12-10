@@ -72,6 +72,8 @@ class xeHentai(object):
         settings(dict(self.cfg, **updates))
         from .naming import settings as naming_settings
         naming_settings(dict(self.cfg, **updates))
+        from .image_names import settings as image_name_settings
+        image_name_settings(dict(self.cfg, **updates))
         self.cfg.update(updates)
         # merge ignored errors list
         if 'ignored_errors' in cfg_dict and cfg_dict['ignored_errors']:
@@ -124,6 +126,7 @@ class xeHentai(object):
         url = url.strip()
         cfg = {k:v for k, v in self.cfg.items() if k in (
             "dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
+            "image_name_mode", "image_index_width", "check_image_names", "rename_existing_images",
             "proxy_image", "proxy_image_only", "ignored_errors", "low_speed_threshold",
             "gallery_name", "gallery_name_conflict", "name_list_separator", "name_max_values", "name_aliases_file",
             "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
