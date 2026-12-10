@@ -156,7 +156,11 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertTrue(manifest['complete']);self.assertEqual(len(manifest['pages']),6)
                 for n in range(1,7):
                     item=manifest['pages'][str(n)]
-                    self.assertEqual(item['file'],'%06d.jpg'%n)
+                    original=('a'*40+'-%d-96-96-jpg.jpg'%source.stat().st_size) if gid=='0' and n==6 else '%06d.jpg'%n
+                    self.assertEqual(item['file'],'%s_%06d_%s'%(gid,n,original))
+                    self.assertEqual(item['source_name'],original)
+                    if not (gid=='0' and n==6):self.assertEqual(item['source_name_origin'],'local-fallback')
+                    self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel,real_http=0)),flush=True)
 

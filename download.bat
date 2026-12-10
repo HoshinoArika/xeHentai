@@ -12,7 +12,7 @@ REM ============================================================
 REM Script Version
 REM ============================================================
 
-set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+LOGVIEW-20261210"
+set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+IMAGENAMES-20261210"
 
 
 REM ============================================================
@@ -54,6 +54,12 @@ set "JPN_TITLE=True"
 
 REM False = page-order names (000001.ext); True = source filenames, which may sort differently.
 set "RENAME_ORIGINAL=False"
+REM Explicit image naming overrides RENAME_ORIGINAL; page index is gallery page order.
+set "IMAGE_NAME_MODE=id-index-original"
+set "IMAGE_INDEX_WIDTH=6"
+REM Project default is False. This custom launcher inspects and migrates existing names.
+set "CHECK_IMAGE_NAMES=True"
+set "RENAME_EXISTING_IMAGES=True"
 
 REM False = keep folder
 REM True  = ZIP after download
@@ -504,6 +510,8 @@ REM Append a dot component so a trailing backslash cannot escape the closing quo
 -d "%OUTPUT_DIR%\." ^
 -j %JPN_TITLE% ^
 -r %RENAME_ORIGINAL% ^
+--image-name-mode %IMAGE_NAME_MODE% --image-index-width %IMAGE_INDEX_WIDTH% ^
+--check-image-names %CHECK_IMAGE_NAMES% --rename-existing-images %RENAME_EXISTING_IMAGES% ^
 -a %ARCHIVE% ^
 --image-format %IMAGE_FORMAT% ^
 --gallery-name "%GALLERY_NAME%" --gallery-name-conflict %GALLERY_NAME_CONFLICT% ^
@@ -646,6 +654,8 @@ echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress f
 -d "%OUTPUT_DIR%\." ^
 -j %JPN_TITLE% ^
 -r %RENAME_ORIGINAL% ^
+--image-name-mode %IMAGE_NAME_MODE% --image-index-width %IMAGE_INDEX_WIDTH% ^
+--check-image-names %CHECK_IMAGE_NAMES% --rename-existing-images %RENAME_EXISTING_IMAGES% ^
 -a %ARCHIVE% ^
 --image-format %IMAGE_FORMAT% ^
 --gallery-name "%GALLERY_NAME%" --gallery-name-conflict %GALLERY_NAME_CONFLICT% ^
