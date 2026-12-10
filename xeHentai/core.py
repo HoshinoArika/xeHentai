@@ -59,6 +59,8 @@ class xeHentai(object):
             'Connection': 'keep-alive'
         }
         self.has_login = False
+        from .check_engine import VerificationRuntime
+        self._verification_runtime=VerificationRuntime()
         self.load_session()
         self.rpc = None
 
@@ -99,6 +101,7 @@ class xeHentai(object):
                 self.logger.warning(i18n.RPC_TOO_OPEN % self.cfg['rpc_interface'])
             self.rpc.start()
         self.logger.set_logfile(self.cfg['log_path'])
+        self.logger.set_mirror(self.cfg.get('log_mirror'))
         return ERR_NO_ERROR, ""
 
     def _get_httpreq(self, proxy_policy):
@@ -119,11 +122,12 @@ class xeHentai(object):
             "proxy_image", "proxy_image_only", "ignored_errors", "low_speed_threshold",
             "gallery_name", "gallery_name_conflict", "name_list_separator", "name_max_values", "name_aliases_file",
             "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
-            "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
+            "verify_io_threads", "verify_prefetch_mib", "verify_pipeline", "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
         cfg.update(cfg_dict)
         if cfg['download_ori'] and not self.has_login:
             self.logger.warning(i18n.XEH_DOWNLOAD_ORI_NEED_LOGIN)
         t = Task(url, cfg, self.logger)
+        t._verification_runtime=self._verification_runtime
         if t.guid in self._all_tasks:
             if self._all_tasks[t.guid].state in (TASK_STATE_FINISHED, TASK_STATE_FAILED):
                 self.logger.debug(i18n.TASK_PUT_INTO_WAIT % t.guid)
@@ -177,6 +181,7 @@ class xeHentai(object):
 
     def _do_task(self, task_guid):
         task = self._all_tasks[task_guid]
+        task._verification_runtime=self._verification_runtime
         if task.state == TASK_STATE_WAITING:
             task.state = TASK_STATE_GET_META
         req = self._get_httpreq(util.get_proxy_policy(task.config))
@@ -388,6 +393,9 @@ class xeHentai(object):
             else:
                 task = self._all_tasks[task_guid]
                 if TASK_STATE_PAUSED < task.state < TASK_STATE_FINISHED:
+                    if self.cfg.get('batch_progress'):
+                        position=list(self._all_tasks).index(task_guid)+1
+                        self.logger.info('[DOWNLOAD %d/%d] | URL: %s',position,len(self._all_tasks),task.url)
                     self.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
                     self.save_session()
                     cnt = 0
@@ -429,6 +437,7 @@ class xeHentai(object):
             except:
                 pass
             self.rpc.join()
+        self._verification_runtime.close()
         # save it again in case we miss something
         self.save_session()
         self.logger.info(i18n.XEH_LOOP_FINISHED)

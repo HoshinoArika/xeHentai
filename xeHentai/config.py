@@ -56,6 +56,7 @@ ignored_errors = []
 
 # define log path
 log_path = "eh.log"
+log_mirror = None
 # set log level
 log_verbose = 2
 
@@ -83,6 +84,9 @@ verify_cores = None
 verify_cpu_list = None
 verify_level = "full"
 verify_originals = False
+verify_io_threads = None
+verify_prefetch_mib = 64
+verify_pipeline = True
 
 # Original xeHentai title naming is the default. Batch scripts may override.
 gallery_name = "{title}"

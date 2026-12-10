@@ -50,6 +50,7 @@ class Logger(object):
     def __init__(self, *args, **kwargs):
         # self.level = self.__class__.INFO
         self.logf = None
+        self.mirrorf = None
         self._write_lock = RLock()
         self.__write = __write = lambda x: sys.stdout.write(safestr(x))
         self.isatty = getattr(sys.stdout, 'isatty', lambda: False)()
@@ -89,11 +90,20 @@ class Logger(object):
                 handle, self.logf = self.logf, None
                 handle.flush()
                 handle.close()
+            if self.mirrorf:
+                handle,self.mirrorf=self.mirrorf,None
+                handle.flush();handle.close()
 
     def set_logfile(self, fpath):
         with self._write_lock:
             self.cleanup()
             self.logf = open(fpath, "ab")
+
+    def set_mirror(self,fpath):
+        with self._write_lock:
+            if self.mirrorf:self.mirrorf.close();self.mirrorf=None
+            if fpath and (not self.logf or os.path.normcase(os.path.abspath(fpath))!=os.path.normcase(os.path.abspath(self.logf.name))):
+                self.mirrorf=open(fpath,'ab')
 
     def set_level(self, level):
         f = ('verbose', 'debug', 'info')
@@ -117,9 +127,9 @@ class Logger(object):
                 sys.stdout.flush()
             except IOError:
                 pass
-            if self.logf:
-                self.logf.write((record+endl).encode('utf-8','replace'))
-                self.logf.flush()
+            encoded=(record+endl).encode('utf-8','replace')
+            for handle in (self.logf,self.mirrorf):
+                if handle:handle.write(encoded);handle.flush()
 
     def _emit(self, level, color, fmt, *args, **kwargs):
         with self._write_lock:

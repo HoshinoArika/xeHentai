@@ -106,6 +106,17 @@ def _main(xeH, opt):
     return _run_tasks(xeH, opt)
 
 
+def _write_batch_result(xeH,opt,interrupted):
+    target=getattr(opt,'batch_result_file',None)
+    if not target:return
+    from pathlib import Path
+    from .integrity import atomic_json
+    tasks=list(xeH._all_tasks.values())
+    failed=[task.url for task in tasks if task.state!=TASK_STATE_FINISHED]
+    atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed),failed=len(failed),
+        failed_urls=failed,interrupted=interrupted,pool_creations=xeH._verification_runtime.created))
+
+
 def _run_tasks(xeH, opt):
     log = xeH.logger
     try:
@@ -138,6 +149,7 @@ def _run_tasks(xeH, opt):
                 write_report(opt.dir, rows, merge=True)
         with open(os.path.join(opt.dir, 'failed_urls.txt'), 'w', encoding='utf-8') as f:
             f.write(''.join(t.url + '\n' for t in failed))
+        _write_batch_result(xeH,opt,False)
         sys.exit(1 if failed else 0)
     try:
         # we should call cleanup ourself because we break out of task_loop
@@ -145,6 +157,7 @@ def _run_tasks(xeH, opt):
         xeH._cleanup()
     except KeyboardInterrupt:
         pass
+    _write_batch_result(xeH,opt,True)
     # this is mandatory for ctrl+c kill
     sys.exit(130)
 
@@ -277,6 +290,12 @@ def parse_opt():
     parser.add_argument('--verify-cores', type=int, default=_def.get('verify_cores'))
     parser.add_argument('--verify-cpu-list', default=_def.get('verify_cpu_list'), help='Logical CPU IDs, e.g. 0,2,4,6')
     parser.add_argument('--verify-level', choices=('full', 'hash', 'quick'), default=_def.get('verify_level', 'full'))
+    parser.add_argument('--verify-io-threads',type=int,default=_def.get('verify_io_threads'))
+    parser.add_argument('--verify-prefetch-mib',type=int,default=_def.get('verify_prefetch_mib',64))
+    parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def.get('verify_pipeline',True))
+    parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
+    parser.add_argument('--batch-progress',action='store_true',help='Per-URL progress in a single original-entry process')
+    parser.add_argument('--batch-result-file',help='Atomic batch summary for the full launcher')
     parser.add_argument('--verify-originals', type=_parse_bool, default=_def.get('verify_originals', False))
     from .naming import DEFAULTS as naming_defaults
     parser.add_argument('--gallery-name', default=_def.get('gallery_name', naming_defaults['gallery_name']),
