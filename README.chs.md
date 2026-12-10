@@ -208,3 +208,5 @@ GPLv3
 大型动态WEBP的RAM预算、5秒进度和本地/SMB实测见[动画校验记录](ANIMATION_VERIFICATION.zh.md)。
 
 日志、原入口断点续检及手动取消后的恢复实测与修复见[全面复查记录](CANCELLATION_REVIEW.zh.md)。
+
+日志等级、阶段、历史颜色与文件排序见[日志视图记录](LOGGING_REVIEW.zh.md)；贡献与修改前阅读[验收要求](TESTING_ACCEPTANCE.zh.md)。
