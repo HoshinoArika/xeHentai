@@ -4,6 +4,7 @@ import hashlib
 import io
 
 import json
+from . import manifest as manifests
 
 import os
 
@@ -25,7 +26,7 @@ from PIL import Image, ImageFile, ImageOps, ImageSequence
 
 ImageFile.LOAD_TRUNCATED_IMAGES = False
 
-MANIFEST = '.xeh-manifest.json'
+MANIFEST = manifests.NAME
 
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.tif', '.tiff'}
 
@@ -99,6 +100,8 @@ def staging_directory(folder, prefix='.convert-'):
 
 
 def atomic_json(path, data):
+    if Path(path).name in manifests.NAMES:
+        return manifests.save(Path(path).parent,data)
     with _json_write_lock:
         return _atomic_json(path, data)
 
@@ -286,7 +289,7 @@ def find_gallery(root, meta, options=None, index=None):
     if index is not None:return index.locate(meta,options)
     from .naming import find_id, gallery_path, safe_component, settings
     root = Path(root).resolve()
-    match = find_id(root,meta['gid'])
+    match = find_id(root,meta['gid'],options)
     if match: return match
     # The normal (non-background) entry must also find mixed-name galleries without a manifest.
     from .local_adoption import identity,identities
@@ -294,9 +297,9 @@ def find_gallery(root, meta, options=None, index=None):
     orphans=[]
     for folder in gallery_directories(root):
         if folder.is_symlink() or (hasattr(folder,'is_junction') and folder.is_junction()) or not folder.resolve().is_relative_to(root):continue
-        if (folder/MANIFEST).exists():
+        if manifests.exists(folder):
             try:
-                value=json.loads((folder/MANIFEST).read_text(encoding='utf-8'))
+                value=manifests.load(folder,options)
                 if isinstance(value,dict) and str(value.get('gid','')).isdigit():continue
             except (ValueError,TypeError):pass
         entries=list(os.scandir(folder))
@@ -308,8 +311,8 @@ def find_gallery(root, meta, options=None, index=None):
     archived = []
     for archive_path, archive in readable_archives(root):
         with archive:
-            if MANIFEST in archive.namelist():
-                data = json.loads(archive.read(MANIFEST))
+            if manifests.archive_name(archive):
+                data = manifests.load_archive(archive)
                 if str(data.get('gid')) == str(meta['gid']): archived.append(archive_path)
             elif re.search(rb'/g/' + str(meta['gid']).encode('ascii') + rb'/', archive.comment):
                 raise ValueError('matching legacy ZIP requires page mapping; no images downloaded')
@@ -323,7 +326,7 @@ def find_gallery(root, meta, options=None, index=None):
     for title in dict.fromkeys(titles):
         if not title or title in ('.','..'): continue
         legacy = root / title
-        if legacy.is_dir() and not legacy.is_symlink() and not (legacy / MANIFEST).exists(): return legacy
+        if legacy.is_dir() and not legacy.is_symlink() and not manifests.exists(legacy): return legacy
         if (root / (title+'.zip')).exists():
             raise ValueError('legacy title ZIP requires page mapping; no image download')
     target, decision = gallery_path(root,meta,options)
@@ -354,7 +357,7 @@ def archive_gallery(folder, manifest, inspector=None):
     target = folder.with_suffix(folder.suffix + '.zip')
     tmp = target.with_name(target.name + '.tmp')
     with zipfile.ZipFile(tmp, 'w', compression=zipfile.ZIP_STORED) as archive:
-        archive.write(folder / MANIFEST, MANIFEST)
+        archive.writestr(MANIFEST, manifests.encode(manifest))
         for item in good.values():
             archive.write(local_path(folder, item['file']), item['file'])
             if item.get('original') and item['original']!=item['file'] and local_path(folder, item['original']).is_file():
@@ -373,7 +376,7 @@ def check_zip(path):
     with zipfile.ZipFile(path) as archive:
         if archive.testzip():
             raise ValueError('ZIP CRC check failed')
-        if MANIFEST not in archive.namelist():
+        if not manifests.archive_name(archive):
             images = [n for n in archive.namelist() if Path(n).suffix.lower() in EXTENSIONS]
             errors = {}
             for name in images:
@@ -383,7 +386,7 @@ def check_zip(path):
                     errors[name] = str(exc)
             return dict(path=str(path), status='unmapped', checked=len(images), errors=errors,
                         note='No manifest: image validity checked; gallery completeness unknown')
-        manifest = json.loads(archive.read(MANIFEST))
+        manifest = manifests.load_archive(archive)
         if type(manifest.get('total')) is not int or manifest['total'] <= 0 or not isinstance(manifest.get('pages'), dict):
             raise ValueError('invalid ZIP manifest')
         errors = {}

@@ -125,6 +125,7 @@ class xeHentai(object):
         url = url.strip()
         cfg = {k:v for k, v in self.cfg.items() if k in (
             "dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
+            "manifest_compression_level", "manifest_max_decoded_mib",
             "run_directory", "launcher_joined", "runtime_enabled", "cleanup_temp_after_success", "original_backup_policy", "keep_check_cache_after_success",
             "verify_auto_parallel_core_limit", "verify_auto_io_thread_limit", "verify_progress_interval_seconds", "verify_checkpoint_interval_seconds",
             "background_metadata_ttl_seconds", "background_request_retries", "background_timeout_seconds",

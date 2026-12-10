@@ -1,4 +1,5 @@
 """Offline acceptance tests for the actual full Windows launcher; no real HTTP."""
+from manifest_test_support import read_manifest_json
 import hashlib,json,os,re,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 
@@ -82,7 +83,7 @@ real_init=xeHentai.__init__
 def init(self,*a,**kw):
     global CORE
     real_init(self,*a,**kw);CORE=self
-    keys=('log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update')
+    keys=('manifest_compression_level','manifest_max_decoded_mib','log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update')
     with Path(OBSERVED).open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(values={key:self.cfg.get(key) for key in keys},sources={key:self.cfg.get('_config_origins',{}).get(key) for key in keys}))+chr(10))
 xeHentai.__init__=init
 from xeHentai import precheck,verification,check_engine
@@ -157,6 +158,7 @@ AUDIT_HTTP_BLOCKED=True
                 profile['background_precheck'].update(background_precheck_log=str(custom_background),background_precheck_lookahead=1)
                 profile['verification'].update(verify_cores=1,verify_prefetch_mib=128)
                 profile['download'].update(download_timeout=17,download_thread_cnt=2)
+                profile['manifest']=dict(manifest_compression_level=0,manifest_max_decoded_mib=32)
                 profile['images']=dict(image_format='original',image_quality=61)
                 profile['archive']=dict(make_archive=False)
             (local/'config.py').write_text('CONFIG = '+repr(profile),encoding='utf-8')
@@ -220,7 +222,7 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertEqual(len(observed),1 if reuse else 3)
                 for row in observed:
                     actual=row['values']
-                    for key,expected_value in dict(log_path=str(custom_primary),log_mirror=str(custom_mirror),background_precheck_log=str(custom_background),verify_cores=1,verify_prefetch_mib=128,download_timeout=17,download_thread_cnt=2,image_format='original',make_archive=False,image_quality=61,cookie_file=str(cookie_file),auto_update='off').items():
+                    for key,expected_value in dict(manifest_compression_level=0,manifest_max_decoded_mib=32,log_path=str(custom_primary),log_mirror=str(custom_mirror),background_precheck_log=str(custom_background),verify_cores=1,verify_prefetch_mib=128,download_timeout=17,download_thread_cnt=2,image_format='original',make_archive=False,image_quality=61,cookie_file=str(cookie_file),auto_update='off').items():
                         self.assertEqual(actual[key],expected_value,(key,actual))
                         self.assertEqual(row['sources'][key],str(local/'config.py'),key)
                     self.assertEqual(actual['background_precheck_enabled'],reuse)
@@ -296,7 +298,7 @@ AUDIT_HTTP_BLOCKED=True
             self.assertIn('[阶段：2/4 检查本地文件]',view);self.assertIn('[阶段：4/4 最终完整性校验]',view)
             self.assertIn('[GID:0]',full);self.assertIn('[GID:1]',full)
             for gid in ('0','1'):
-                folder=root/('fixture'+gid);manifest=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+                folder=root/('fixture'+gid);manifest=read_manifest_json(folder/integrity.MANIFEST)
                 self.assertTrue(manifest['complete']);self.assertEqual(len(manifest['pages']),6)
                 for n in range(1,7):
                     item=manifest['pages'][str(n)]

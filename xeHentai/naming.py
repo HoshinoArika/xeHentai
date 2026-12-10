@@ -1,6 +1,7 @@
 """Gallery metadata and configurable naming. No HTTP or image reads."""
 import html
 import json
+from . import manifest as manifests
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -361,14 +362,14 @@ def gallery_directories(root):
 
 
 def manifest_paths(root):
-    return [folder/'.xeh-manifest.json' for folder in gallery_directories(root) if (folder/'.xeh-manifest.json').is_file()]
+    return [manifests.path(folder) for folder in gallery_directories(root) if manifests.exists(folder)]
 
 
 def invalidate_index(root):
     with _index_lock:_indexes.pop(str(Path(root).resolve()),None)
 
 
-def find_id(root,gid):
+def find_id(root,gid,options=None):
     root=Path(root).resolve();key=str(root)
     with _index_lock:
         record=_indexes.get(key)
@@ -379,10 +380,10 @@ def find_id(root,gid):
         if not unchanged:
             dirs=[root]+list(gallery_directories(root));mapping={}
             for folder in dirs[1:]:
-                manifest=folder/'.xeh-manifest.json'
+                manifest=manifests.path(folder)
                 if not manifest.is_file():continue
                 try:
-                    data=json.loads(manifest.read_text(encoding='utf-8'))
+                    data=manifests.load(manifest,options)
                     mapping.setdefault(str(data['gid']),[]).append(folder)
                 except (ValueError,KeyError,TypeError):continue
             record=([(p,p.stat().st_mtime_ns) for p in dirs],mapping);_indexes[key]=record
@@ -391,8 +392,8 @@ def find_id(root,gid):
         valid=[]
         for folder in matches:
             try:
-                if str(json.loads((folder/'.xeh-manifest.json').read_text(encoding='utf-8'))['gid'])==str(gid):valid.append(folder)
+                if str(manifests.load(folder,options)['gid'])==str(gid):valid.append(folder)
             except (OSError,ValueError,KeyError,TypeError):pass
-        if len(valid)!=len(matches):invalidate_index(root);return find_id(root,gid)
+        if len(valid)!=len(matches):invalidate_index(root);return find_id(root,gid,options)
         if len(valid)>1:raise ValueError('multiple directories for gallery ID; resolve manually')
         return valid[0] if valid else None

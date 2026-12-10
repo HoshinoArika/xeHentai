@@ -1,3 +1,4 @@
+from manifest_test_support import read_manifest_json
 import hashlib
 import json
 import logging
@@ -187,7 +188,7 @@ class ImageNameTests(unittest.TestCase):
                     with patch.object(names,'_move',interrupted):
                         with self.assertRaises(InterruptedError):names.migrate(folder,data,good,cyclic,session,self.log)
                 self.assertTrue((folder/names.JOURNAL).exists())
-                saved=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+                saved=read_manifest_json(folder/integrity.MANIFEST)
                 with VerificationSession(self.opts()) as restarted:
                     self.assertTrue(names.recover(folder,saved,restarted,self.log))
                     good,errors=integrity.verify_manifest(folder,saved,restarted)
@@ -206,7 +207,7 @@ class ImageNameTests(unittest.TestCase):
                 return real(path,*a,**kw)
             with patch.object(Path,'unlink',fail):
                 with self.assertRaises(InterruptedError):names.migrate(folder,data,good,self.opts(),session,self.log)
-        saved=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+        saved=read_manifest_json(folder/integrity.MANIFEST)
         with VerificationSession(self.opts()) as session:names.recover(folder,saved,session,self.log)
         self.assertFalse((folder/names.JOURNAL).exists())
 
@@ -229,7 +230,7 @@ class ImageNameTests(unittest.TestCase):
             rows=names.migrate_directory(self.root,self.opts(),self.log)
         self.assertEqual(rows[0]['status'],'failed')
         self.assertEqual(rows[0]['naming']['renamed'],2)
-        saved=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+        saved=read_manifest_json(folder/integrity.MANIFEST)
         self.assertEqual(saved['pages']['2']['file'],'000002.png')
         self.assertEqual((folder/'000002.png').read_bytes(),b'broken')
 
@@ -251,7 +252,7 @@ class ImageNameTests(unittest.TestCase):
         migrated=invoke('--rename-existing','--check-image-names','True')
         self.assertEqual(migrated.returncode,0,migrated.stdout+migrated.stderr)
         self.assertTrue((folder/'9000050_000001_cover.png').exists())
-        checked=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+        checked=read_manifest_json(folder/integrity.MANIFEST)
         self.assertEqual(checked['pages']['1']['sha256'],data['pages']['1']['sha256'])
 
     def test_conversion_and_repair_keep_naming_and_source_name(self):
@@ -317,7 +318,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
         restarted=invoke(0)
         self.assertEqual(restarted.returncode,0,restarted.stdout+restarted.stderr)
         self.assertFalse((folder/names.JOURNAL).exists())
-        saved=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+        saved=read_manifest_json(folder/integrity.MANIFEST)
         for key,item in saved['pages'].items():
             self.assertEqual(item['sha256'],data['pages'][key]['sha256'])
             self.assertTrue(item['file'].startswith('9000050_%06d_'%int(key)))

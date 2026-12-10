@@ -1,4 +1,5 @@
 """Behavioral acceptance for configuration, bounded records and portable cleanup."""
+from manifest_test_support import read_manifest_json
 import copy
 import hashlib
 import json
@@ -170,13 +171,13 @@ class GalleryCleanupTests(unittest.TestCase):
                     deleted.append(str(path))
                 return real(path,*a,**kw)
             with self.assertRaises(KeyboardInterrupt),patch.object(Path,'unlink',cancel):self.check(folder,data,opts)
-            data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'));self.assertTrue(data['cleanup']['pending'])
+            data=read_manifest_json(folder/integrity.MANIFEST);self.assertTrue(data['cleanup']['pending'])
             # A formerly good page becoming bad must protect its pending originals on restart.
             (folder/data['pages']['2']['file']).write_bytes(b'')
             result=self.check(folder,data,opts)
             self.assertTrue((folder/'.originals/000002.source').exists());self.assertTrue(result['pending'])
             (folder/data['pages']['2']['file']).write_bytes((folder/'.originals/000002.source').read_bytes())
-            data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'));result=self.check(folder,data,opts)
+            data=read_manifest_json(folder/integrity.MANIFEST);result=self.check(folder,data,opts)
             self.assertFalse(result['pending']);self.assertFalse((folder/'.originals').exists());self.assertFalse((folder/'.partials').exists())
             for name,digest in hashes.items():self.assertEqual(hashlib.sha256((folder/name).read_bytes()).hexdigest(),digest)
 

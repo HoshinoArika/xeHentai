@@ -94,6 +94,9 @@ CONFIG = {
     # 13 启动方式
     'launcher': {'batch_reuse': True},
 
+    # Manifest: compressed library metadata, excluding runtime diagnostics.
+    'manifest': {'manifest_compression_level': 6, 'manifest_max_decoded_mib': 64},
+
     # 14 高级兼容
     'advanced': {'daemon': False,
      'rpc_interface': 'localhost',

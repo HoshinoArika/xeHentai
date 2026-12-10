@@ -1,5 +1,6 @@
 """Verification hooks used by the original Task/CLI/RPC pipeline."""
 import json
+from . import manifest as manifest_store
 import os
 from pathlib import Path
 import shutil
@@ -66,17 +67,17 @@ def scan(task):
     from .const import TASK_STATE_FINISHED
     folder = Path(task.get_fpath())
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / MANIFEST
-    if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json')):
+    path = manifest_store.path(folder)
+    if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json',manifest_store.STATE)):
         raise ValueError('rename transaction exists but its manifest is missing; refusing image download')
     if not path.exists():
         from .integrity import readable_archives
         archive_sources=(task._gallery_index.readable_archives(task.gid) if getattr(task,'_gallery_index',None) else readable_archives(Path(task.config['dir'])))
         for archive_path, archive in archive_sources:
             with archive:
-                if MANIFEST not in archive.namelist():
+                if not manifest_store.archive_name(archive):
                     continue
-                archived = json.loads(archive.read(MANIFEST))
+                archived = manifest_store.load_archive(archive,task.config)
                 if str(archived.get('gid')) != str(task.gid):
                     continue
                 for item in archived.get('pages', {}).values():
@@ -96,7 +97,7 @@ def scan(task):
                 atomic_json(path, archived)
                 break
     if path.exists():
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = manifest_store.load(path,task.config)
         if str(data['gid']) != str(task.gid):
             raise ValueError('gallery ID mismatch')
     else:
@@ -107,11 +108,13 @@ def scan(task):
             if resolver:pages=resolver(folder,pages,unknown)
             else:raise ValueError('legacy files need explicit page mapping; refusing to redownload everything')
         data = dict(gid=str(task.gid), url=task.url, title=task.meta['title'], pages=pages)
+    manifest_store.pack(data)  # Reject unregistered legacy fields before metadata updates or renames.
     data['total'] = task.meta['total']
     from .naming import metadata
     data['metadata'] = metadata(task.meta, task.gid, task.url)
     data['naming'] = getattr(task,'_naming_decision',{})
     data.setdefault('known_files', {}).update({k: v['file'] for k, v in data['pages'].items()})
+    data=manifest_store.bind(data,task.config)
     task._verification = data
     preparation=max(0.,time.perf_counter()-preparation_started-getattr(task,'_directory_seconds',0.))
     created=not hasattr(task,'_verifier')
@@ -284,7 +287,7 @@ def materialize(task, source, fid, source_name):
             destination = folder / name
             counter += 1
         os.replace(staged / item['file'], destination)
-        item = session.remember(destination, item)
+        item.update(session.remember(destination, item))
         item.update(file=destination.name, original=str(source.relative_to(folder)), original_sha256=info['sha256'], original_info=info)
         return item
 
@@ -405,7 +408,7 @@ def _zip_result(path, session):
     import zipfile
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
-        if MANIFEST not in names:
+        if not manifest_store.archive_name(archive):
             members = [name for name in names if Path(name).suffix.lower() in EXTENSIONS]
             session.check_many([(path, None, member) for member in members])
             errors = {}
@@ -413,7 +416,7 @@ def _zip_result(path, session):
                 try: session.inspect(path, member=member)
                 except Exception as exc: errors[member] = str(exc)
             return dict(path=str(path), status='failed' if errors else 'unmapped', checked=len(members), errors=errors)
-        data = json.loads(archive.read(MANIFEST))
+        data = manifest_store.load_archive(archive,session.manifest_options)
         if type(data.get('total')) is not int or data['total'] <= 0 or not isinstance(data.get('pages'), dict):
             raise ValueError('invalid ZIP manifest')
         members = [item.get('file') for item in data['pages'].values()]
@@ -454,7 +457,7 @@ def check_directory(root, options=None, progress=None):
         for path in manifest_paths(root):
             mapped.add(path.parent)
             try:
-                data = json.loads(path.read_text(encoding='utf-8'))
+                data = manifest_store.load(path,options)
                 manifests.append((path, data))
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
         if (options or {}).get('run_directory'):
@@ -543,7 +546,7 @@ def preview_names(root, options=None):
     rows = []
     for path in manifest_paths(root):
         try:
-            data = json.loads(path.read_text(encoding='utf-8'))
+            data = manifest_store.load(path,options)
             saved = data.get('metadata') or {}
             meta = dict(gid=str(data['gid']),title=saved.get('title_selected') or data.get('title',''),
                 gnname=saved.get('title_main') or data.get('title',''),gjname=saved.get('title_jpn',''),

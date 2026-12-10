@@ -4,6 +4,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait, FI
 from datetime import datetime, timezone
 import hashlib
 import json
+from .manifest import image_info
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -347,6 +348,7 @@ def _cancel_sync_reads(thread_ids):
 class VerificationSession:
     def __init__(self, options=None, cache_path=None, progress=None, resume=False, runtime=None):
         self.options = settings(options)
+        self.manifest_options={k:v for k,v in (options or {}).items() if k.startswith('manifest_')}
         self.background=False
         self._progress_interval=(options or {}).get("verify_progress_interval_seconds")
         self.checkpoint_interval=config_values(options)["verify_checkpoint_interval_seconds"]
@@ -421,7 +423,7 @@ class VerificationSession:
         return historical if trusted(historical) else (baseline or {})
 
     def _accept(self, key, result):
-        info = result['info']
+        info = image_info(result['info'])
         self.cache[key] = (info['validation']['signature'], info)
         self._run_validated.add(key)
         self.errors.pop(key, None)
@@ -686,7 +688,7 @@ class VerificationSession:
                     validation=history.get('validation',{}) if isinstance(history,dict) else {}
                     if not isinstance(validation,dict):validation={}
                     if key in self._resume_paths and trusted(history) and validation.get('full') is True and validation.get('signature')==sig and (not baseline or not baseline.get('sha256') or baseline['sha256']==history['sha256']):
-                        self.cache[key]=(sig,history);self._run_validated.add(key);self.stats['resumed']+=1;self._completed();continue
+                        self.cache[key]=(sig,image_info(history));self._run_validated.add(key);self.stats['resumed']+=1;self._completed();continue
                     if key in self.errors and self.errors[key][0]==sig and sig is not None:self._completed();continue
                     jobs[key]=(str(path),member,self._baseline(key,baseline),self.options['level'])
                 if not jobs:return
@@ -728,7 +730,7 @@ class VerificationSession:
         key=self._key(path,member)
         if key in self.errors:raise ValueError(self.errors[key][1])
         if key not in self.cache:raise ValueError('file has not been checked in this batch')
-        return dict(self.cache[key][1])
+        return image_info(self.cache[key][1])
 
     def inspect(self,path,baseline=None,member=None):
         self.check_many([(path,baseline,member)])
@@ -741,13 +743,13 @@ class VerificationSession:
     def remember(self, path, info, stamp=None):
         """Only for a verified file moved atomically without changing its bytes."""
         key = self._key(path)
-        info = dict(info, validation=dict(info.get('validation', {}), full=info.get('validation', {}).get('full', True), signature=signature(path) if stamp is None else stamp))
+        info = dict(image_info(info), validation=dict(info.get('validation', {}), full=info.get('validation', {}).get('full', True), signature=signature(path) if stamp is None else stamp))
         self.cache[key] = (info['validation']['signature'], info)
         self._run_validated.add(key)
         self.errors.pop(key, None)
         if self._persistable(key):
             self._dirty[key] = info
-        return info
+        return image_info(info)
 
     def retire_path(self,path):
         key=self._key(path)

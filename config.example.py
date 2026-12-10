@@ -89,4 +89,9 @@ CONFIG = {
     # auto_update=off保留原自定义脚本行为，不在启动时自动更新源码。
     'advanced': {'sequential_galleries': True, 'runtime_enabled': True, 'auto_update': 'off'},
 
+    # 15 Manifest：长期信息精简后使用XZ压缩；不包含运行统计/文件状态指纹。
+    # compression_level：0～9，默认6；更高不保证更小，且压缩内存和耗时可能增加。
+    # max_decoded_mib：单份元数据解压/读取上限，避免损坏文件无限膨胀；不是图片预读取预算。
+    'manifest': {'manifest_compression_level': 6, 'manifest_max_decoded_mib': 64},
+
 }

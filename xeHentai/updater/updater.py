@@ -48,7 +48,7 @@ def make_src_update_file(infile, path, info):
     if not path.endswith("/"):
         path += "/"
     
-    required = {path + 'integrity.py', path + 'verification.py', path + 'check_engine.py', path + 'naming.py'}
+    required = {path + 'integrity.py', path + 'verification.py', path + 'check_engine.py', path + 'naming.py', path + 'manifest.py'}
     if not required.issubset(set(infile.namelist())):
         raise ValueError('Update package lacks local verification extensions; not activated. Update this fork via Git.')
     with zipfile.ZipFile(SRC_UPDATE_FILE, "w") as z:

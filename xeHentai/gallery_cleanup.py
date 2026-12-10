@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+from . import manifest as manifests
 import os
 from pathlib import Path
 import re
@@ -216,10 +217,10 @@ def cleanup_existing(root, options, log, ids=None, dry_run=False):
     root=Path(root).resolve();rows=[];runtime=VerificationRuntime()
     options=configuration.resolve(options)
     options['verify_level']='full'
-    paths=([root/MANIFEST] if (root/MANIFEST).is_file() else [])+manifest_paths(root)
+    paths=([manifests.path(root)] if manifests.exists(root) else [])+manifest_paths(root)
     try:
         for path in paths:
-            data=json.loads(path.read_text(encoding='utf-8'))
+            data=manifests.load(path,options)
             if ids and str(data['gid']) not in ids:continue
             with VerificationSession(options,path.parent/'.xeh-check-cache.json',log.info,resume=True,runtime=runtime) as session:
                 if dry_run:session.cache_path=None

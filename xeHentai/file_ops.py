@@ -13,3 +13,12 @@ def rename_no_replace(source,target):
     # and recovery refuses ambiguity rather than deleting unknown content.
     os.link(source,target,follow_symlinks=False)
     os.unlink(source)
+
+
+def replace_retry(source,target):
+    import time
+    for attempt in range(10):
+        try:os.replace(source,target);return
+        except PermissionError:
+            if attempt==9:raise
+            time.sleep(.01*(attempt+1))

@@ -4,6 +4,7 @@ import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
+from . import manifest as manifests
 from pathlib import Path
 from queue import Queue, Empty
 from threading import Event, RLock, Thread
@@ -39,9 +40,9 @@ def fingerprint(config):
     return hashlib.sha256(json.dumps(config,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
 
 
-def read_manifest(folder, meta):
+def read_manifest(folder, meta, options=None):
     """Read mappings only; never create directories, repair, rename or extract archives."""
-    path=folder/MANIFEST
+    path=manifests.path(folder)
     try:
         raw=path.read_bytes()
     except FileNotFoundError:
@@ -50,8 +51,9 @@ def read_manifest(folder, meta):
         extra=[p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.is_file()]
         if len(extra)>len(pages):raise ValueError('legacy files need explicit page mapping; refusing to guess image order')
         return dict(gid=str(meta['gid']),total=meta['total'],pages=pages),None
-    data=json.loads(raw)
+    data=manifests.decode(raw,options)
     if str(data['gid'])!=str(meta['gid']):raise ValueError('gallery ID mismatch')
+    manifests.pack(data)
     data['total']=meta['total']
     return data,hashlib.sha256(raw).hexdigest()
 
@@ -59,7 +61,7 @@ def read_manifest(folder, meta):
 def inspect_local(folder, meta, options, session, log):
     from .configuration import resolve
     options=resolve(options)
-    data,stamp=read_manifest(folder,meta)
+    data,stamp=read_manifest(folder,meta,options)
     if any((folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json')):
         return dict(status='pending-rename-recovery',manifest=stamp,valid=0,errors={})
     good,errors=verify_manifest(folder,data,session)
@@ -110,7 +112,7 @@ class Prechecker:
         self.log.set_logfile(target)
         self.log.set_console_details(True)
         self.log.info('后台预检查开始；仅元数据/本地读取；前台日志不写入此文件。')
-        self.index=GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set)
+        self.index=GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set,engine.cfg)
         self.stats=dict(scheduled=0,checked=0,missing_directory=0,unavailable=0,temporary=0,taken=0,metadata_reused=0)
         self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata')]
         self.threads += [Thread(target=self._local_loop,name='xeh-precheck-local-%d'%n) for n in range(min(2,self.lookahead))]

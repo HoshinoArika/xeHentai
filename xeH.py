@@ -17,7 +17,7 @@ def load_update():
             need_remove = False
             update_id = ""
             with zipfile.ZipFile(SRC_UPDATE_FILE, 'r') as z:
-                if not {'xeHentai/integrity.py', 'xeHentai/verification.py', 'xeHentai/check_engine.py'}.issubset(set(z.namelist())):
+                if not {'xeHentai/integrity.py', 'xeHentai/verification.py', 'xeHentai/check_engine.py', 'xeHentai/manifest.py'}.issubset(set(z.namelist())):
                     sys.stderr.write('Ignoring incompatible upstream update: local verification extensions would be lost.\n')
                     return
                 try:

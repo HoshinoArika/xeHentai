@@ -1,3 +1,4 @@
+from manifest_test_support import read_manifest_json
 import io,json,logging,os
 from pathlib import Path
 from queue import Queue
@@ -92,7 +93,7 @@ class CancelRecoveryAuditTests(unittest.TestCase):
 
     def test_local_repair_does_not_swallow_cancellation(self):
         folder=self.fixture();manifest=folder/integrity.MANIFEST
-        data=json.loads(manifest.read_text());entry=data['pages']['1']
+        data=read_manifest_json(manifest);entry=data['pages']['1']
         original=folder/'retained.source';original.write_bytes((folder/entry['file']).read_bytes())
         entry.update(original=original.name,original_sha256=entry['sha256'])
         (folder/entry['file']).write_bytes(b'broken')

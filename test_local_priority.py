@@ -1,4 +1,5 @@
 """Normal-entry local reuse, title priorities and filesystem progress acceptance."""
+from manifest_test_support import read_manifest_json
 import hashlib,json,logging,os,re,subprocess,sys,tempfile,time
 from pathlib import Path
 from threading import Event
@@ -96,7 +97,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertFalse(any('images.example' in e['url'] for e in events))
             self.assertEqual(len(events),1,'reliable names need only the normal metadata request')
-            data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+            data=read_manifest_json(folder/integrity.MANIFEST)
             self.assertTrue(data['complete'])
             for key,item in data['pages'].items():
                 self.assertTrue(item['file'].startswith('990001_%06d_'%int(key)))
@@ -108,8 +109,8 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             result,events=self.invoke(root,raw=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertFalse(any('images.example' in e['url'] for e in events))
-            data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
-            self.assertEqual(data['pages']['3']['identity_origin'],'gallery-html')
+            data=read_manifest_json(folder/integrity.MANIFEST)
+            self.assertEqual(data['pages']['3']['source_name_origin'],'gallery-html')
             self.assertEqual(data['pages']['3']['sha256'],hashes['3'])
 
     def test_image_page_metadata_fallback_fetches_no_image_binary(self):
@@ -134,7 +135,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             requests=[e for e in events if 'images.example' in e['url']]
             self.assertEqual(len(requests),1);self.assertEqual(int(re.search(r'/([a-f0-9]{40})-',requests[0]['url'])[1],16),4)
-            data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+            data=read_manifest_json(folder/integrity.MANIFEST)
             for key,digest in hashes.items():self.assertEqual(data['pages'][key]['sha256'],digest)
 
     def test_duplicate_page_and_foreign_id_never_get_adopted(self):
@@ -191,7 +192,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             paths=[p for p in root.iterdir() if p.is_dir() and (p/integrity.MANIFEST).is_file()]
             self.assertEqual(len(paths),1);target=paths[0]
             self.assertTrue(target.name.startswith('remote title '));self.assertFalse(any('images.example' in e['url'] for e in events))
-            data=json.loads((target/integrity.MANIFEST).read_text(encoding='utf-8'))
+            data=read_manifest_json(target/integrity.MANIFEST)
             self.assertEqual(data['gid'],'990001');self.assertEqual({key:item['sha256'] for key,item in data['pages'].items()},hashes)
             second,events=self.invoke(root,**options)
             self.assertEqual(second.returncode,0,second.stdout+second.stderr);self.assertFalse(any('images.example' in e['url'] for e in events))
@@ -205,7 +206,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             second,events=self.invoke(root,**options)
             self.assertEqual(second.returncode,0,second.stdout+second.stderr);self.assertFalse(any('images.example' in e['url'] for e in events))
             manifests=list(root.glob('*/'+integrity.MANIFEST));self.assertEqual(len(manifests),1)
-            data=json.loads(manifests[0].read_text(encoding='utf-8'))
+            data=read_manifest_json(manifests[0])
             for key,item in data['pages'].items():self.assertEqual(hashlib.sha256((manifests[0].parent/item['file']).read_bytes()).hexdigest(),hashes[key])
 
     def test_complete_local_gallery_keeps_unrelated_extra_without_download(self):
@@ -269,7 +270,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
                 result,events=self.invoke(root)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertFalse(any('images.example' in e['url'] for e in events))
-                data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+                data=read_manifest_json(folder/integrity.MANIFEST)
                 for key,item in data['pages'].items():self.assertEqual(item['sha256'],hashes[key])
             self.assertTrue(duplicate.exists(),'unclaimed extra files must not be silently deleted')
 
@@ -282,7 +283,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             result,events=self.invoke(root,raw=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertFalse(any('images.example' in e['url'] for e in events))
-            data=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'))
+            data=read_manifest_json(folder/integrity.MANIFEST)
             self.assertEqual({key:item['sha256'] for key,item in data['pages'].items()},hashes)
 
 if __name__=='__main__':unittest.main()

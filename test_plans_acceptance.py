@@ -1,4 +1,5 @@
 """Plans 1/2 acceptance: no-copy transactions, bounded cleanup, visible outcomes and names."""
+from manifest_test_support import read_manifest_json
 import copy,hashlib,json,logging,os,tempfile,time,unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,7 +61,7 @@ class PlanAcceptanceTests(unittest.TestCase):
     real(*a);count+=1
     if count==1:session.request_cancel();raise InterruptedError('after direct move')
    with patch.object(names,'_move',cancel),self.assertRaises(InterruptedError):names.migrate(folder,data,good,options,session,logging.getLogger('plans'))
-  saved=json.loads((folder/integrity.MANIFEST).read_text(encoding='utf-8'));self.assertEqual(json.loads((folder/names.JOURNAL).read_text(encoding='utf-8'))['version'],2)
+  saved=read_manifest_json(folder/integrity.MANIFEST);self.assertEqual(json.loads((folder/names.JOURNAL).read_text(encoding='utf-8'))['version'],2)
   with VerificationSession(dict(options,check_image_names=False,rename_existing_images=False),folder/'.xeh-check-cache.json',resume=True) as session:
    names.recover(folder,saved,session,logging.getLogger('plans'));good,errors=integrity.verify_manifest(folder,saved,session)
    self.assertFalse(errors);self.assertEqual({k:v['sha256'] for k,v in good.items()},expected)

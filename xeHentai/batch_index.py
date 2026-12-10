@@ -1,5 +1,6 @@
 """Per-batch gallery discovery; no image data is read or written here."""
 import json
+from . import manifest as manifests
 import os
 import stat
 from pathlib import Path
@@ -22,8 +23,9 @@ def is_directory(path):
 
 
 class GalleryIndex:
-    def __init__(self, root, log=None, cancelled=lambda:False):
+    def __init__(self, root, log=None, cancelled=lambda:False, options=None):
         self.root=Path(root).resolve()
+        self.options=options
         self.log=log
         self.cancelled=cancelled
         self.lock=RLock()
@@ -53,10 +55,10 @@ class GalleryIndex:
             if folder.is_symlink() or not folder.resolve().is_relative_to(self.root):continue
             # Access errors must propagate, never become a negative lookup.
             with os.scandir(folder) as iterator:entries=list(iterator)
-            manifest=next((entry for entry in entries if entry.name==MANIFEST),None)
+            manifest=next((entry for entry in entries if entry.name in manifests.NAMES),None)
             if manifest:
                 try:
-                    data=json.loads((folder/MANIFEST).read_text(encoding='utf-8'))
+                    data=manifests.load(folder,self.options)
                     folders.setdefault(str(data['gid']),[]).append(folder)
                 except (ValueError,KeyError,TypeError) as exc:
                     if self.log:self.log.warning('Cannot index manifest %s: %s',folder/MANIFEST,exc)
@@ -80,8 +82,8 @@ class GalleryIndex:
                 elif entry.name.lower().endswith('.zip'):
                     try:
                         with zipfile.ZipFile(entry.path) as archive:
-                            if MANIFEST in archive.namelist():
-                                data=json.loads(archive.read(MANIFEST))
+                            if manifests.archive_name(archive):
+                                data=manifests.load_archive(archive,self.options)
                                 archives.setdefault(str(data['gid']),[]).append(Path(entry.path))
                             else:
                                 for gid in re.findall(rb'/g/(\d+)/',archive.comment):
@@ -114,7 +116,7 @@ class GalleryIndex:
         with self.lock:
             if not self.built:return
             try:
-                data=json.loads((folder/MANIFEST).read_text(encoding='utf-8'))
+                data=manifests.load(folder,self.options)
             except FileNotFoundError:
                 self.built=False;return
             gid=str(data['gid'])
@@ -138,7 +140,7 @@ class GalleryIndex:
             candidates=[]
             for path in self.folders.get(gid,[]):
                 if path.is_symlink() or not path.resolve().is_relative_to(self.root):raise ValueError('gallery directory escapes output root')
-                try:data=json.loads((path/MANIFEST).read_text(encoding='utf-8'))
+                try:data=manifests.load(path,self.options)
                 except FileNotFoundError:
                     from .local_adoption import identity
                     if identity(path)==gid:candidates.append(path)
@@ -152,7 +154,7 @@ class GalleryIndex:
                 try:path.stat()
                 except FileNotFoundError:continue
                 with zipfile.ZipFile(path) as archive:
-                    if str(json.loads(archive.read(MANIFEST))['gid'])==gid:archives.append(path)
+                    if str(manifests.load_archive(archive,self.options)['gid'])==gid:archives.append(path)
             if len(archives)>1:raise ValueError('multiple ZIPs for gallery ID; resolve manually')
             if archives:return archives[0].with_name(archives[0].name[:-4])
             if self.legacy_zips.get(gid):raise ValueError('matching legacy ZIP requires page mapping; no images downloaded')
@@ -162,7 +164,7 @@ class GalleryIndex:
                 if not title or title in ('.','..'):continue
                 path=self.root/title
                 try:
-                    if is_directory(path) and not path.is_symlink() and not exists(path/MANIFEST):return path
+                    if is_directory(path) and not path.is_symlink() and not manifests.exists(path):return path
                 except PermissionError:raise
                 if exists(self.root/(title+'.zip')):raise ValueError('legacy title ZIP requires page mapping; no image download')
             target,_=naming.gallery_path(self.root,meta,options)

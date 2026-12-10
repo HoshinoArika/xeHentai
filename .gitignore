@@ -81,3 +81,9 @@ url*.txt
 *.zip
 *.7z
 *.rar
+
+# Gallery manifests, recovery journals and original/partial image payloads
+.xeh-*
+.originals/
+.partials/
+.convert-*/

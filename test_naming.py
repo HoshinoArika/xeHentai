@@ -1,3 +1,4 @@
+from manifest_test_support import read_manifest_json
 import io
 import json
 import logging
@@ -195,10 +196,11 @@ class NamingTests(unittest.TestCase):
         task=self.make_task();task.scan_downloaded()
         raw=Path(verification.raw_path(task,1));Image.new('RGB',(20,20)).save(raw,format='PNG')
         task.renamed_map[1]='source.png';task.set_fid_finished(1)
-        data=json.loads((Path(task.get_fpath())/integrity.MANIFEST).read_text(encoding='utf-8'))
+        data=read_manifest_json(Path(task.get_fpath())/integrity.MANIFEST)
         self.assertEqual(data['metadata']['tags']['artist'],['artist a'])
         self.assertEqual(data['metadata']['title_selected'],task.meta['title'])
-        self.assertEqual(data['naming']['actual_path'],task.get_fpath())
+        self.assertNotIn('naming',data)
+        self.assertEqual(task._naming_decision['actual_path'],task.get_fpath())
 
     def test_truncated_original_names_do_not_overwrite_each_other(self):
         task=self.make_task(rename_ori=True);task.scan_downloaded()

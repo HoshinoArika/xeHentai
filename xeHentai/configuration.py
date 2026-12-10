@@ -11,6 +11,7 @@ import types
 from . import config as defaults_file
 
 ALIASES = {
+ 'manifest': {'compression_level':'manifest_compression_level','max_decoded_mib':'manifest_max_decoded_mib'},
  'paths': {'download_dir':'dir','runtime_dir':'runtime_dir','urls_file':'urls_file','cookie_file':'cookie_file','aliases_file':'name_aliases_file'},
  'download': {'threads':'download_thread_cnt','scan_threads':'scan_thread_cnt','timeout_seconds':'download_timeout','range':'download_range','original_resolution':'download_ori'},
  'network': {'proxies':'proxy','image_proxy':'proxy_image','images_only_proxy':'proxy_image_only','request_retries':'request_retries','metadata_timeout_seconds':'metadata_timeout_seconds'},
@@ -88,6 +89,8 @@ def load(path=None, *, discover=True):
 
 
 def validate(values):
+    if type(values['manifest_compression_level']) is not int or not 0<=values['manifest_compression_level']<=9:raise ValueError('manifest_compression_level must be 0..9')
+    if type(values['manifest_max_decoded_mib']) is not int or not 1<=values['manifest_max_decoded_mib']<=1024:raise ValueError('manifest_max_decoded_mib must be 1..1024')
     base=defaults()
     for key,default in base.items():
         value=values.get(key,default)

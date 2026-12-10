@@ -17,6 +17,11 @@ def identities(folder,entries=None):
                 gid=str(json.loads(journal.read_text(encoding='utf-8'))['gid'])
                 if gid.isascii() and gid.isdigit():ids.add(gid)
             except (ValueError,KeyError,TypeError):pass
+    from .manifest import read_state
+    saved=read_state(folder)
+    if saved:
+        gid=str(saved.get('gid',''))
+        if gid.isascii() and gid.isdigit():ids.add(gid)
     return ids
 
 

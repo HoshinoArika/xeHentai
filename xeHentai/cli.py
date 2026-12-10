@@ -32,9 +32,9 @@ def start():
         finish_launcher(vars(opt),opt.finish_launcher,opt.run_exit_code)
         return
     preview=opt.preview_names or opt.preview_image_names or opt.replay_log or (opt.cleanup_existing and opt.dry_run)
-    if preview:return _start(opt)
+    if preview or (opt.compact_manifests and opt.dry_run):return _start(opt)
     from .run_history import operation
-    name='cleanup' if opt.cleanup_existing else ('check' if opt.check_only else ('rename' if opt.rename_existing else 'download'))
+    name='manifest' if opt.compact_manifests else ('cleanup' if opt.cleanup_existing else ('check' if opt.check_only else ('rename' if opt.rename_existing else 'download')))
     with operation(vars(opt),name):return _start(opt)
 
 
@@ -46,6 +46,15 @@ def _start(opt):
             log.error('Cannot read historical log: %s',exc)
             sys.exit(1)
         return
+    if opt.compact_manifests:
+        from .manifest import compact_tree
+        import json
+        try:rows=compact_tree(opt.dir,vars(opt),opt.dry_run,set(opt.gallery_id or []))
+        except (KeyboardInterrupt,InterruptedError):sys.exit(130)
+        except (OSError,ValueError,RuntimeError) as exc:
+            print('Manifest maintenance stopped: '+str(exc),file=sys.stderr);sys.exit(1)
+        print(json.dumps(rows,ensure_ascii=False,indent=2))
+        sys.exit(0 if rows and all(row['status'] in ('passed','preview') for row in rows) else 1)
     if opt.cleanup_existing:
         from .gallery_cleanup import cleanup_existing
         from .run_history import report_root
@@ -455,6 +464,7 @@ def parse_opt():
     parser.add_argument('--keep-recent-runs',dest='log_keep_recent_runs',type=int)
     parser.add_argument('--clean-temp-after-success',dest='cleanup_temp_after_success',type=_parse_bool)
     parser.add_argument('--original-backup-policy',choices=('always','converted-only','never'))
+    parser.add_argument('--compact-manifests',action='store_true',help='Offline metadata-only manifest compaction; no image reads or HTTP')
     parser.add_argument('--cleanup-existing',action='store_true',help='Offline full validation and manifest-owned temporary cleanup')
     parser.add_argument('--gallery-id',action='append',help='Limit offline cleanup to these gallery IDs')
     parser.add_argument('--dry-run',action='store_true',help='Preview cleanup; no gallery/image/cache writes')
@@ -476,8 +486,8 @@ def parse_opt():
         if any(arg.split('=',1)[0] in action.option_strings for arg in sys.argv[1:]):origins[action.dest]='command-line'
     if args.replay_log:
         return args  # Historical display must not read Cookie/URL files or validate download settings.
-    if (args.dry_run or args.gallery_id) and not args.cleanup_existing:
-        parser.error('--dry-run and --gallery-id require --cleanup-existing')
+    if (args.dry_run or args.gallery_id) and not args.cleanup_existing and not args.compact_manifests:
+        parser.error('--dry-run and --gallery-id require --cleanup-existing or --compact-manifests')
     from .check_engine import settings
     try:
         if preliminary.run_directory and not args.finish_launcher:
@@ -493,14 +503,14 @@ def parse_opt():
         precheck_settings(vars(args))
         if args.rename_existing and not args.check_image_names:
             raise ValueError("--rename-existing requires --check-image-names True")
-        if (args.rename_existing or args.preview_image_names or args.cleanup_existing) and (args.check_only or args.preview_names):
+        if sum(bool(x) for x in (args.rename_existing,args.preview_image_names,args.cleanup_existing,args.check_only,args.preview_names,args.compact_manifests))>1:
             raise ValueError("select only one offline operation")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    if args.cookie_file and not args.cookie and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing and not args.cleanup_existing and not args.show_config and not args.prepare_launcher and not args.finish_launcher:
+    if args.cookie_file and not args.cookie and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing and not args.cleanup_existing and not args.compact_manifests and not args.show_config and not args.prepare_launcher and not args.finish_launcher:
         with open(args.cookie_file, encoding='utf-8-sig') as f:
             args.cookie = f.read().strip()
-    if args.urls_file and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing and not args.cleanup_existing and not args.show_config and not args.prepare_launcher and not args.finish_launcher:
+    if args.urls_file and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing and not args.cleanup_existing and not args.compact_manifests and not args.show_config and not args.prepare_launcher and not args.finish_launcher:
         with open(args.urls_file, encoding='utf-8-sig') as f:
             args.urls.extend(line.strip() for line in f if line.strip() and not line.lstrip().startswith('#'))
 

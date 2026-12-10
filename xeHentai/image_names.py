@@ -3,6 +3,7 @@
 Callers hold the existing output lock. Nothing here fetches remote metadata/images.
 """
 import json
+from . import manifest as manifests
 import os
 from pathlib import Path
 import re
@@ -373,13 +374,13 @@ def _migrate(folder, data, good, options, session, log):
 
 def _manifests(root):
     root = Path(root)
-    return ([root/MANIFEST] if (root/MANIFEST).is_file() else []) + naming.manifest_paths(root)
+    return ([manifests.path(root)] if manifests.exists(root) else []) + naming.manifest_paths(root)
 
 
 def _unmapped_directories(root):
     from .integrity import EXTENSIONS
     for folder in [Path(root)] + list(naming.gallery_directories(root)):
-        if (folder/MANIFEST).is_file():continue
+        if manifests.exists(folder):continue
         if any(p.is_file() and p.suffix.lower() in EXTENSIONS for p in folder.iterdir()):
             yield dict(path=str(folder),status='unmapped',error='没有清单或可信页码映射；离线模式不猜测作品 ID、总页数和顺序，跳过。')
 
@@ -388,7 +389,7 @@ def preview_directory(root, options=None):
     rows = []
     for path in _manifests(root):
         try:
-            data = json.loads(path.read_text(encoding='utf-8'))
+            data = manifests.load(path,options)
             if (path.parent/JOURNAL).exists():
                 raise ValueError('unfinished name migration; resume before preview')
             rows.append(dict(gid=str(data['gid']), path=str(path.parent), validated=False,
@@ -408,7 +409,7 @@ def migrate_directory(root, options, log):
     for path in _manifests(root):
         _data = None
         try:
-            _data = json.loads(path.read_text(encoding='utf-8'))
+            _data = manifests.load(path,options)
             with VerificationSession(options, path.parent/'.xeh-check-cache.json', log.info, resume=True) as session:
                 recover(path.parent, _data, session, log)
                 good, errors = verify_manifest(path.parent, _data, session)
