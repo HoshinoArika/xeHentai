@@ -25,6 +25,13 @@ sys.path.pop(1)
 
 def start():
     opt = parse_opt()
+    if getattr(opt,'replay_log',None):
+        log=logger.Logger()
+        try:log.replay_diagnostics(opt.replay_log)
+        except OSError as exc:
+            log.error('Cannot read historical log: %s',exc)
+            sys.exit(1)
+        return
     if opt.preview_names:
         from .verification import preview_names
         print(__import__('json').dumps(preview_names(opt.dir, vars(opt)), ensure_ascii=False, indent=2))
@@ -141,8 +148,10 @@ def _run_tasks(xeH, opt):
     log = xeH.logger
     try:
         if opt.urls:
+            if getattr(opt,'batch_progress',False):log.stage('批次准备：检查链接并建立任务队列')
             for u in opt.urls:
                 xeH.add_task(u.strip())
+            if getattr(opt,'batch_progress',False):log.stage('批次执行')
             # Thread(target = lambda:(time.sleep(0.618), setattr(xeH, "_exit", XEH_STATE_SOFT_EXIT))).start()
         task_done=Event()
         def run_loop():
@@ -322,6 +331,9 @@ def parse_opt():
         help='In-flight compressed image RAM budget in MiB (1..4096); default 512; not total process memory')
     parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def.get('verify_pipeline',True))
     parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
+    parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def.get('log_console_details',False))
+    parser.add_argument('--sequential-galleries',type=_parse_bool,default=_def.get('sequential_galleries',False))
+    parser.add_argument('--replay-log',help='Replay historical WARN/ERROR with original timestamps and native terminal colors; no download')
     parser.add_argument('--batch-progress',action='store_true',help='Per-URL progress in a single original-entry process')
     parser.add_argument('--batch-result-file',help='Atomic batch summary for the full launcher')
     parser.add_argument('--verify-originals', type=_parse_bool, default=_def.get('verify_originals', False))

@@ -68,6 +68,14 @@ class Task(object):
             # if 'resampled' in self.meta:
             #     del self.meta['resampled']
 
+    def log_stage(self,code,title):
+        with self._f_lock:
+            if getattr(self,'_last_log_phase',None)==code:return
+            self._last_log_phase=code
+            stage=getattr(self.logger,'stage',None)
+            if stage:stage(title)
+            else:self.logger.info('[阶段：%s]',title)
+
     def mark_cancelled(self):
         # Explicit RPC pause stays paused; interrupted active work stays restartable.
         if self.state in (TASK_STATE_FINISHED,TASK_STATE_FAILED): return

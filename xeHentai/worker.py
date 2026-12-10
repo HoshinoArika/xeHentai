@@ -100,7 +100,12 @@ class HttpReq(object):
                     timeout=self.timeout,
                     stream=stream_cb != None)
             except requests.RequestException as ex:
-                self.logger.warning("%s-%s %s %s: %s" % (i18n.THREAD, self.tname, method, url, ex))
+                message="%s-%s %s %s: %s" % (i18n.THREAD,self.tname,method,url,ex)
+                compact=getattr(self.logger,'compact_warning',None)
+                if compact:
+                    compact(message,console_message='%s-%s %s 请求失败，将重试：%s（完整地址与异常见日志）' %
+                        (i18n.THREAD,self.tname,method,type(ex).__name__))
+                else:self.logger.warning(message)
                 time.sleep(random.random() + 0.618)
             else:
                 if r.headers.get('content-length'):

@@ -8,6 +8,7 @@ import sys
 import datetime
 import locale
 import logging
+import re
 from threading import RLock
 #import logging.handlers
 from ..const import *
@@ -49,6 +50,8 @@ class Logger(object):
     VERBOSE = 0
     def __init__(self, *args, **kwargs):
         # self.level = self.__class__.INFO
+        self._level=0
+        self.console_details=False
         self.logf = None
         self.mirrorf = None
         self._write_lock = RLock()
@@ -105,11 +108,18 @@ class Logger(object):
             if fpath and (not self.logf or os.path.normcase(os.path.abspath(fpath))!=os.path.normcase(os.path.abspath(self.logf.name))):
                 self.mirrorf=open(fpath,'ab')
 
+    def bind_task(self,task):
+        return TaskLogger(self,task)
+
+    def set_console_details(self,enabled):
+        self.console_details=bool(enabled)
+
     def set_level(self, level):
         f = ('verbose', 'debug', 'info')
         for name in f:
             setattr(self, name, getattr(type(self), name).__get__(self, type(self)))
         lv = min(max(level, 0), 3)
+        self._level=lv
         for p in range(lv):
             setattr(self, f[p], self.dummy)
 
@@ -121,17 +131,22 @@ class Logger(object):
             except (ValueError, TypeError):
                 message = str(fmt) + (' ' + ' '.join(map(str,args)) if args else '')
             timestamp = datetime.datetime.now(tz_GMT8()).strftime('%Y-%m-%d %H:%M:%S')
-            record = '%-4s - [%s] %s' % (level,timestamp,message)
-            self._write_record(record+'\n')
+            scope=kwargs.get('_scope')
+            prefix=('[%s] '%scope) if scope else ''
+            record = '%-4s - [%s] %s%s' % (level,timestamp,prefix,message)
+            console_message=kwargs.get('_console_message')
+            console_text=None if console_message is None else '%-4s - [%s] %s%s\n' % (level,timestamp,prefix,console_message)
+            self._write_record(record+'\n',console=kwargs.get('_console',True),console_text=console_text)
 
-    def _write_record(self, text):
+    def _write_record(self, text, console=True, console_text=None):
         # Caller holds _write_lock so an entire heading is atomic across sinks.
         text=text.replace('\r\n','\n')
-        try:
-            self.__write(text)
-            sys.stdout.flush()
-        except IOError:
-            pass
+        if console:
+            try:
+                self.__write(text if console_text is None else console_text)
+                sys.stdout.flush()
+            except IOError:
+                pass
         encoded=text.replace('\n',endl).encode('utf-8','replace')
         for handle in (self.logf,self.mirrorf):
             if handle:handle.write(encoded);handle.flush()
@@ -143,6 +158,46 @@ class Logger(object):
             border,index,total,url,border)
         with self._write_lock:
             self._write_record(text)
+
+    def detail(self,fmt,*args,**kwargs):
+        if self._level>self.INFO:return
+        kwargs['_console']=self.console_details
+        self.log('INFO',fmt,*args,**kwargs)
+
+    def debug_detail(self,fmt,*args,**kwargs):
+        if self._level>self.DEBUG:return
+        kwargs['_console']=self.console_details
+        if self.console_details:self._emit('DEBG',self.__set_debug_color,fmt,*args,**kwargs)
+        else:self.log('DEBG',fmt,*args,**kwargs)
+
+    def compact_warning(self,fmt,*args,console_message=None,**kwargs):
+        if not self.console_details and console_message is not None:
+            kwargs['_console_message']=console_message
+        self.warning(fmt,*args,**kwargs)
+
+    def stage(self,title,**kwargs):
+        if self._level>self.INFO:return
+        scope=kwargs.get('_scope')
+        with self._write_lock:
+            self._write_record('\n--- [阶段：%s]%s ---\n' % (title,(' ['+scope+']') if scope else ''))
+
+    def replay_diagnostics(self,path):
+        # Re-render original timestamps with native colors; never create live records.
+        with self._write_lock:
+            self._write_record('\n===== 历史诊断回放：原始时间，非当前事件 =====\n')
+            selected=None
+            with open(path,encoding='utf-8-sig',errors='replace') as stream:
+                for raw in stream:
+                    line=raw.rstrip('\r\n')
+                    match=re.match(r'^(VERB|DEBG|INFO|WARN|ERROR|CRITICAL)\s+- \[',line)
+                    if match:selected=match.group(1) if match.group(1) in ('WARN','ERROR','CRITICAL') else None
+                    elif line.startswith(('===','---')):selected=None
+                    if not selected or not line:continue
+                    color=self.__set_warning_color if selected=='WARN' else self.__set_error_color
+                    color()
+                    try:self._write_record('[历史] '+line+'\n')
+                    finally:self.__reset_color()
+            self._write_record('===== 历史诊断回放结束 =====\n')
 
     def _emit(self, level, color, fmt, *args, **kwargs):
         with self._write_lock:
@@ -176,7 +231,24 @@ class Logger(object):
 
     def exception(self, fmt, *args, **kwargs):
         import traceback
-        self.error('%s\n%s',fmt % args if args else fmt,traceback.format_exc())
+        self.error('%s\n%s',fmt % args if args else fmt,traceback.format_exc(),**kwargs)
 
     def critical(self, fmt, *args, **kwargs):
         self._emit('CRITICAL',self.__set_error_color,fmt,*args,**kwargs)
+
+
+class TaskLogger:
+    """Bind asynchronous events to a gallery without storing credentials or task state."""
+    _events={'info','debug','verbose','warning','warn','error','critical','exception',
+             'detail','debug_detail','compact_warning','stage','log'}
+
+    def __init__(self,root,task):self.root,self.task=root,task
+
+    def __getattr__(self,name):
+        method=getattr(self.root,name)
+        if name not in self._events:return method
+        def scoped(*args,**kwargs):
+            gid=getattr(self.task,'gid',None)
+            kwargs['_scope']='GID:%s'%gid if gid is not None else '任务:%s'%self.task.guid
+            return method(*args,**kwargs)
+        return scoped

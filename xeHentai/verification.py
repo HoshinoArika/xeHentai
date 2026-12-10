@@ -39,7 +39,8 @@ def folder_for(task):
             decision = dict(template=task.config.get('gallery_name','{title}'),actual_path=task._verified_path,
                             reused=True, proposal_error=str(exc))
         task._naming_decision = decision
-        task.logger.info('Gallery naming: %s -> %s' % (decision['template'],task._verified_path))
+        getattr(task.logger,'detail',task.logger.info)('Gallery naming: %s -> %s' % (decision['template'],task._verified_path))
+        task.logger.info('保存目录：%s',task._verified_path)
         if decision.get('truncated'): task.logger.warning('Gallery name truncated; complete name retained in manifest')
         task._directory_seconds=time.perf_counter()-started
     return task._verified_path
@@ -57,6 +58,7 @@ def selected(task, fid):
 
 
 def scan(task):
+    task.log_stage('local','2/4 检查本地文件')
     preparation_started=time.perf_counter()
     from .const import TASK_STATE_FINISHED
     folder = Path(task.get_fpath())
@@ -245,6 +247,7 @@ def materialize(task, source, fid, source_name):
 
 
 def finish(task):
+    task.log_stage('final','4/4 最终完整性校验')
     folder = Path(task.get_fpath())
     session = get_session(task)
     good, errors = verify_manifest(folder, task._verification, inspector=session)
@@ -279,19 +282,19 @@ def finish(task):
     write_report(task.config['dir'], [row], merge=True)
     if source_errors:
         raise ValueError('retained originals failed validation: %s' % source_errors)
-    task.logger.info('Verified %s: %d/%d pages; selected range complete' %
-                     (task.gid, len(good), task.meta['total']))
-    task.logger.info('Verification: %s; %d logical CPUs; %d file checks, %d cache hits, %d resumed; %.2fs' %
+    task.logger.info('Verified %s: %d/%d pages; selected range complete; %s; %.2fs active' %
+                     (task.gid, len(good), task.meta['total'],session.options['level'],session.summary()['active_seconds']))
+    getattr(task.logger,'detail',task.logger.info)('Verification: %s; %d logical CPUs; %d file checks, %d cache hits, %d resumed; %.2fs' %
         (session.options['mode'], session.options['cores'], session.stats['checked'],
          session.stats['cache_hits'], session.stats['resumed'], session.summary()['active_seconds']))
-    task.logger.info('Verification timing: %.2fs active, %.2fs session; %.2fs discover, %.2fs prepare, %.2fs state, %.2fs paths, %.2fs cache; %d pool creations/%d reuses' %
+    getattr(task.logger,'detail',task.logger.info)('Verification timing: %.2fs active, %.2fs session; %.2fs discover, %.2fs prepare, %.2fs state, %.2fs paths, %.2fs cache; %d pool creations/%d reuses' %
         (session.summary()['active_seconds'],session.summary()['session_age_seconds'],session.stats['directory_seconds'],session.stats['preparation_seconds'],session.stats['stat_seconds'],
          session.stats['path_seconds'],session.stats['cache_read_seconds']+session.stats['cache_write_seconds'],
          session.stats['pool_creations'],session.stats['pool_reuses']))
-    task.logger.info('Verification workers (cumulative): %.2fs read, %.2fs decode, %.2fs hash; %.2fs pool setup, %.2fs queue wait; prefetch %.2f/%d MiB' %
+    getattr(task.logger,'detail',task.logger.info)('Verification workers (cumulative): %.2fs read, %.2fs decode, %.2fs hash; %.2fs pool setup, %.2fs queue wait; prefetch %.2f/%d MiB' %
         (session.stats['read'],session.stats['decode'],session.stats['hash'],session.stats['pool_setup_seconds'],
          session.stats['queue_wait_seconds'],session.stats['prefetch_peak_bytes']/(1024*1024),session.options['prefetch_mib']))
-    task.logger.info('Verification scheduling: %.2fs cumulative budget wait; %d waiting peak; %d submitted peak, %d executing peak; %.2fs cumulative ready-to-worker delay; %.2fs parent CPU; %d frames decoded' %
+    getattr(task.logger,'detail',task.logger.info)('Verification scheduling: %.2fs cumulative budget wait; %d waiting peak; %d submitted peak, %d executing peak; %.2fs cumulative ready-to-worker delay; %.2fs parent CPU; %d frames decoded' %
         (session.stats['budget_wait_seconds'],session.stats['budget_wait_peak'],session.stats['submitted_peak'],
          session.stats['executing_peak'],session.stats['dispatch_seconds'],session.stats['parent_cpu_seconds'],session.stats['frames_checked']))
     return []

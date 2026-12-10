@@ -104,6 +104,7 @@ class xeHentai(object):
             self.rpc.start()
         self.logger.set_logfile(self.cfg['log_path'])
         self.logger.set_mirror(self.cfg.get('log_mirror'))
+        self.logger.set_console_details(self.cfg.get('log_console_details',False))
         return ERR_NO_ERROR, ""
 
     def _get_httpreq(self, proxy_policy):
@@ -111,9 +112,9 @@ class xeHentai(object):
         request._exit = lambda unused: self._exit >= XEH_STATE_FULL_EXIT
         return request
 
-    def _get_httpworker(self, tid, task_q, flt, suc, fail, keep_alive, proxy_policy, timeout, stream_mode, lowspeed_threshold):
+    def _get_httpworker(self, tid, task_q, flt, suc, fail, keep_alive, proxy_policy, timeout, stream_mode, lowspeed_threshold, task_logger=None):
         worker = HttpWorker(tid, task_q, flt, suc, fail,
-            headers = self.headers, proxy = self.proxy, logger = self.logger,
+            headers = self.headers, proxy = self.proxy, logger = task_logger or self.logger,
             keep_alive = keep_alive, proxy_policy = proxy_policy, timeout = timeout, stream_mode = stream_mode,
             lowspeed_threshold = lowspeed_threshold)
         worker._exit=lambda unused:self._exit >= XEH_STATE_FULL_EXIT
@@ -131,6 +132,7 @@ class xeHentai(object):
         if cfg['download_ori'] and not self.has_login:
             self.logger.warning(i18n.XEH_DOWNLOAD_ORI_NEED_LOGIN)
         t = Task(url, cfg, self.logger)
+        t.logger=self.logger.bind_task(t)
         t._verification_runtime=self._verification_runtime
         if t.guid in self._all_tasks:
             if self._all_tasks[t.guid].state in (TASK_STATE_FINISHED, TASK_STATE_FAILED):
@@ -189,6 +191,7 @@ class xeHentai(object):
         if task.state == TASK_STATE_WAITING:
             task.state = TASK_STATE_GET_META
         req = self._get_httpreq(util.get_proxy_policy(task.config))
+        req.logger=task.logger
         if not task.page_q:
             task.page_q = Queue() # per image page queue
         if not task.img_q:
@@ -221,7 +224,7 @@ class xeHentai(object):
             if task.state >= TASK_STATE_SCAN_IMG and not monitor_started:
                 self.logger.verbose("state %d >= %d, bring up montior" % (task.state, TASK_STATE_SCAN_IMG))
                 # bring up the monitor here, ahead of workers
-                mon = Monitor(req, self.proxy, self.logger, task, ignored_errors=task.config['ignored_errors'],
+                mon = Monitor(req, self.proxy, task.logger, task, ignored_errors=task.config['ignored_errors'],
                     exit_check=lambda unused:self._exit >= XEH_STATE_FULL_EXIT)
                 _ = ['down-%d' % (i + 1) for i in range(task.config['download_thread_cnt'])]
                 # if we jumpstart from a saved session to DOQNLOAD
@@ -308,6 +311,7 @@ class xeHentai(object):
                         lambda x: task.put_page_queue(x),
                         lambda x: task.set_fail(x))
             elif task.state == TASK_STATE_SCAN_IMG:
+                task.log_stage('download','3/4 补齐缺失图片')
                 # print here so that see it after we can join former threads
                 self.logger.info(i18n.TASK_TITLE % (
                     task_guid, task.meta['title']))
@@ -323,13 +327,13 @@ class xeHentai(object):
                             mon.vote(tid, 0)),
                         lambda x, tid = tid: (
                             mon.vote(tid, x[0]),
-                            self.logger.warn(i18n.XEH_SCAN_FAILED % (tid, x[1], i18n.c(x[0]))),
+                            task.logger.warn(i18n.XEH_SCAN_FAILED % (tid, x[1], i18n.c(x[0]))),
                         ),
                         mon.wrk_keepalive,
                         util.get_proxy_policy(task.config),
                         10,
                         False,
-                        None)
+                        None, task.logger)
                         # we don't need proxy_image in the scan thread
                         # we use default timeout in the scan thread
                     # _._exit = lambda t: t._finish_queue()
@@ -345,10 +349,10 @@ class xeHentai(object):
                     _ = self._get_httpworker(tid, task.img_q,
                         filters.download_file_wrapper(task.config['dir']),
                         lambda x, tid = tid: (task.save_file(x[1], x[2], x[0]) and \
-                            (self.logger.debug(i18n.XEH_FILE_DOWNLOADED.format(tid, *task.get_fname(task.get_imghash(x[2])))),
+                            (getattr(task.logger,'debug_detail',task.logger.debug)(i18n.XEH_FILE_DOWNLOADED.format(tid, *task.get_fname(task.get_imghash(x[2])))),
                                 mon.vote(tid, 0))),
                         lambda x, tid = tid: (
-                            self.logger.debug(i18n.XEH_DOWNLOAD_HAS_ERROR % (
+                            task.logger.warning(i18n.XEH_DOWNLOAD_HAS_ERROR % (
                                 tid, task.get_imgfid(x[2]), i18n.c(x[0]),
                             )),
                             task.put_page_queue_retry(x[2]),
@@ -357,7 +361,7 @@ class xeHentai(object):
                         util.get_proxy_policy(task.config),
                         task.config['download_timeout'],
                         True,
-                        task.config['low_speed_threshold'] * 1024
+                        task.config['low_speed_threshold'] * 1024, task.logger
                         )
                     self._all_threads[TASK_STATE_DOWNLOAD].append(_)
                     _.start()
@@ -366,7 +370,7 @@ class xeHentai(object):
                     if self._all_threads[TASK_STATE_MAKE_ARCHIVE]:
                         self._all_threads[TASK_STATE_MAKE_ARCHIVE][0].join()
                         self._all_threads[TASK_STATE_MAKE_ARCHIVE] = []
-                    _a = ArchiveWorker(self.logger, task,exit_check=lambda unused:self._exit >= XEH_STATE_FULL_EXIT,
+                    _a = ArchiveWorker(task.logger, task,exit_check=lambda unused:self._exit >= XEH_STATE_FULL_EXIT,
                         user_cancelled=lambda:self._user_cancelled)
                     self._all_threads[TASK_STATE_MAKE_ARCHIVE].append(_a)
                     _a.start()
@@ -399,10 +403,17 @@ class xeHentai(object):
             else:
                 task = self._all_tasks[task_guid]
                 if TASK_STATE_PAUSED < task.state < TASK_STATE_FINISHED:
+                    if self.cfg.get('sequential_galleries'):
+                        self._join_all()
+                        for threads in self._all_threads:threads.clear()
+                        if self._exit>=XEH_STATE_FULL_EXIT:break
+                        if not TASK_STATE_PAUSED<task.state<TASK_STATE_FINISHED:continue
+                    task._last_log_phase=None
                     if self.cfg.get('batch_progress'):
                         position=list(self._all_tasks).index(task_guid)+1
                         self.logger.gallery_heading(position,len(self._all_tasks),task.url)
-                    self.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
+                    task.log_stage('metadata','1/4 读取画廊信息')
+                    task.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
                     self.save_session()
                     cnt = 0
                     try:
@@ -498,6 +509,7 @@ class xeHentai(object):
                 else:
                     for _ in j['tasks'].values():
                         _t = Task("", {}, self.logger).from_dict(_)
+                        _t.logger=self.logger.bind_task(_t)
                         if _t.config.get('verify_images', True) and 0 < _t.state < TASK_STATE_FINISHED:
                             _t.state = TASK_STATE_WAITING
                             _t.page_q = None

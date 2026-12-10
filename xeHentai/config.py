@@ -57,6 +57,9 @@ ignored_errors = []
 # define log path
 log_path = "eh.log"
 log_mirror = None
+log_console_details = False
+# Preserve native gallery overlap unless the full launcher requests ordered galleries.
+sequential_galleries = False
 # set log level
 log_verbose = 2
 
