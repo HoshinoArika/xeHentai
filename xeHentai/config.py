@@ -66,6 +66,10 @@ log_mirror = None
 log_console_details = False
 # Preserve native gallery overlap unless the full launcher requests ordered galleries.
 sequential_galleries = False
+# Opt-in preparation of later URLs in a single original-entry batch.
+background_precheck_enabled = False
+background_precheck_lookahead = 3
+background_precheck_log = None
 # set log level
 log_verbose = 2
 

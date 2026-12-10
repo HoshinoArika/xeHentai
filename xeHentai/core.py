@@ -11,6 +11,7 @@ import math
 import json
 import time
 import traceback
+from pathlib import Path
 from .task import Task
 from . import util
 from . import proxy
@@ -63,6 +64,7 @@ class xeHentai(object):
         self.has_login = False
         from .check_engine import VerificationRuntime
         self._verification_runtime=VerificationRuntime()
+        self._prechecker=None
         self.load_session()
         self.rpc = None
 
@@ -74,6 +76,8 @@ class xeHentai(object):
         naming_settings(dict(self.cfg, **updates))
         from .image_names import settings as image_name_settings
         image_name_settings(dict(self.cfg, **updates))
+        from .precheck import settings as precheck_settings
+        precheck_settings(dict(self.cfg, **updates))
         self.cfg.update(updates)
         # merge ignored errors list
         if 'ignored_errors' in cfg_dict and cfg_dict['ignored_errors']:
@@ -144,9 +148,9 @@ class xeHentai(object):
                 self._all_tasks[t.guid].cleanup()
             return 0, t.guid
         self._all_tasks[t.guid] = t
-        if not re.match("^%s/[^/]+/\d+/[^/]+/*#*$" % RESTR_SITE, url):
+        if not re.match(r"^%s/[^/]+/\d+/[^/]+/*#*$" % RESTR_SITE, url):
             t.set_fail(ERR_URL_NOT_RECOGNIZED)
-        elif not self.has_login and re.match("^https*://exhentai\.org", url):
+        elif not self.has_login and re.match(r"^https*://exhentai\.org", url):
             t.set_fail(ERR_CANT_DOWNLOAD_EXH)
         else:
             self.tasks.put(t.guid)
@@ -246,10 +250,23 @@ class xeHentai(object):
 
             if task.state == TASK_STATE_GET_META: # grab meta data
                 try:
-                    r = req.request("GET", task.url,
-                        filters.flt_metadata,
-                        lambda x:task.update_meta(x),
-                        lambda x:task.set_fail(x))
+                    prepared=getattr(task,'_prepared_metadata',None)
+                    failure=getattr(task,'_prepared_failure',None)
+                    if prepared:
+                        task.url,meta=prepared
+                        task.update_meta(meta)
+                        del task._prepared_metadata
+                        r=None
+                    elif failure:
+                        task.url,code=failure
+                        task.set_fail(code)
+                        del task._prepared_failure
+                        r=None
+                    else:
+                        r = req.request("GET", task.url,
+                            filters.flt_metadata,
+                            lambda x:task.update_meta(x),
+                            lambda x:task.set_fail(x))
                 except proxy.PoolException as ex:
                     task.state = TASK_STATE_FAILED
                     task.failcode = ERR_CONNECTION_ERROR
@@ -259,7 +276,7 @@ class xeHentai(object):
                     task.log_error(traceback.format_exc())
                     task.state = TASK_STATE_FAILED
                     break
-                if task.failcode in (ERR_ONLY_VISIBLE_EXH, ERR_GALLERY_REMOVED) and self.has_login and \
+                if task.failcode in (ERR_ONLY_VISIBLE_EXH, ERR_GALLERY_REMOVED, ERR_GALLERY_UNAVAILABLE) and self.has_login and \
                         task.migrate_exhentai():
                     self.logger.info('%s | URL: %s',i18n.TASK_MIGRATE_EXH % task_guid,task.url)
                     self.tasks.put(task_guid)
@@ -388,6 +405,13 @@ class xeHentai(object):
                 task.state += 1
 
     def _task_loop(self):
+        if self.cfg.get('background_precheck_enabled') and len(self._all_tasks)>1:
+            if self.cfg.get('verify_images',True):
+                from .precheck import Prechecker
+                try:self._prechecker=Prechecker(self)
+                except Exception as exc:
+                    self.logger.warning('后台预检查无法启动，本批沿用原下载流程：%s',exc)
+            else:self.logger.warning('后台预检查需要 verify_images=True；本次沿用原下载模式。')
         task_guid = None
         cnt = 0
         while not self._exit:
@@ -406,11 +430,20 @@ class xeHentai(object):
             else:
                 task = self._all_tasks[task_guid]
                 if TASK_STATE_PAUSED < task.state < TASK_STATE_FINISHED:
-                    if self.cfg.get('sequential_galleries'):
+                    if self.cfg.get('sequential_galleries') or self._prechecker:
                         self._join_all()
                         for threads in self._all_threads:threads.clear()
                         if self._exit>=XEH_STATE_FULL_EXIT:break
                         if not TASK_STATE_PAUSED<task.state<TASK_STATE_FINISHED:continue
+                    if self._prechecker:
+                        try:
+                            self._prechecker.note_foreground(self._all_tasks.get(self.last_task_guid))
+                        except Exception as exc:
+                            self._prechecker.index.built=False
+                            self.logger.warning('本地目录索引更新失败，将重新识别：%s',exc)
+                        if Path(task.config['dir']).resolve()==self._prechecker.index.root:
+                            task._gallery_index=self._prechecker.index
+                            task._background_manager=self._prechecker
                     task._last_log_phase=None
                     if self.cfg.get('batch_progress'):
                         position=list(self._all_tasks).index(task_guid)+1
@@ -420,7 +453,14 @@ class xeHentai(object):
                     self.save_session()
                     cnt = 0
                     try:
+                        if self._prechecker:self._prechecker.take(task)
+                        if task.state==TASK_STATE_PAUSED:
+                            for name in ('_prepared_metadata','_prepared_failure'):
+                                if hasattr(task,name):delattr(task,name)
+                            task.cleanup()
+                            continue
                         self._do_task(task_guid)
+                        if self._prechecker:self._prechecker.schedule_after(task)
                     except InterruptedError:
                         if self._exit == XEH_STATE_FULL_EXIT and self._user_cancelled:
                             task.mark_cancelled()
@@ -444,6 +484,7 @@ class xeHentai(object):
         with self._state_lock:
             if self._exit == XEH_STATE_CLEAN: return
             self._exit = XEH_STATE_FULL_EXIT
+        if self._prechecker:self._prechecker.cancel()
         for l in self._all_threads:
             for p in l:
                 p._exit = lambda x:True
@@ -464,6 +505,7 @@ class xeHentai(object):
             if self._exit == XEH_STATE_RUNNING: self._exit = XEH_STATE_SOFT_EXIT
         self.save_session()
         self._join_all()
+        if self._prechecker:self._prechecker.close()
         for task in list(self._all_tasks.values()):
             if hasattr(task, '_verifier'):
                 task._verifier.close()

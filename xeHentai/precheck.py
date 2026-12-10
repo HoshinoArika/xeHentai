@@ -1,0 +1,304 @@
+"""Bounded background metadata/read-only local preparation for the original entry."""
+from collections import OrderedDict
+import copy
+from dataclasses import dataclass, field
+import hashlib
+import json
+from pathlib import Path
+from queue import Queue, Empty
+from threading import Event, RLock, Thread
+import time
+
+from . import filters, naming, image_names, util
+from .batch_index import GalleryIndex
+from .check_engine import VerificationSession, signature
+from .const import (TASK_STATE_WAITING, TASK_STATE_FINISHED, ERR_GALLERY_REMOVED,
+                    ERR_ONLY_VISIBLE_EXH, ERR_CONNECTION_ERROR, ERR_GALLERY_UNAVAILABLE)
+from .integrity import MANIFEST, legacy_pages, verify_manifest, local_path, EXTENSIONS
+from .task import Task
+from .util.logger import Logger
+
+
+def settings(options):
+    enabled=options.get('background_precheck_enabled',False)
+    ahead=options.get('background_precheck_lookahead',3)
+    if type(enabled) is not bool:raise ValueError('background-precheck-enabled must be a boolean')
+    if type(ahead) is not int or not 1<=ahead<=32:raise ValueError('background-precheck-lookahead must be 1..32')
+    target=options.get('background_precheck_log') or str(Path(options.get('log_path','eh.log')).with_name('background_precheck.log'))
+    if enabled:
+        target=Path(target).resolve()
+        for key in ('log_path','log_mirror'):
+            if options.get(key) and Path(options[key]).resolve()==target:
+                raise ValueError('background precheck log must differ from foreground/mirror log')
+    return enabled,ahead
+
+
+def fingerprint(config):
+    return hashlib.sha256(json.dumps(config,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
+
+
+def read_manifest(folder, meta):
+    """Read mappings only; never create directories, repair, rename or extract archives."""
+    path=folder/MANIFEST
+    try:
+        raw=path.read_bytes()
+    except FileNotFoundError:
+        pages=legacy_pages(folder,meta['total'])
+        extra=[p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.is_file()]
+        if len(extra)>len(pages):raise ValueError('legacy files need explicit page mapping; refusing to guess image order')
+        return dict(gid=str(meta['gid']),total=meta['total'],pages=pages),None
+    data=json.loads(raw)
+    if str(data['gid'])!=str(meta['gid']):raise ValueError('gallery ID mismatch')
+    data['total']=meta['total']
+    return data,hashlib.sha256(raw).hexdigest()
+
+
+def inspect_local(folder, meta, options, session, log):
+    data,stamp=read_manifest(folder,meta)
+    if (folder/image_names.JOURNAL).exists():
+        return dict(status='pending-rename-recovery',manifest=stamp,valid=0,errors={})
+    good,errors=verify_manifest(folder,data,session)
+    if session.options['originals']:
+        from .verification import _original_baseline
+        session.check_many([(local_path(folder,item['original']),_original_baseline(item))
+                            for item in good.values() if item.get('original')])
+    pending=0
+    if options.get('check_image_names',False):
+        pending=sum(row['changed'] for row in image_names.plan(folder,data,good,options))
+    return dict(status='checked',manifest=stamp,valid=len(good),errors=errors,pending_names=pending,
+                total=meta['total'],verification=session.summary())
+
+
+@dataclass
+class Job:
+    guid: str
+    url: str
+    config: dict
+    auth: str
+    ready: Event = field(default_factory=Event)
+    promoted: bool = False
+    taken: bool = False
+    metadata: dict = None
+    resolved_url: str = ''
+    code: int = 0
+    error: str = ''
+    folder: object = None
+    session: object = None
+    result: dict = field(default_factory=dict)
+    checked_at: float = 0.
+    metadata_at: float = 0.
+
+
+class Prechecker:
+    def __init__(self, engine):
+        self.engine=engine
+        _,self.lookahead=settings(engine.cfg)
+        self.stop=Event();self.lock=RLock()
+        self.jobs={};self.metadata_cache=OrderedDict();self.local_cache=OrderedDict()
+        self.foreground_gid=None;self.foreground_folder=None;self.foreground_guid=None;self.local_active=None
+        self.meta_queue=Queue();self.local_queue=Queue()
+        self.log=Logger(console=False)
+        target=engine.cfg.get('background_precheck_log') or str(Path(engine.cfg['log_path']).with_name('background_precheck.log'))
+        self.log.set_logfile(target)
+        self.log.set_console_details(True)
+        self.log.info('后台预检查开始；仅元数据/本地读取；前台日志不写入此文件。')
+        self.index=GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set)
+        self.stats=dict(scheduled=0,checked=0,missing_directory=0,unavailable=0,temporary=0,taken=0,metadata_reused=0)
+        self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata'),Thread(target=self._local_loop,name='xeh-precheck-local')]
+        for thread in self.threads:thread.start()
+
+    def _auth(self):return fingerprint(dict(headers=dict(self.engine.headers),has_login=self.engine.has_login))
+
+    def note_foreground(self, task):
+        if task is not None and getattr(task,'_verified_path',None):
+            self.index.note(task._verified_path)
+
+    def schedule_after(self, current):
+        if self.stop.is_set():return
+        tasks=list(self.engine._all_tasks.values())
+        try:position=tasks.index(current)
+        except ValueError:return
+        candidates=[task for task in tasks[position+1:] if task.state==TASK_STATE_WAITING][:self.lookahead]
+        with self.lock:
+            for task in candidates:
+                if task.guid in self.jobs:continue
+                if Path(task.config['dir']).resolve()!=self.index.root or not task.config.get('verify_images',True):continue
+                job=Job(task.guid,task.url,copy.deepcopy(task.config),self._auth())
+                self.jobs[task.guid]=job;self.stats['scheduled']+=1
+                self.meta_queue.put(job)
+
+    def _metadata_loop(self):
+        while not self.stop.is_set():
+            try:job=self.meta_queue.get(timeout=.1)
+            except Empty:continue
+            task=Task(job.url,job.config,self.log)
+            log=self.log.bind_task(task)
+            try:
+                existing=self.engine._all_tasks.get(job.guid)
+                if existing is None or existing.state!=TASK_STATE_WAITING and not job.promoted:
+                    job.result['status']='deferred';job.ready.set();continue
+                if job.auth!=self._auth():raise ValueError('credentials changed; defer metadata to foreground')
+                key=(job.url,job.auth,fingerprint(job.config))
+                cached=self.metadata_cache.get(key)
+                if cached and time.monotonic()-cached[0]<300:
+                    job.metadata,job.resolved_url,job.code=copy.deepcopy(cached[1]),cached[2],cached[3]
+                    job.metadata_at=cached[0]  # reuse must not extend the age of the original HTTP response
+                    self.stats['metadata_reused']+=1
+                    if job.code:
+                        job.result['status']='unavailable';self.stats['unavailable']+=1
+                        job.ready.set();continue
+                else:
+                    log.info('后台读取画廊信息 | URL: %s',job.url)
+                    request=self.engine._get_httpreq(util.get_proxy_policy(job.config))
+                    request.logger=log;request.retry=1;request.timeout=min(job.config['download_timeout'],10)
+                    request.session.headers=dict(self.engine.headers)
+                    request._exit=lambda unused:self.stop.is_set()
+                    try:
+                        for attempt in range(2):
+                            if self.stop.is_set():raise InterruptedError('precheck cancelled')
+                            request.request('GET',task.url,filters.flt_metadata,task.update_meta,task.set_fail)
+                            if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE) and self.engine.has_login and task.migrate_exhentai():continue
+                            break
+                    finally:request.session.close()
+                    if task.failcode:
+                        if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE):
+                            job.code=task.failcode;job.resolved_url=task.url;job.result['status']='unavailable';self.stats['unavailable']+=1
+                            log.warning('后台链接不可用，跳过图片检查 | URL: %s',task.url)
+                            job.metadata_at=time.monotonic()
+                            self.metadata_cache[key]=(job.metadata_at,None,job.resolved_url,job.code)
+                            while len(self.metadata_cache)>self.lookahead*2:self.metadata_cache.popitem(last=False)
+                            job.ready.set();continue
+                        raise ValueError('temporary metadata failure: %s'%task.failcode)
+                    if not task.meta:raise InterruptedError('precheck metadata stopped')
+                    job.metadata=copy.deepcopy(task.meta);job.resolved_url=task.url
+                    job.metadata_at=time.monotonic()
+                    self.metadata_cache[key]=(job.metadata_at,copy.deepcopy(job.metadata),job.resolved_url,0)
+                    while len(self.metadata_cache)>self.lookahead*2:self.metadata_cache.popitem(last=False)
+                if not job.metadata_at:job.metadata_at=time.monotonic()
+                self.local_queue.put(job)
+            except InterruptedError:
+                job.error='precheck interrupted';job.ready.set()
+            except Exception as exc:
+                job.error=str(exc);self.stats['temporary']+=1
+                log.warning('后台预检查暂不能确定，留待前台处理：%s | URL: %s',exc,job.url)
+                job.ready.set()
+
+    def _local_loop(self):
+        while not self.stop.is_set():
+            try:job=self.local_queue.get(timeout=.1)
+            except Empty:continue
+            task=Task(job.resolved_url or job.url,job.config,self.log)
+            log=self.log.bind_task(task)
+            try:
+                if self.stop.is_set():raise InterruptedError('precheck cancelled')
+                # A duplicate URL/ID must never read a directory concurrently being changed by foreground.
+                active=[other for other in list(self.engine._all_tasks.values()) if other.guid!=job.guid and
+                        getattr(other,'gid',None)==task.gid and TASK_STATE_WAITING<other.state<TASK_STATE_FINISHED]
+                if active:
+                    job.result['status']='deferred-same-gallery';continue
+                with self.lock:
+                    if self.foreground_gid==task.gid and self.foreground_guid!=job.guid:
+                        job.result['status']='deferred-same-gallery';continue
+                meta=dict(job.metadata,gid=task.gid,url=task.url)
+                job.folder=self.index.locate(meta,job.config)
+                with self.lock:
+                    if self.foreground_folder==job.folder and self.foreground_guid!=job.guid:
+                        job.result['status']='deferred-same-directory';continue
+                    self.local_active=job
+                try:job.folder.stat()
+                except FileNotFoundError:
+                    job.result['status']='missing-directory';self.stats['missing_directory']+=1
+                    log.info('本地目录不存在，跳过图片检查 | URL: %s',job.url);continue
+                if (job.folder/image_names.JOURNAL).exists():
+                    job.result['status']='pending-rename-recovery';continue
+                session=VerificationSession(job.config,job.folder/'.xeh-check-cache.json',log.info,resume=True,runtime=self.engine._verification_runtime)
+                with self.lock:
+                    job.session=session;session.background=not job.promoted
+                    session.interrupted=True  # prepared, not yet committed as a completed foreground task
+                    if self.stop.is_set():session.request_cancel()
+                cache_key=(task.gid,str(job.folder),fingerprint(job.config))
+                cached=self.local_cache.get(cache_key)
+                if cached:
+                    session.cache=copy.deepcopy(cached)
+                    session._run_validated.update(session.cache)
+                job.result=inspect_local(job.folder,meta,job.config,session,log)
+                self.local_cache[cache_key]=copy.deepcopy(session.cache)
+                while len(self.local_cache)>self.lookahead*2:self.local_cache.popitem(last=False)
+                session.flush_cache();self.stats['checked']+=1
+                log.info('后台检查完成：%d/%d，有待命名 %d；仍需前台接管确认 | URL: %s',
+                         job.result.get('valid',0),meta['total'],job.result.get('pending_names',0),job.url)
+            except InterruptedError:
+                job.error='precheck interrupted'
+            except Exception as exc:
+                job.error=str(exc);log.warning('后台本地检查暂未完成：%s | URL: %s',exc,job.url)
+            finally:
+                with self.lock:
+                    if self.local_active is job:self.local_active=None
+                job.checked_at=time.monotonic();job.ready.set()
+
+    def reserve_folder(self, folder, task):
+        with self.lock:
+            self.foreground_folder=Path(folder)
+            active=self.local_active
+        if active and active.guid!=task.guid and active.folder==Path(folder):
+            while not active.ready.wait(.1):
+                if self.stop.is_set():raise InterruptedError('precheck reservation cancelled')
+
+    def take(self, task):
+        with self.lock:
+            self.foreground_gid=getattr(task,'gid',None)
+            self.foreground_guid=task.guid
+            self.foreground_folder=None
+            active=self.local_active
+        if active and active.guid!=task.guid and active.metadata and str(getattr(task,'gid',''))==str(active.metadata.get('gid',getattr(self.engine._all_tasks.get(active.guid),'gid',''))):
+            while not active.ready.wait(.1):
+                if self.stop.is_set():raise InterruptedError('precheck reservation cancelled')
+        with self.lock:
+            job=self.jobs.get(task.guid)
+            if job is None:return None
+            job.promoted=True
+            if job.session:
+                job.session.background=False
+                job.session.progress=task.logger.info
+        if not job.ready.is_set():task.logger.info('正在接管后台预检查；等待当前小批次完成。')
+        while not job.ready.wait(.1):
+            if self.stop.is_set():raise InterruptedError('precheck handoff cancelled')
+        with self.lock:
+            self.jobs.pop(task.guid,None);job.taken=True
+        compatible=job.auth==self._auth() and fingerprint(job.config)==fingerprint(task.config)
+        if not compatible:
+            if job.session:job.session.close()
+            task.logger.info('后台准备结果配置或认证变化，按原流程重新确认。')
+            return None
+        metadata_fresh=time.monotonic()-job.metadata_at<300
+        if metadata_fresh:
+            if job.metadata:task._prepared_metadata=(job.resolved_url,copy.deepcopy(job.metadata))
+            elif job.code:task._prepared_failure=(job.resolved_url,job.code)
+        elif job.metadata or job.code:
+            task.logger.info('后台网页信息已过期，将重新获取；本轮图片校验结果保留并核对文件状态。')
+        else:
+            task.logger.info('后台预检查暂未得到可靠结果，按原流程处理。')
+        if job.session and job.folder:
+            # Normal scan reopens the manifest and checks every file signature. Changed files are decoded again.
+            job.session.background=False;job.session.progress=task.logger.info;job.session.interrupted=False
+            job.session.errors.clear()  # infrastructure/transient background failures must be retried, not treated as missing images
+            task._verifier=job.session
+        self.stats['taken']+=1
+        task.logger.info('后台预检查接管：%s；有效图片 %d，待改名 %d；将核对当前文件状态。',
+                         job.result.get('status','暂未确定'),job.result.get('valid',0),job.result.get('pending_names',0))
+        return job
+
+    def cancel(self):
+        self.stop.set()
+        with self.lock:
+            for job in list(self.jobs.values()):
+                if job.session:job.session.request_cancel()
+
+    def close(self):
+        self.cancel()
+        for thread in self.threads:thread.join()
+        for job in list(self.jobs.values()):
+            if job.session:job.session.close()
+        self.jobs.clear()
+        self.log.info('后台预检查结束：%s',self.stats)
+        self.log.cleanup()

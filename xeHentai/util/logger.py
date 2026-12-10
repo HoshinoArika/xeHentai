@@ -56,7 +56,8 @@ class Logger(object):
         self.mirrorf = None
         self._write_lock = RLock()
         self.__write = __write = lambda x: sys.stdout.write(safestr(x))
-        self.isatty = getattr(sys.stdout, 'isatty', lambda: False)()
+        self.console_enabled=kwargs.get('console',True)
+        self.isatty = self.console_enabled and getattr(sys.stdout, 'isatty', lambda: False)()
         self.__set_error_color = lambda: None
         self.__set_warning_color = lambda: None
         self.__set_debug_color = lambda: None
@@ -141,7 +142,7 @@ class Logger(object):
     def _write_record(self, text, console=True, console_text=None):
         # Caller holds _write_lock so an entire heading is atomic across sinks.
         text=text.replace('\r\n','\n')
-        if console:
+        if console and self.console_enabled:
             try:
                 self.__write(text if console_text is None else console_text)
                 sys.stdout.flush()

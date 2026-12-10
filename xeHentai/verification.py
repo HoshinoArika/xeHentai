@@ -31,7 +31,8 @@ def folder_for(task):
         from .naming import gallery_path
         meta = dict(task.meta, gid=str(task.gid), url=task.url)
         root = Path(task.config['dir']).resolve()
-        task._verified_path = str(find_gallery(root, meta, task.config))
+        task._verified_path = str(find_gallery(root, meta, task.config, index=getattr(task,'_gallery_index',None)))
+        if getattr(task,'_background_manager',None):task._background_manager.reserve_folder(task._verified_path,task)
         try:
             proposed, decision = gallery_path(root,meta,task.config)
             decision.update(actual_path=task._verified_path, reused=Path(task._verified_path).exists() or Path(task._verified_path+'.zip').exists())
@@ -66,7 +67,8 @@ def scan(task):
     path = folder / MANIFEST
     if not path.exists():
         from .integrity import readable_archives
-        for archive_path, archive in readable_archives(Path(task.config['dir'])):
+        archive_sources=(task._gallery_index.readable_archives(task.gid) if getattr(task,'_gallery_index',None) else readable_archives(Path(task.config['dir'])))
+        for archive_path, archive in archive_sources:
             with archive:
                 if MANIFEST not in archive.namelist():
                     continue

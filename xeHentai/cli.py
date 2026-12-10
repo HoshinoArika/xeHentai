@@ -358,6 +358,9 @@ def parse_opt():
     parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def.get('verify_pipeline',True))
     parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
     parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def.get('log_console_details',False))
+    parser.add_argument('--background-precheck-enabled',type=_parse_bool,default=_def.get('background_precheck_enabled',False))
+    parser.add_argument('--background-precheck-lookahead',type=int,default=_def.get('background_precheck_lookahead',3))
+    parser.add_argument('--background-precheck-log',default=_def.get('background_precheck_log'),help='Separate background log; never foreground/mirror log')
     parser.add_argument('--sequential-galleries',type=_parse_bool,default=_def.get('sequential_galleries',False))
     parser.add_argument('--replay-log',help='Replay historical WARN/ERROR with original timestamps and native terminal colors; no download')
     parser.add_argument('--batch-progress',action='store_true',help='Per-URL progress in a single original-entry process')
@@ -386,6 +389,8 @@ def parse_opt():
         naming_settings(vars(args))
         from .image_names import settings as image_name_settings
         image_name_settings(vars(args))
+        from .precheck import settings as precheck_settings
+        precheck_settings(vars(args))
         if args.rename_existing and not args.check_image_names:
             raise ValueError("--rename-existing requires --check-image-names True")
         if (args.rename_existing or args.preview_image_names) and (args.check_only or args.preview_names):

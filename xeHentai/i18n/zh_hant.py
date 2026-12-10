@@ -3,6 +3,7 @@
 from ..const import *
 
 err_msg = {
+    ERR_GALLERY_UNAVAILABLE: '站點提示：該畫廊已被移除或目前無法使用',
     ERR_URL_NOT_RECOGNIZED: "網址不夠紳士",
     ERR_CANT_DOWNLOAD_EXH: "需要登錄後才能下載里站",
     ERR_ONLY_VISIBLE_EXH: "這個本子只有里站能看到",

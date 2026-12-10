@@ -3,6 +3,7 @@
 from ..const import *
 
 err_msg = {
+    ERR_GALLERY_UNAVAILABLE: 'The gallery page reports that it has been removed or is currently unavailable',
     ERR_URL_NOT_RECOGNIZED: "url not recognized",
     ERR_CANT_DOWNLOAD_EXH: "can't download exhentai.org without login",
     ERR_ONLY_VISIBLE_EXH: "this gallery is only visible in exhentai.org",

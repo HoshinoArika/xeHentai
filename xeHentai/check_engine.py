@@ -196,6 +196,9 @@ class VerificationRuntime:
     """One process pool per active CPU configuration; batches lease it exclusively."""
     def __init__(self):
         self.lock = RLock()
+        self.admission=Condition(RLock())
+        self.active=False
+        self.foreground_waiters=0
         self.pool = self.tokens = None
         self.activity = None
         self.key = None
@@ -203,8 +206,29 @@ class VerificationRuntime:
         self.created = 0
 
     @contextmanager
-    def lease(self, options):
-        start = time.perf_counter()
+    def lease(self, options, background=False, cancel=None):
+        # A background chunk yields to waiting foreground work. One lease owns all
+        # decoder CPUs, image readers and compressed-input buffers at a time.
+        start=time.perf_counter()
+        with self.admission:
+            if not background:self.foreground_waiters+=1
+            try:
+                while self.active or (background and self.foreground_waiters):
+                    if cancel is not None and cancel.is_set():raise InterruptedError('verification cancelled while waiting for pool')
+                    self.admission.wait(.05)
+                if cancel is not None and cancel.is_set():raise InterruptedError('verification cancelled while waiting for pool')
+                self.active=True
+            finally:
+                if not background:self.foreground_waiters-=1
+        try:
+            with self._exclusive_lease(options,start) as result:yield result
+        finally:
+            with self.admission:
+                self.active=False
+                self.admission.notify_all()
+
+    @contextmanager
+    def _exclusive_lease(self, options, start):
         with self.lock:
             waited = time.perf_counter()-start
             if self.closed: raise RuntimeError('verification runtime is closed')
@@ -299,6 +323,8 @@ def _cancel_sync_reads(thread_ids):
 class VerificationSession:
     def __init__(self, options=None, cache_path=None, progress=None, resume=False, runtime=None):
         self.options = settings(options)
+        self.background=False
+        self._background_checkpoint_at=time.perf_counter()
         self.cache_path = Path(cache_path) if cache_path else None
         self.progress = progress
         self.cache, self.errors, self.history = {}, {}, {}
@@ -494,7 +520,7 @@ class VerificationSession:
 
     def _run_jobs(self, jobs, error):
         self._phase('pool-wait/start')
-        with self.runtime.lease(self.options) as lease:
+        with self.runtime.lease(self.options,background=self.background,cancel=self._cancel) as lease:
             pool,reused,setup,waited=lease
             self._pool=pool
             self._activity=self.runtime.activity
@@ -635,7 +661,15 @@ class VerificationSession:
                     try:sig=signature(job[0])+([job[1]] if job[1] else [])
                     except OSError:sig=None
                     self.errors[key]=(sig,'%s: %s'%(type(exc).__name__,exc));self.stats['errors']+=1;self._completed()
-                try:self._run_jobs(jobs,error)
+                try:
+                    entries=list(jobs.items())
+                    chunk=max(1,self.options['cores']) if self.background else max(1,len(entries))
+                    for offset in range(0,len(entries),chunk):
+                        if self._cancel.is_set():raise InterruptedError('verification cancelled')
+                        self._run_jobs(dict(entries[offset:offset+chunk]),error)
+                        if self.background and time.perf_counter()-self._background_checkpoint_at>=5.:
+                            self.flush_cache()
+                            self._background_checkpoint_at=time.perf_counter()
                 except BaseException:self.abort();raise
             except BaseException:
                 if not self.interrupted:self.abort()

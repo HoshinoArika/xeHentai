@@ -273,7 +273,8 @@ def store_image(source, folder, page, target='original', quality=95, inspector=N
     finally:
         tmp.unlink(missing_ok=True)
 
-def find_gallery(root, meta, options=None):
+def find_gallery(root, meta, options=None, index=None):
+    if index is not None:return index.locate(meta,options)
     from .naming import find_id, gallery_path, safe_component, settings
     root = Path(root).resolve()
     match = find_id(root,meta['gid'])
