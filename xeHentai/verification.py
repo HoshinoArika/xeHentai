@@ -1,0 +1,438 @@
+"""Verification hooks used by the original Task/CLI/RPC pipeline."""
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+from .integrity import (MANIFEST, atomic_json, find_gallery, inspect_image,
+                        legacy_pages, local_path, store_image, verify_manifest,
+                        archive_gallery, check_zip)
+from .check_engine import VerificationSession
+
+
+def get_session(task):
+    if not hasattr(task, '_verifier'):
+        task._verifier = VerificationSession(task.config,
+            Path(task.config['dir']) / '.xeh-check-cache.json', task.logger.info)
+    return task._verifier
+
+
+def folder_for(task):
+    if not hasattr(task, '_verified_path'):
+        from .naming import gallery_path
+        meta = dict(task.meta, gid=str(task.gid), url=task.url)
+        root = Path(task.config['dir']).resolve()
+        task._verified_path = str(find_gallery(root, meta, task.config))
+        try:
+            proposed, decision = gallery_path(root,meta,task.config)
+            decision.update(actual_path=task._verified_path, reused=Path(task._verified_path).exists() or Path(task._verified_path+'.zip').exists())
+        except ValueError as exc:
+            decision = dict(template=task.config.get('gallery_name','{title}'),actual_path=task._verified_path,
+                            reused=True, proposal_error=str(exc))
+        task._naming_decision = decision
+        task.logger.info('Gallery naming: %s -> %s' % (decision['template'],task._verified_path))
+        if decision.get('truncated'): task.logger.warning('Gallery name truncated; complete name retained in manifest')
+    return task._verified_path
+
+
+def raw_path(task, fid):
+    folder = Path(task.get_fpath()) / '.partials'
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / ('%06d.part' % fid))
+
+
+def selected(task, fid):
+    ranges = task.config.get('download_range')
+    return not ranges or any(start <= fid <= end for start, end in ranges)
+
+
+def scan(task):
+    from .const import TASK_STATE_FINISHED
+    folder = Path(task.get_fpath())
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / MANIFEST
+    if not path.exists():
+        from .integrity import readable_archives
+        for archive_path, archive in readable_archives(Path(task.config['dir'])):
+            with archive:
+                if MANIFEST not in archive.namelist():
+                    continue
+                archived = json.loads(archive.read(MANIFEST))
+                if str(archived.get('gid')) != str(task.gid):
+                    continue
+                for item in archived.get('pages', {}).values():
+                    if item['file'] in archive.namelist():
+                        content = archive.read(item['file'])
+                        inspect_image(content)
+                        dest = local_path(folder, item['file'])
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(content)
+                    if item.get('original') and item['original'] in archive.namelist():
+                        content = archive.read(item['original'])
+                        info = inspect_image(content)
+                        if info['sha256'] == item.get('original_sha256'):
+                            dest = local_path(folder, item['original'])
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            dest.write_bytes(content)
+                atomic_json(path, archived)
+                break
+    if path.exists():
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if str(data['gid']) != str(task.gid):
+            raise ValueError('gallery ID mismatch')
+    else:
+        pages = legacy_pages(folder, task.meta['total'])
+        data = dict(gid=str(task.gid), url=task.url, title=task.meta['title'], pages=pages)
+        # Do not guess the identity of arbitrary original filenames.
+        from .integrity import EXTENSIONS
+        existing = [p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS]
+        if len(existing) > len(pages):
+            raise ValueError('legacy files need explicit page mapping; refusing to redownload everything')
+    data['total'] = task.meta['total']
+    from .naming import metadata
+    data['metadata'] = metadata(task.meta, task.gid, task.url)
+    data['naming'] = getattr(task,'_naming_decision',{})
+    data.setdefault('known_files', {}).update({k: v['file'] for k, v in data['pages'].items()})
+    task._verification = data
+    session = get_session(task)
+    good, errors = verify_manifest(folder, data, inspector=session)
+    if task.config.get('download_ori'):
+        for key, item in list(good.items()):
+            if not item.get('download_ori', False):
+                del good[key]
+                errors[key] = 'original-resolution download requested; cached preview is insufficient'
+    # Repair locally whenever a trustworthy original is available.
+    for key, item in list(data['pages'].items()):
+        if key not in errors or not item.get('original_sha256'):
+            continue
+        if task.config.get('download_ori') and not item.get('download_ori', False):
+            continue
+        try:
+            source = local_path(folder, item['original'])
+            if session.inspect(source)['sha256'] == item['original_sha256']:
+                restored = materialize(task, source, int(key), item.get('source_name', item['file']))
+                restored.update(download_ori=item.get('download_ori', False), source_name=item.get('source_name', item['file']))
+                good[key] = restored
+                del errors[key]
+        except Exception:
+            pass
+    data['pages'] = good
+    task._flist_done = set()
+    for fid in range(1, data['total'] + 1):
+        key = str(fid)
+        if not selected(task, fid):
+            task._flist_done.add(fid)
+        elif key in good:
+            item = good[key]
+            target = task.config.get('image_format', 'original')
+            expected = {'jpg': 'JPEG', 'png': 'PNG', 'webp': 'WEBP'}.get(target)
+            restore_original = target == 'original' and item.get('original') and item.get('conversion', {}).get('target') not in (None, 'original')
+            quality_changed = target == 'jpg' and item.get('conversion', {}).get('target') == 'jpg' and item.get('conversion', {}).get('quality') != task.config.get('image_quality', 95)
+            converted = bool((expected and item['format'] != expected) or restore_original or quality_changed)
+            if converted:
+                source = local_path(folder, item.get('original', item['file']))
+                if not source.exists():
+                    if restore_original:
+                        raise ValueError('retained original is unavailable for restoring original encoding')
+                    source = local_path(folder, item['file'])
+                updated = materialize(task, source, fid, item.get('source_name', item['file']))
+                updated.update(download_ori=item.get('download_ori', False), source_name=item.get('source_name', item['file']))
+                item = updated
+                data['pages'][key] = item
+            if task.config.get('rename_ori') and item.get('source_name') and not converted:
+                rename_original(folder, data, key, item, task.config)
+                item.update(session.remember(local_path(folder, item['file']), item))
+            task.renamed_map[fid] = item['file']
+            task._flist_done.add(fid)
+    task.meta['finished'] = len(task._flist_done)
+    atomic_json(path, data)
+    task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
+                     (len(good), data['total'], data['total'] - task.meta['finished']))
+    if task.meta['finished'] == data['total']:
+        finish(task)
+        task.state = TASK_STATE_FINISHED
+
+
+def record(task, fid):
+    with task._f_lock:
+        folder = Path(task.get_fpath())
+        source = Path(raw_path(task, fid))
+        info = get_session(task).inspect(source)
+        original = folder / '.originals' / ('%06d.source' % fid)
+        original.parent.mkdir(exist_ok=True)
+        shutil.copyfile(source, original)
+        item = materialize(task, original, fid, task.renamed_map.get(fid, '%06d' % fid))
+        item.update(download_ori=bool(task.config.get('download_ori')), source_name=task.renamed_map.get(fid, item['file']))
+        task._verification['pages'][str(fid)] = item
+        task._verification.setdefault('known_files', {})[str(fid)] = item['file']
+        task.renamed_map[fid] = item['file']
+        atomic_json(folder / MANIFEST, task._verification)
+
+
+def rename_original(folder, data, key, item, options=None):
+    from . import util
+    from .naming import file_name
+    original_name = str(Path(Path(item['source_name']).name).with_suffix(Path(item['file']).suffix))
+    name = file_name(original_name,folder,options)
+    used = {v['file'] for k, v in data['pages'].items() if k != key}
+    if name in used:
+        name = file_name(original_name,folder,options,collision='-%06d' % int(key))
+    if name != item['file']:
+        destination = folder / name
+        counter = 1
+        while destination.exists() and data.get('known_files', {}).get(key) != destination.name:
+            destination = folder / file_name(original_name,folder,options,collision='-%06d-%d' % (int(key),counter))
+            counter += 1
+        os.replace(folder / item['file'], destination)
+        item['file'] = destination.name
+
+
+def materialize(task, source, fid, source_name):
+    """Convert in isolation, never use another page's final name as scratch."""
+    from . import util
+    folder = Path(task.get_fpath())
+    data = task._verification
+    source = Path(source)
+    session = get_session(task)
+    info = session.inspect(source)
+    # Legacy files may not yet have a separate original. Preserve before replacing.
+    if not source.is_relative_to(folder / '.originals'):
+        backup = folder / '.originals' / ('%06d-%s.source' % (fid, info['sha256'][:12]))
+        backup.parent.mkdir(exist_ok=True)
+        if not backup.exists():
+            shutil.copyfile(source, backup)
+        source = backup
+    from .integrity import staging_directory
+    with staging_directory(folder) as staging:
+        staged = Path(staging)
+        item = store_image(source, staged, fid, task.config.get('image_format', 'original'),
+                           task.config.get('image_quality', 95), inspector=session)
+        name = item['file']
+        if task.config.get('rename_ori'):
+            name = util.legalpath(str(Path(Path(source_name).name).with_suffix(Path(name).suffix)))
+        from .naming import file_name
+        name = file_name(name,folder,task.config)
+        owners = {entry['file']: key for key, entry in data['pages'].items()}
+        destination = folder / name
+        base = name
+        counter = 1
+        while (name in owners and owners[name] != str(fid)) or (
+            destination.exists() and owners.get(name) != str(fid) and data.get('known_files', {}).get(str(fid)) != name):
+            name = file_name(base,folder,task.config,collision='-%06d-%d' % (fid,counter))
+            destination = folder / name
+            counter += 1
+        os.replace(staged / item['file'], destination)
+        item = session.remember(destination, item)
+        item.update(file=destination.name, original=str(source.relative_to(folder)), original_sha256=info['sha256'], original_info=info)
+        return item
+
+
+def finish(task):
+    folder = Path(task.get_fpath())
+    session = get_session(task)
+    good, errors = verify_manifest(folder, task._verification, inspector=session)
+    selected_errors = {k: v for k, v in errors.items() if selected(task, int(k))}
+    if selected_errors:
+        raise ValueError('verification failed: %s' % selected_errors)
+    source_errors = {}
+    if session.options['originals']:
+        source_jobs = [(local_path(folder, item['original']), _original_baseline(item))
+                       for item in good.values() if item.get('original')]
+        session.check_many(source_jobs)
+        for key, item in good.items():
+            if not item.get('original'):
+                continue
+            try:
+                original = session.inspect(local_path(folder, item['original']), _original_baseline(item))
+                expected = item.get('original_sha256') or (item['sha256'] if item.get('conversion', {}).get('target') == 'original' else None)
+                if expected and original['sha256'] != expected:
+                    raise ValueError('original hash mismatch')
+            except Exception as exc:
+                source_errors[key] = str(exc)
+    task._verification['source_errors'] = source_errors
+    task._verification.update(pages=good, errors=errors, complete=not errors,
+                              selected_complete=True, download_range=task.config.get('download_range'))
+    atomic_json(folder / MANIFEST, task._verification)
+    row = dict(gid=str(task.gid), url=task.url, total=task.meta['total'], valid=len(good), errors=errors,
+               status='warning' if source_errors else ('passed' if not errors else ('partial' if not selected_errors else 'failed')),
+               source_errors=source_errors,
+               checked_at=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
+               verification=session.summary())
+    write_report(task.config['dir'], [row], merge=True)
+    if source_errors:
+        raise ValueError('retained originals failed validation: %s' % source_errors)
+    task.logger.info('Verified %s: %d/%d pages; selected range complete' %
+                     (task.gid, len(good), task.meta['total']))
+    task.logger.info('Verification: %s; %d logical CPUs; %d file checks, %d cache hits; %.2fs' %
+        (session.options['mode'], session.options['cores'], session.stats['checked'],
+         session.stats['cache_hits'], session.summary()['elapsed_seconds']))
+    return []
+
+
+def write_report(root, results, merge=False):
+    """Serialize existing results only. This function never opens an image."""
+    import html
+    from .integrity import _json_write_lock
+    root = Path(root)
+    with _json_write_lock:
+        if merge:
+            try:
+                previous = json.loads((root / 'check_report.json').read_text(encoding='utf-8'))
+                if not isinstance(previous, list): previous = []
+                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped')]
+            except (OSError, ValueError): previous = []
+            keys = {str(row.get('gid') or row.get('url') or row.get('path')) for row in results}
+            results = [row for row in previous if str(row.get('gid') or row.get('url') or row.get('path')) not in keys] + results
+        atomic_json(root / 'check_report.json', results)
+        (root / 'check_report.html').write_text('<meta charset="utf-8"><p>每条记录按 checked_at 标识实际检查时间；下载模式仅更新当前画廊。</p><pre>' +
+            html.escape(json.dumps(results, ensure_ascii=False, indent=2)) + '</pre>', encoding='utf-8')
+        (root / 'failed_urls.txt').write_text(''.join(row['url'] + '\n' for row in results
+            if row.get('url') and row['status'] not in ('passed', 'partial')), encoding='utf-8')
+    return results
+
+
+def _original_baseline(item):
+    baseline = dict(item.get('original_info') or {})
+    if item.get('original_sha256'):
+        baseline['sha256'] = item['original_sha256']
+    elif item.get('conversion', {}).get('target') == 'original':
+        baseline = dict(item)
+    return baseline
+
+
+def _zip_result(path, session):
+    from .integrity import EXTENSIONS
+    import zipfile
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        if MANIFEST not in names:
+            members = [name for name in names if Path(name).suffix.lower() in EXTENSIONS]
+            session.check_many([(path, None, member) for member in members])
+            errors = {}
+            for member in members:
+                try: session.inspect(path, member=member)
+                except Exception as exc: errors[member] = str(exc)
+            return dict(path=str(path), status='failed' if errors else 'unmapped', checked=len(members), errors=errors)
+        data = json.loads(archive.read(MANIFEST))
+        if type(data.get('total')) is not int or data['total'] <= 0 or not isinstance(data.get('pages'), dict):
+            raise ValueError('invalid ZIP manifest')
+        members = [item.get('file') for item in data['pages'].values()]
+        jobs = [(path, item, item['file']) for item in data['pages'].values() if item.get('file') in names]
+        if session.options['originals']:
+            jobs += [(path, _original_baseline(item), item['original']) for item in data['pages'].values()
+                     if item.get('original') in names]
+        session.check_many(jobs)
+        errors, source_errors, valid = {}, {}, 0
+        ranges = data.get('download_range')
+        for page in range(1, data['total'] + 1):
+            key = str(page); item = data['pages'].get(key)
+            if not item and ranges and not any(a <= page <= b for a, b in ranges): continue
+            try:
+                if not item or members.count(item['file']) != 1: raise ValueError('missing or duplicate page mapping')
+                info = session.inspect(path, item, item['file'])
+                if item.get('sha256') and info['sha256'] != item['sha256']: raise ValueError('hash mismatch')
+                valid += 1
+            except Exception as exc: errors[key] = str(exc)
+            if item and session.options['originals'] and item.get('original'):
+                try:
+                    original = session.inspect(path, _original_baseline(item), item['original'])
+                    if item.get('original_sha256') and original['sha256'] != item['original_sha256']: raise ValueError('original hash mismatch')
+                except Exception as exc: source_errors[key] = str(exc)
+        return dict(gid=str(data.get('gid', '')), path=str(path), total=data['total'], valid=valid,
+                    errors=errors, source_errors=source_errors,
+                    status='failed' if errors else ('warning' if source_errors else ('passed' if valid == data['total'] else 'partial')))
+
+
+def check_directory(root, options=None, progress=None):
+    """Explicit offline deep check. No network and no image/manifest writes."""
+    from .integrity import EXTENSIONS
+    root = Path(root)
+    results, mapped = [], set()
+    with VerificationSession(options, root / '.xeh-check-cache.json', progress, resume=True) as session:
+        manifests = []
+        from .naming import manifest_paths, gallery_directories
+        for path in manifest_paths(root):
+            mapped.add(path.parent)
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                manifests.append((path, data))
+            except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
+        # Batch all galleries into a single bounded pool; do not start a pool per gallery.
+        jobs = []
+        for path, data in manifests:
+            for item in data.get('pages', {}).values():
+                try:
+                    jobs.append((local_path(path.parent, item['file']), item))
+                    if session.options['originals'] and item.get('original'):
+                        jobs.append((local_path(path.parent, item['original']), _original_baseline(item)))
+                except Exception: pass  # Report structural errors below, without losing other galleries.
+        if progress:
+            progress('Checking %d files: %s, %s, logical CPUs %s' %
+                     (len(jobs), session.options['level'], session.options['mode'], session.options['cpus']))
+        if progress and session._resume_paths:
+            progress('Resuming interrupted verification; unchanged completed files will be reused.')
+        session.check_many(jobs)
+        for path, data in manifests:
+            try:
+                good, errors = verify_manifest(path.parent, data, inspector=session)
+                source_errors = {}
+                if session.options['originals']:
+                    for key, item in data['pages'].items():
+                        if not item.get('original'): continue
+                        try:
+                            original = session.inspect(local_path(path.parent, item['original']), _original_baseline(item))
+                            expected = item.get('original_sha256') or (item['sha256'] if item.get('conversion', {}).get('target') == 'original' else None)
+                            if expected and original['sha256'] != expected: raise ValueError('original hash mismatch')
+                        except Exception as exc: source_errors[key] = str(exc)
+                results.append(dict(gid=str(data['gid']), url=data.get('url'), total=data['total'], valid=len(good),
+                    errors=errors, source_errors=source_errors,
+                    status='failed' if errors else ('warning' if source_errors else 'passed')))
+            except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
+        for folder in gallery_directories(root):
+            if folder in mapped: continue
+            files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in EXTENSIONS]
+            if not files: continue
+            session.check_many([(file, None) for file in files])
+            errors = {}
+            for file in files:
+                try: session.inspect(file)
+                except Exception as exc: errors[file.name] = str(exc)
+            results.append(dict(path=str(folder), status='failed' if errors else 'unmapped', checked=len(files), errors=errors))
+        archive_paths = [p for folder in [root]+list(gallery_directories(root)) for p in folder.glob('*.zip')]
+        for path in archive_paths:
+            try: results.append(_zip_result(path, session))
+            except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
+        summary = session.summary()
+    # Pool shutdown and history writing are included in the final elapsed time.
+    summary = session.summary()
+    for row in results:
+        row['checked_at'] = __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
+        row['check_scope'] = 'final-and-original' if session.options['originals'] else 'final-images'
+        row['check_level'] = session.options['level']
+    write_report(root, results)
+    atomic_json(root / 'check_timing.json', summary)
+    if progress:
+        progress('Verification complete: %d checks, %d resumed, %d quick reuse; %.2fs wall; %.2fs cumulative worker CPU' %
+                 (summary['checked'], summary['resumed'], summary['quick_reused'], summary['elapsed_seconds'], summary['worker_cpu_seconds']))
+    return results
+
+
+def preview_names(root, options=None):
+    """Read only local manifests. Missing historic metadata stays explicitly missing."""
+    from .naming import manifest_paths, gallery_path
+    root = Path(root).resolve()
+    rows = []
+    for path in manifest_paths(root):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            saved = data.get('metadata') or {}
+            meta = dict(gid=str(data['gid']),title=saved.get('title_selected') or data.get('title',''),
+                gnname=saved.get('title_main') or data.get('title',''),gjname=saved.get('title_jpn',''),
+                tags=saved.get('tags',{}),total=data.get('total',0),category=saved.get('category',''),
+                posted=saved.get('posted',''),uploader=saved.get('uploader',''))
+            proposed, decision = gallery_path(root,meta,options)
+            rows.append(dict(gid=meta['gid'],actual=str(path.parent),proposed=str(proposed),
+                reused=True,metadata_available=bool(saved),naming=decision))
+        except Exception as exc: rows.append(dict(path=str(path),error=str(exc)))
+    return rows

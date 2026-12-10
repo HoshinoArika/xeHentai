@@ -38,7 +38,7 @@ version_str = "xeHentai/%s" % __version__
 class RPCServer(Thread):
     def __init__(self, xeH, bind_addr, secret = None, open_browser = True, logger = None, exit_check = None):
         Thread.__init__(self, name = "rpc")
-        Thread.setDaemon(self, True)
+        self.daemon = True
         self.xeH = xeH
         self.bind_addr = bind_addr
         self.secret = secret
@@ -430,8 +430,7 @@ class xeHentaiRPCExtended(object):
     
     def update_config(self, **cfg_dict):
         cfg_dict = {k: v for k, v in cfg_dict.items() if not k.startswith('rpc_') and k not in ('urls',)}
-        if 'proxy' in cfg_dict:
-            self.xeH.update_config(**cfg_dict)
+        self.xeH.update_config(**cfg_dict)
         return self.get_config()
            
     def list_tasks(self, level = "download"):

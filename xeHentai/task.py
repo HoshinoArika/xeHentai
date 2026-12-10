@@ -46,6 +46,8 @@ class Task(object):
         self.logger = logger
 
     def cleanup(self, before_delete=False):
+        if hasattr(self, '_verifier') and (before_delete or self.state in (TASK_STATE_FINISHED, TASK_STATE_FAILED, TASK_STATE_PAUSED)):
+            self._verifier.close()
         if before_delete:
             if 'delete_task_files' in self.config and self.config['delete_task_files'] and \
                 'title' in self.meta: # maybe it's a error task and meta is empty
@@ -71,6 +73,17 @@ class Task(object):
         self.failcode = code
         # cleanup all we cached
         self.meta = {}
+
+    def log_error(self, message=None):
+        from .i18n import i18n
+        from urllib.parse import urlsplit
+        if message is None:
+            message = i18n.c(self.failcode)
+            if self.failcode == ERR_GALLERY_REMOVED and urlsplit(self.url).hostname == 'exhentai.org':
+                message = i18n.EXH_GALLERY_UNAVAILABLE
+        first, separator, rest = str(message).partition('\n')
+        header = i18n.TASK_ERROR % (self.guid, first)
+        self.logger.error('%s | URL: %s%s',header,self.url,('\n'+rest) if separator else '')
 
     def migrate_exhentai(self):
         _ = re.findall("(?:https*://[g\.]*e\-hentai\.org)(.+)", self.url)
@@ -124,6 +137,8 @@ class Task(object):
         else:
             img_hash = self.get_imghash(imgurl)
         this_fid = int(RE_GALLERY.findall(reload_url)[0][1])
+        if this_fid in self._flist_done:
+            return
         self.renamed_map[this_fid] = fname
         # if same file occurs severl times in a gallery
         while img_hash in self.reload_map:
@@ -131,10 +146,15 @@ class Task(object):
             old_fid = self.get_fname(img_hash)[0]
             old_f = os.path.join(fpath, self.get_fidpad(old_fid))
             this_f = os.path.join(fpath, self.get_fidpad(this_fid))
+            if self.config.get('verify_images', True):
+                from .verification import raw_path
+                old_f = raw_path(self, old_fid)
+                this_f = raw_path(self, this_fid)
             self._f_lock.acquire()
             # if we are equal to ourself, download as usual
             if this_fid == old_fid:
-                break
+                self._f_lock.release()
+                return
             self.logger.debug("#%s is a duplicate of #%s" % (this_fid, old_fid))
             if os.path.exists(old_f):
                 # we can just copy old file if already downloaded
@@ -171,6 +191,9 @@ class Task(object):
         self.page_q.put(url)
 
     def scan_downloaded(self, scaled = True):
+        if self.config.get('verify_images', True):
+            from .verification import scan
+            return scan(self)
         fpath = self.get_fpath()
         donefile = False
         if os.path.exists(os.path.join(fpath, ".xehdone")) or os.path.exists("%s.zip" % fpath):
@@ -203,7 +226,7 @@ class Task(object):
                     self._flist_done.add(int(fid))
         self.meta['finished'] = len(self._flist_done)
         if self.meta['finished'] == self.meta['total']:
-            self.state == TASK_STATE_FINISHED
+            self.state = TASK_STATE_FINISHED
 
     def put_page_queue(self, url):
         # if url is not finished, call callback to put into queue
@@ -236,6 +259,11 @@ class Task(object):
             self.reload_map[img_hash][1] = fname
 
         fn = os.path.join(fpath, self.get_fidpad(int(fid)))
+        if self.config.get('verify_images', True):
+            from .verification import raw_path
+            fn = raw_path(self, int(fid))
+            if os.path.exists(fn):
+                os.unlink(fn)
         if os.path.exists(fn) and os.stat(fn).st_size > 0:
             return fn
         # create a femp file first
@@ -271,6 +299,7 @@ class Task(object):
                         pass
                 else:
                     raise ex
+            self.renamed_map[fid] = fname
             self.set_fid_finished(fid)
             if fid in self.duplicate_map:
                 for fid_rep in self.duplicate_map[fid]:
@@ -278,6 +307,9 @@ class Task(object):
                     if fid_rep == fid:
                         continue
                     fn_rep = os.path.join(fpath, self.get_fidpad(fid_rep))
+                    if self.config.get('verify_images', True):
+                        from .verification import raw_path
+                        fn_rep = raw_path(self, fid_rep)
                     shutil.copyfile(fn, fn_rep)
                     self.set_fid_finished(fid_rep)
                 self.logger.debug("#%s is copied from #%s in save_file" % (fid_rep, fid))
@@ -289,6 +321,9 @@ class Task(object):
         return True
 
     def set_fid_finished(self, fid):
+        if self.config.get('verify_images', True):
+            from .verification import record
+            record(self, fid)
         self._cnt_lock.acquire()
         self._flist_done.add(fid)
         self.meta['finished'] = len(self._flist_done)
@@ -296,7 +331,7 @@ class Task(object):
 
     def get_fid_unfinished(self):
         unfinished = []
-        for i in range(1, self.meta['total']):
+        for i in range(1, self.meta['total'] + 1):
             if i not in self._flist_done:
                 unfinished.append(i)
         return unfinished
@@ -319,7 +354,8 @@ class Task(object):
         return int(fid), fname
 
     def get_fpath(self):
-        return os.path.join(self.config['dir'], util.legalpath(self.meta['title']))
+        from .verification import folder_for
+        return folder_for(self)
 
     def get_fidpad(self, fid, ext = 'jpg'):
         fid = int(fid)
@@ -327,6 +363,9 @@ class Task(object):
         return _ % (fid, ext)
 
     def rename_fname(self):
+        if self.config.get('verify_images', True):
+            from .verification import finish
+            return finish(self)
         fpath = self.get_fpath()
         tmppath = os.path.join(fpath, RENAME_TMPDIR)
         cnt = 0
@@ -348,7 +387,8 @@ class Task(object):
                 if os.path.exists(os.path.join(tmppath, self.get_fidpad(fid))):
                     # if we previously put it into a temporary folder, we need to change fname_ori
                     fname_ori = os.path.join(tmppath, self.get_fidpad(fid))
-                fname_to = os.path.join(fpath, util.legalpath(fname))
+                from .naming import file_name
+                fname_to = os.path.join(fpath, file_name(fname, fpath, self.config, self.gid))
             else:
                 # Q: Why we don't just use id.ext when saving files instead of using
                 #   id.jpg?
@@ -371,12 +411,11 @@ class Task(object):
                                 os.mkdir(tmppath)
                             os.rename(fname_to, os.path.join(tmppath, os.path.split(fname_to)[1]))
                             break
-                        if _ :# if ...(1) exists, use ...(2)
-                            print(safestr(_base))
-                            _base = re.sub("\((\d+)\)$", _base, lambda x:"(%d)" % (int(x.group(1)) + 1))
-                        else:
-                            _base = "%s(1)" % _base
-                        fname_to = "".join((_base, _ext))
+                        from .naming import file_name
+                        counter = int(_[0]) + 1 if _ else 1
+                        stem = re.sub(r'\(\d+\)$', '', os.path.basename(_base))
+                        fname_to = os.path.join(fpath, file_name(stem+_ext, fpath, self.config,
+                            collision='(%d)' % counter))
                 try:
                     os.rename(fname_ori, fname_to)
                     self.renamed_map[str(fid)] = os.path.split(fname_to)[1]
@@ -397,6 +436,29 @@ class Task(object):
         return error_list
 
     def make_archive(self, remove=True):
+        if self.config.get('verify_images', True):
+            from .verification import finish, get_session
+            from .integrity import archive_gallery
+            from pathlib import Path
+            with self._f_lock:
+                if not hasattr(self, '_verification'):
+                    self.scan_downloaded()
+                finish(self)
+                folder = Path(self.get_fpath())
+                result = str(archive_gallery(folder, self._verification, inspector=get_session(self)))
+                if remove:
+                    with zipfile.ZipFile(result) as archive:
+                        stored = set(archive.namelist())
+                    cache = {'.partials/%06d.part' % int(k) for k in self._verification['pages']}
+                    extras = [file for file in folder.rglob('*') if file.is_file()
+                              and file.relative_to(folder).as_posix() not in stored | cache | {'.xehdone'}]
+                    if extras:
+                        self.logger.warning('ZIP verified; retained source folder because extra files are not in the ZIP')
+                    else:
+                        if not folder.resolve().is_relative_to(Path(self.config['dir']).resolve()) or folder.resolve() == Path(self.config['dir']).resolve():
+                            raise ValueError('refusing to remove gallery outside configured output root')
+                        shutil.rmtree(folder)
+                return result
         # needed to lock between RPC get_img
         self._f_lock.acquire()
         dpath = self.get_fpath()
@@ -428,6 +490,7 @@ class Task(object):
         _ = RE_INDEX.findall(self.url)
         if _:
             self.gid, self.sethash = _[0]
+        self.renamed_map = {int(k): v for k, v in self.renamed_map.items()}
         return self
 
 

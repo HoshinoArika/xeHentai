@@ -85,6 +85,8 @@ class HttpReq(object):
         retry = 0
         url_history = [url]
         while retry < self.retry:
+            if getattr(self, '_exit', lambda unused:False)(self): return None
+            if getattr(self, '_keepalive', None) and self._keepalive(self): return None
             try:
                 headers = {}
                 # if proxy_policy is set and match current url, use proxy
@@ -116,7 +118,8 @@ class HttpReq(object):
                         if len(url_history) > DEFAULT_MAX_REDIRECTS:
                             self.logger.warning("%s-%s %s %s: too many redirects" % (i18n.THREAD, self.tname, method, url))
                             return _filter(_FakeResponse(url_history[0]), suc, fail)
-                        url = _new_url
+                        from urllib.parse import urljoin
+                        url = urljoin(url, _new_url)
                         continue
                 # intercept some error to see if we can change IP
                 if self.proxy and r.content_length < 1024 and \
@@ -156,6 +159,8 @@ class speed_checker(object):
         return
 
     def calc(self, full=False):
+        if not self.current_tm or time.time() - self.current_tm > 2:
+            return 0
         if len(self.speed_buffer) == 0:
             return 0
         elif full and len(self.speed_buffer) < self.cnt:
@@ -193,7 +198,7 @@ class HttpWorker(Thread, HttpReq):
         """
         HttpReq.__init__(self, headers, proxy, proxy_policy, retry, timeout, logger, tname = tname)
         Thread.__init__(self, name = tname)
-        Thread.setDaemon(self, True)
+        self.daemon = True
         self.task_queue = task_queue
         self.logger = logger
         self._keepalive = keep_alive
@@ -205,7 +210,7 @@ class HttpWorker(Thread, HttpReq):
         self.stream_speed = None
         self.lowspeed_threshold = lowspeed_threshold
         # if we don't checkin in this zombie_threshold time, monitor will regard us as zombie
-        self.zombie_threshold = timeout * (retry + 1) 
+        self.zombie_threshold = timeout * (retry + 1) * 2 + 10
         self.run_once = False
 
     def _finish_queue(self, *args):
@@ -258,7 +263,7 @@ class ArchiveWorker(Thread):
     # this worker is not managed by monitor
     def __init__(self, logger, task, exit_check = None):
         Thread.__init__(self, name = "archiver%s" % task.guid)
-        Thread.setDaemon(self, True)
+        self.daemon = True
         self.logger = logger
         self.task = task
         self._exit = lambda x: False
@@ -275,7 +280,7 @@ class ArchiveWorker(Thread):
             pth = self.task.make_archive()
         except Exception as ex:
             self.task.state = TASK_STATE_FAILED
-            self.logger.error(i18n.TASK_ERROR % (self.task.guid, i18n.c(ERR_CANNOT_MAKE_ARCHIVE) % traceback.format_exc()))
+            self.task.log_error(i18n.c(ERR_CANNOT_MAKE_ARCHIVE) % traceback.format_exc())
         else:
             self.task.state = TASK_STATE_FINISHED
             self.logger.info(i18n.TASK_MAKE_ARCHIVE_FINISHED % (self.task.guid, pth, time.time() - t))
@@ -284,7 +289,7 @@ class ArchiveWorker(Thread):
 class Monitor(Thread):
     def __init__(self, req, proxy, logger, task, exit_check=None, ignored_errors=[]):
         Thread.__init__(self, name = "monitor%s" % task.guid)
-        Thread.setDaemon(self, True)
+        self.daemon = True
         # the count of votes per error code
         self.vote_result = {}
         # the error code to be ignored
@@ -374,7 +379,7 @@ class Monitor(Thread):
         if ERR_QUOTA_EXCEEDED in self.vote_result and \
             ERR_QUOTA_EXCEEDED not in self.vote_cleared and \
             self.vote_result[ERR_QUOTA_EXCEEDED] >= len(self.thread_last_seen):
-            self.logger.error(i18n.TASK_STOP_QUOTA_EXCEEDED % self.task.guid)
+            self.task.log_error(i18n.TASK_STOP_QUOTA_EXCEEDED % self.task.guid)
             self.task.state = TASK_STATE_FAILED
 
     def run(self):
@@ -427,7 +432,13 @@ class Monitor(Thread):
                         break
             time.sleep(0.5)
         if self.task.meta['finished'] == self.task.meta['total']:
-            _err = self.task.rename_fname()
+            try:
+                _err = self.task.rename_fname()
+            except Exception:
+                self.task.state = TASK_STATE_FAILED
+                self.task.log_error(traceback.format_exc())
+                self.task.cleanup()
+                return
             if _err:
                 self.logger.warning(i18n.XEH_RENAME_HAS_ERRORS % (
                     "\n".join(map(lambda x:"%s => %s : %s" % x, _err))
@@ -435,6 +446,9 @@ class Monitor(Thread):
             self.set_title(i18n.TASK_FINISHED % self.task.guid)
             self.logger.info(i18n.TASK_FINISHED % self.task.guid)
             self.task.state = TASK_STATE_FINISHED
+        if self.task.meta['finished'] != self.task.meta['total'] and not self._exit('mon'):
+            self.task.state = TASK_STATE_FAILED
+            self.task.log_error('Task incomplete; rerun to resume missing pages')
         self.task.cleanup()
 
 if __name__ == '__main__':

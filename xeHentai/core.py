@@ -42,6 +42,7 @@ class xeHentai(object):
         self.verstr = "%s-py%d%d" % (self.verstr, sys.version_info[0], sys.version_info[1])
         self.logger = logger.Logger()
         self._exit = False
+        self._cleanup_lock = RLock()
         self.tasks = Queue() # for queueing, stores gid only
         self.last_task_guid = None
         self._all_tasks = {} # for saving states
@@ -62,13 +63,19 @@ class xeHentai(object):
         self.rpc = None
 
     def update_config(self, **cfg_dict):
-        self.cfg.update({k:v for k, v in cfg_dict.items() if k in cfg_dict and k not in ('ignored_errors',)})
+        updates = {k:v for k, v in cfg_dict.items() if k not in ('ignored_errors',)}
+        from .check_engine import settings
+        settings(dict(self.cfg, **updates))
+        from .naming import settings as naming_settings
+        naming_settings(dict(self.cfg, **updates))
+        self.cfg.update(updates)
         # merge ignored errors list
         if 'ignored_errors' in cfg_dict and cfg_dict['ignored_errors']:
             self.cfg['ignored_errors'] = list(set(self.cfg['ignored_errors'] + cfg_dict['ignored_errors']))
         self.logger.set_level(logger.Logger.WARNING - self.cfg['log_verbose'])
-        self.logger.verbose("cfg %s" % self.cfg)
-        if cfg_dict['proxy']:
+        self.logger.verbose("cfg %s" % {k: ('<redacted>' if k in ('cookie', 'key', 'rpc_secret') else v)
+                                            for k, v in self.cfg.items()})
+        if cfg_dict.get('proxy'):
             if not self.proxy: # else we keep it None
                 self.proxy = proxy.Pool()
             for p in self.cfg['proxy']:
@@ -77,7 +84,7 @@ class xeHentai(object):
                 except Exception as ex:
                     self.logger.warning(traceback.format_exc())
             self.logger.debug(i18n.PROXY_CANDIDATE_CNT % len(self.proxy.proxies))
-        if cfg_dict['dir'] and not os.path.exists(cfg_dict['dir']):
+        if cfg_dict.get('dir') and not os.path.exists(cfg_dict['dir']):
             try:
                 os.makedirs(cfg_dict['dir'])
             except OSError as ex:  # Python >2.5
@@ -95,7 +102,9 @@ class xeHentai(object):
         return ERR_NO_ERROR, ""
 
     def _get_httpreq(self, proxy_policy):
-        return HttpReq(self.headers, logger = self.logger, proxy = self.proxy, proxy_policy = proxy_policy)
+        request = HttpReq(self.headers, logger=self.logger, proxy=self.proxy, proxy_policy=proxy_policy)
+        request._exit = lambda unused: self._exit >= XEH_STATE_FULL_EXIT
+        return request
 
     def _get_httpworker(self, tid, task_q, flt, suc, fail, keep_alive, proxy_policy, timeout, stream_mode, lowspeed_threshold):
         return HttpWorker(tid, task_q, flt, suc, fail,
@@ -108,7 +117,9 @@ class xeHentai(object):
         cfg = {k:v for k, v in self.cfg.items() if k in (
             "dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
             "proxy_image", "proxy_image_only", "ignored_errors", "low_speed_threshold",
-            "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
+            "gallery_name", "gallery_name_conflict", "name_list_separator", "name_max_values", "name_aliases_file",
+            "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
+            "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
         cfg.update(cfg_dict)
         if cfg['download_ori'] and not self.has_login:
             self.logger.warning(i18n.XEH_DOWNLOAD_ORI_NEED_LOGIN)
@@ -127,7 +138,7 @@ class xeHentai(object):
         else:
             self.tasks.put(t.guid)
             return 0, t.guid
-        self.logger.error(i18n.TASK_ERROR % (t.guid, i18n.c(t.failcode)))
+        t.log_error()
         return t.failcode, None
 
     def del_task(self, guid):
@@ -156,6 +167,9 @@ class xeHentai(object):
         t = self._all_tasks[guid]
         if TASK_STATE_PAUSED< t.state < TASK_STATE_FINISHED:
             return ERR_TASK_CANNOT_RESUME, None
+        if hasattr(t, '_verifier'):
+            t._verifier.close()
+            del t._verifier
         t.state = max(t.state, TASK_STATE_WAITING)
 
         self.tasks.put(guid)
@@ -179,6 +193,20 @@ class xeHentai(object):
                 for t in self._all_threads[task.state]:
                     t.join()
                 self._all_threads[task.state] = []
+                if task.state == TASK_STATE_SCAN_IMG and task.config.get('verify_images', True):
+                    # Previous queued task may have filled this gallery while we waited.
+                    task.scan_downloaded()
+                    if task.state == TASK_STATE_FINISHED:
+                        if task.config['make_archive']:
+                            task.make_archive()
+                        self.logger.info(i18n.TASK_FINISHED % task.guid)
+                        task.cleanup()
+                        break
+                    pending = []
+                    while not task.page_q.empty():
+                        pending.append(task.page_q.get(False))
+                    for page_url in pending:
+                        task.put_page_queue(page_url)
                 # check again before we bring up new threads
                 continue
             if task.state >= TASK_STATE_SCAN_IMG and not monitor_started:
@@ -206,17 +234,22 @@ class xeHentai(object):
                         filters.flt_metadata,
                         lambda x:task.update_meta(x),
                         lambda x:task.set_fail(x))
+                except proxy.PoolException as ex:
+                    task.state = TASK_STATE_FAILED
+                    task.failcode = ERR_CONNECTION_ERROR
+                    task.log_error('Proxy unavailable; task stopped safely for resume: %s' % str(ex))
+                    break
                 except Exception as ex:
-                    self.logger.error(i18n.TASK_ERROR % (task.guid, traceback.format_exc()))
+                    task.log_error(traceback.format_exc())
                     task.state = TASK_STATE_FAILED
                     break
                 if task.failcode in (ERR_ONLY_VISIBLE_EXH, ERR_GALLERY_REMOVED) and self.has_login and \
                         task.migrate_exhentai():
-                    self.logger.info(i18n.TASK_MIGRATE_EXH % task_guid)
+                    self.logger.info('%s | URL: %s',i18n.TASK_MIGRATE_EXH % task_guid,task.url)
                     self.tasks.put(task_guid)
                     break
                 elif task.failcode == ERR_IP_BANNED:
-                    self.logger.error(i18n.c(ERR_IP_BANNED) % r)
+                    task.log_error(i18n.c(ERR_IP_BANNED) % r)
                     task.state = TASK_STATE_FAILED
                     break
 
@@ -242,7 +275,11 @@ class xeHentai(object):
                 # start backup thread
                 task.scan_downloaded()
                 if task.state == TASK_STATE_FINISHED:
-                    continue
+                    if task.config['make_archive']:
+                        task.make_archive()
+                    self.logger.info(i18n.TASK_FINISHED % task.guid)
+                    task.cleanup()
+                    break
                 if not task.meta['use_multipage_viewer']:
                     for x in range(0,
                         int(math.ceil(1.0 * task.meta['total'] / int(task.meta['thumbnail_cnt'])))):
@@ -326,7 +363,7 @@ class xeHentai(object):
                 break
 
             if task.failcode:
-                self.logger.error(i18n.TASK_ERROR % (task_guid, i18n.c(task.failcode)))
+                task.log_error()
                 # wait all threads to finish
                 break
             else:
@@ -351,24 +388,38 @@ class xeHentai(object):
             else:
                 task = self._all_tasks[task_guid]
                 if TASK_STATE_PAUSED < task.state < TASK_STATE_FINISHED:
-                    self.logger.info(i18n.TASK_START % task_guid)
+                    self.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
                     self.save_session()
                     cnt = 0
-                    self._do_task(task_guid)
-        self.logger.info(i18n.XEH_LOOP_FINISHED)
+                    try:
+                        self._do_task(task_guid)
+                    except Exception:
+                        task.state = TASK_STATE_FAILED
+                        task.log_error(traceback.format_exc())
+                        task.cleanup()
         self._cleanup()
 
     def _term_threads(self):
+        for task in list(self._all_tasks.values()):
+            if hasattr(task, '_verifier'):
+                task._verifier.request_cancel()
         self._exit = XEH_STATE_FULL_EXIT
         for l in self._all_threads:
             for p in l:
                 p._exit = lambda x:True
 
     def _cleanup(self):
+        with self._cleanup_lock:
+            if self._exit == XEH_STATE_CLEAN: return
+            return self._cleanup_impl()
+
+    def _cleanup_impl(self):
         self._exit = self._exit if self._exit > 0 else XEH_STATE_SOFT_EXIT
         self.save_session()
         self._join_all()
-        self.logger.cleanup()
+        for task in list(self._all_tasks.values()):
+            if hasattr(task, '_verifier'):
+                task._verifier.close()
         # let's send a request to rpc server to unblock it
         if self.rpc:
             self.rpc._exit = lambda x:True
@@ -380,6 +431,8 @@ class xeHentai(object):
             self.rpc.join()
         # save it again in case we miss something
         self.save_session()
+        self.logger.info(i18n.XEH_LOOP_FINISHED)
+        self.logger.cleanup()
         self._exit = XEH_STATE_CLEAN
 
     def _join_all(self):
@@ -410,7 +463,11 @@ class xeHentai(object):
                 else:
                     for _ in j['tasks'].values():
                         _t = Task("", {}, self.logger).from_dict(_)
-                        if 'filelist' in _t.meta:
+                        if _t.config.get('verify_images', True) and 0 < _t.state < TASK_STATE_FINISHED:
+                            _t.state = TASK_STATE_WAITING
+                            _t.page_q = None
+                            _t.img_q = None
+                        elif 'filelist' in _t.meta:
                             _t.scan_downloaded()
                                 #_t.meta['has_ori'] and task.config['download_ori'])
                         # since we don't block on scan_img state, an unempty page_q

@@ -72,3 +72,26 @@ low_speed_threshold = 10
 auto_update = "download"
 # set to true to update to dev branch
 update_beta_channel = False
+# Validate each page in the original download pipeline.
+verify_images = True
+image_format = "original"
+image_quality = 95
+
+# Verification scheduling and strength (logical CPUs).
+verify_mode = "serial"
+verify_cores = None
+verify_cpu_list = None
+verify_level = "full"
+verify_originals = False
+
+# Original xeHentai title naming is the default. Batch scripts may override.
+gallery_name = "{title}"
+gallery_name_conflict = "error"
+name_list_separator = "、"
+name_max_values = 0
+name_aliases_file = None
+name_truncate = False
+name_truncate_mode = "prefix"
+dir_name_max_utf8_bytes = 240
+file_name_max_utf8_bytes = 240
+path_max_utf16_units = 240

@@ -1,0 +1,319 @@
+"""Gallery metadata and configurable naming. No HTTP or image reads."""
+import html
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+from string import Formatter
+from threading import RLock
+import unicodedata
+
+DEFAULTS = dict(gallery_name='{title}', gallery_name_conflict='error',
+    name_list_separator='、', name_max_values=0, name_aliases_file=None,
+    name_truncate=False, name_truncate_mode='prefix', dir_name_max_utf8_bytes=240,
+    file_name_max_utf8_bytes=240, path_max_utf16_units=240)
+CATEGORIES = {'doujinshi':'DJ', 'manga':'MG', 'artist cg':'ACG', 'game cg':'GCG',
+    'misc':'MISC', 'non-h':'NH', 'western':'WEST', 'image set':'SET',
+    'cosplay':'COS', 'asian porn':'ASIAN'}
+NAMESPACES = ('artist','group','parody','character','language','cosplayer',
+    'location','female','male','mixed','other','reclass','temp')
+FIELDS = set(NAMESPACES) | {'id','title','title_main','title_jpn','title_clean',
+    'title_enriched','compact_meta','artist_count','total','uploader','category',
+    'posted','tags'}
+_index_lock = RLock()
+_indexes = {}
+
+
+def settings(options=None):
+    result = dict(DEFAULTS)
+    result.update({k:v for k,v in (options or {}).items() if k in DEFAULTS})
+    if result['gallery_name_conflict'] not in ('error','suffix-id'):
+        raise ValueError('gallery-name-conflict must be error or suffix-id')
+    if result['name_truncate_mode'] not in ('prefix','keep-id'):
+        raise ValueError('name-truncate-mode must be prefix or keep-id')
+    if type(result['name_truncate']) is not bool:
+        raise ValueError('name-truncate must be a boolean')
+    for key in ('name_max_values','dir_name_max_utf8_bytes','file_name_max_utf8_bytes','path_max_utf16_units'):
+        if type(result[key]) is not int or result[key] < (0 if key == 'name_max_values' else 32):
+            raise ValueError('%s has an invalid limit' % key)
+    if not isinstance(result['name_list_separator'],str) or not result['name_list_separator']:
+        raise ValueError('name-list-separator must not be empty')
+    rule = result['gallery_name']
+    if not isinstance(rule,str) or not rule.strip(): raise ValueError('gallery-name must not be empty')
+    win = PureWindowsPath(rule)
+    if win.drive or rule.startswith(('/', '\\')):
+        raise ValueError('gallery-name must be a relative path')
+    for part in rule.replace('\\','/').split('/'):
+        if part.strip() in ('','.', '..'): raise ValueError('invalid gallery-name path component')
+    for literal, field, spec, conversion in Formatter().parse(rule):
+        if field is not None and (field not in FIELDS or spec or conversion):
+            raise ValueError('unsupported gallery-name field: %s' % field)
+    if result['name_aliases_file']:
+        aliases(result['name_aliases_file'])
+    return result
+
+
+def aliases(path):
+    if not path: return {}
+    data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    if not isinstance(data,dict): raise ValueError('naming aliases must be an object')
+    for namespace, values in data.items():
+        if not isinstance(values,dict): raise ValueError('naming alias namespace must be an object')
+        for key, names in values.items():
+            if not isinstance(names,list) or any(not isinstance(v,str) or not v.strip() for v in names):
+                raise ValueError('naming aliases must contain lists of nonempty strings')
+    return data
+
+
+def _text(value):
+    return html.unescape(re.sub('<[^>]*>', '', value)).strip()
+
+
+def parse_page_metadata(body):
+    """Use anchor IDs; supports both old and numeric-prefix toggle_tagmenu handlers."""
+    tags = []
+    for key, label in re.findall(r'<a\b[^>]*\bid=["\x27]ta_([^"\x27]+)["\x27][^>]*>(.*?)</a>',body,re.S):
+        namespace, sep, raw = html.unescape(key).partition(':')
+        if not sep: namespace, raw = 'temp', namespace
+        tags.append(namespace + ':' + (_text(label) or raw.replace('_',' ')))
+    if not tags:
+        tags = [html.unescape(v) for v in re.findall(r"toggle_tagmenu\((?:\d+\s*,\s*)?'([^']+)'",body)]
+    def div(identifier):
+        match = re.search(r'<div\b[^>]*\bid=["\x27]'+identifier+r'["\x27][^>]*>(.*?)</div>',body,re.S)
+        return _text(match.group(1)) if match else ''
+    posted = re.search(r'Posted:</td>\s*<td[^>]*>(.*?)</td>',body,re.S)
+    return dict(tags=tags, category=div('gdc').lower(), uploader=div('gdn'),
+                posted=_text(posted.group(1)) if posted else '')
+
+
+def tag_lists(meta):
+    result = {}
+    raw = meta.get('tags', []) or []
+    if isinstance(raw,dict):
+        entries = [str(k)+':'+str(v) for k, values in raw.items() for v in values]
+    else: entries = raw
+    for entry in entries:
+        if not isinstance(entry,str): continue
+        ns, sep, value = entry.partition(':')
+        if not sep: ns, value = 'temp', ns
+        result.setdefault(ns,[]).append(value)
+    for ns, values in result.items():
+        unique = {}
+        for value in values:
+            unique.setdefault(unicodedata.normalize('NFKC',value).casefold(), value)
+        result[ns] = sorted(unique.values(),key=lambda v: unicodedata.normalize('NFKC',v).casefold())
+    return result
+
+
+def _contains(title, value):
+    title = unicodedata.normalize('NFKC',title).casefold()
+    value = unicodedata.normalize('NFKC',value).casefold()
+    return bool(re.search(r'(?<![a-z0-9])'+re.escape(value)+r'(?![a-z0-9])',title))
+
+
+def _represented(title, ns, value, alias_map):
+    return any(_contains(title,name) for name in [value]+alias_map.get(ns,{}).get(value,[]))
+
+
+def _display(values, opts, namespace=''):
+    count, maximum = len(values), opts['name_max_values']
+    shown = values[:maximum] if maximum else values
+    result = opts['name_list_separator'].join(shown)
+    if maximum and count > maximum:
+        result += ' 等%d%s' % (count,'人' if namespace in ('artist','cosplayer') else '项')
+    return result
+
+
+def metadata(meta, gid, url=''):
+    return dict(gid=str(gid),url=url,title_main=meta.get('gnname',meta.get('title','')),
+        title_jpn=meta.get('gjname',meta.get('japanese_title','')),
+        title_selected=meta.get('title',''),total=meta.get('total',0),
+        tags=tag_lists(meta),tags_raw=meta.get('tags',[]), category=meta.get('category',''),
+        posted=meta.get('posted',''),uploader=meta.get('uploader',''))
+
+
+def values(meta, options=None):
+    opts = settings(options); alias_map = aliases(opts['name_aliases_file'])
+    gid = str(meta['gid']); tags = tag_lists(meta)
+    title = meta.get('title') or meta.get('gjname') or meta.get('gnname') or 'gallery-'+gid
+    prefix = re.match(r'^\s*\[([^\]]+)\]\s*',title)
+    unresolved, missing = [], []
+    for ns in ('group','artist'):
+        for value in tags.get(ns,[]):
+            if _represented(title,ns,value,alias_map): continue
+            # An unidentified leading credit may be the native-script name of this tag.
+            # Preserve it and record ambiguity; never guess an alias or duplicate it.
+            if prefix and not any(_represented(prefix.group(1),n,v,alias_map)
+                    for n in ('group','artist') for v in tags.get(n,[])):
+                unresolved.append(ns+':'+value)
+            else: missing.append((ns,value))
+    enriched = ('['+_display([v for ns,v in missing],opts,'artist')+'] ' if missing else '')+title
+    parts = [gid,CATEGORIES.get(meta.get('category','').lower(),meta.get('category','').lower())]
+    language = tags.get('language',[])
+    has_chinese = bool(re.search(r'中国翻[訳译]|中國翻[譯訳]|中[国國]語翻[譯訳]|中文|[简簡繁]体|繁體',title))
+    has_japanese = bool(re.search(r'日本[語语]|日文',title))
+    lang = []
+    for value in language:
+        if value in ('translated','rewrite'): continue
+        if value == 'chinese' and has_chinese: continue
+        if value == 'japanese' and has_japanese: continue
+        if _represented(title,'language',value,alias_map): continue
+        lang.append({'chinese':'zh','japanese':'ja','english':'en','korean':'ko'}.get(value,value))
+    if lang:
+        parts.append(_display(lang,opts)+('-tr' if 'translated' in language else ''))
+    elif 'translated' in language and not has_chinese and not _contains(title,'translated'):
+        parts.append('tr')
+    if 'rewrite' in language and not _contains(title,'rewrite'): parts.append('rewrite')
+    parodies = [v for v in tags.get('parody',[]) if not _represented(title,'parody',v,alias_map)]
+    if parodies: parts.append(_display(['orig' if v == 'original' else v for v in parodies],opts))
+    parts.append('%sp' % meta.get('total',0))
+    fields = {ns:_display(tags.get(ns,[]),opts,ns) for ns in NAMESPACES}
+    cleaned = title
+    if prefix and any(_represented(prefix.group(1),ns,v,alias_map) for ns in ('group','artist') for v in tags.get(ns,[])):
+        cleaned = title[prefix.end():].strip() or title
+    fields.update(id=gid,title=title,title_main=meta.get('gnname',title),
+        title_jpn=meta.get('gjname') or meta.get('japanese_title') or meta.get('gnname') or title,
+        title_clean=cleaned,title_enriched=enriched,compact_meta=' '.join('['+p+']' for p in parts if p),
+        artist_count=str(len(tags.get('artist',[]))),total=str(meta.get('total',0)),
+        uploader=meta.get('uploader',''),category=meta.get('category',''),posted=meta.get('posted',''),
+        tags=_display([ns+':'+v for ns,vs in sorted(tags.items()) for v in vs],opts))
+    return fields, unresolved
+
+
+def safe_component(value, legacy=False):
+    from .util import legalpath
+    value = legalpath(str(value)) if legacy else re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_',str(value))
+    value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '', value).rstrip(' .')
+    if value in ('.','..'): raise ValueError('invalid name component')
+    if re.fullmatch(r'(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?',value): value = '_'+value
+    return value
+
+
+def units(value): return len(value.encode('utf-16-le'))//2
+
+
+def _prefix(value, byte_budget, unit_budget):
+    result=[]; b=u=0
+    for char in value:
+        cb,cu=len(char.encode('utf-8')),units(char)
+        if b+cb>byte_budget or u+cu>unit_budget:break
+        result.append(char);b+=cb;u+=cu
+    while result and (unicodedata.combining(result[-1]) or result[-1] == '\u200d'):
+        result.pop()
+    return ''.join(result).rstrip(' .')
+
+
+def fit_name(name, parent, options=None, gid='', extension='', reserve=0, protected=''):
+    opts = settings(options)
+    byte_limit = opts['file_name_max_utf8_bytes' if extension else 'dir_name_max_utf8_bytes']
+    if not extension: byte_limit = min(byte_limit, opts['file_name_max_utf8_bytes'] - 8)  # same-name .zip.tmp
+    unit_limit = opts['path_max_utf16_units'] - units(str(Path(parent).absolute())) - 1 - reserve
+    if unit_limit < 1: raise ValueError('download root leaves no filename path budget')
+    if len(name.encode('utf-8'))<=byte_limit and units(name)<=unit_limit: return name
+    if not opts['name_truncate']:
+        raise ValueError('name exceeds configured byte/path limit; enable --name-truncate or shorten naming rule')
+    stem = name[:-len(extension)] if extension else name
+    tail = ''
+    if gid and opts['name_truncate_mode']=='keep-id':
+        tail = protected if protected and stem.endswith(protected) else ' ['+str(gid)+']'
+        if stem.endswith(tail):stem=stem[:-len(tail)].rstrip()
+    suffix = '…'+tail+extension
+    available_bytes=byte_limit-len(suffix.encode('utf-8')); available_units=unit_limit-units(suffix)
+    if available_bytes<1 or available_units<1:
+        # Keep the gallery identity even when the full compact metadata cannot fit.
+        suffix='…'+(' ['+str(gid)+']' if tail else '')+extension
+        available_bytes=byte_limit-len(suffix.encode('utf-8')); available_units=unit_limit-units(suffix)
+    head=_prefix(stem,available_bytes,available_units)
+    if not head: raise ValueError('name budget cannot accommodate identity/extension')
+    return head+suffix
+
+
+def file_name(name, parent, options=None, gid='', collision=''):
+    """Keep extension and collision discriminator inside the same byte/path budget."""
+    name=safe_component(Path(str(name).replace('\\','/')).name,legacy=True)
+    ext=Path(name).suffix
+    if collision:name=name[:-len(ext)]+collision+ext if ext else name+collision
+    protected=collision
+    # Filename collision suffix is protected independently of gallery-ID mode.
+    if collision:
+        opts=settings(options);opts['name_truncate_mode']='keep-id'
+        result=fit_name(name,parent,opts,collision.strip(' -[]') or gid,ext,reserve=0,protected=collision)
+    else:result=fit_name(name,parent,options,'',ext,reserve=0)
+    return result
+
+
+def gallery_path(root, meta, options=None, collision=False):
+    opts=settings(options); fields, unresolved=values(meta,opts)
+    rule=opts['gallery_name']
+    def optional(match):
+        content=match.group(1);names=re.findall(r'\{([a-z_]+)\}',content)
+        if len(names)!=1:raise ValueError('optional naming segments require exactly one field')
+        return content if fields[names[0]] else ''
+    rule=re.sub(r'\[([^\[\]]*\{[a-z_]+\}[^\[\]]*)\]',optional,rule)
+    # Sanitize values before substitution so tag text never creates directories.
+    safe={k:safe_component(v,legacy=True) for k,v in fields.items()}
+    rendered=rule.format_map(safe).replace('\\','/')
+    parts=rendered.split('/')
+    if any(p.strip() in ('.','..') for p in parts):raise ValueError('invalid rendered name path')
+    parent=Path(root).resolve(); full=[]
+    for index,part in enumerate(parts):
+        name=safe_component(part,legacy=True)
+        if not name:
+            raw=opts['gallery_name'].replace('\\','/').split('/')[index]
+            name='未知作者' if '{artist}' in raw else '未知系列' if '{parody}' in raw else 'gallery-'+str(meta['gid'])
+        final=index==len(parts)-1
+        if final and collision:name+=' ['+str(meta['gid'])+']'
+        protected=safe['compact_meta'] if final and not collision and name.endswith(safe['compact_meta']) else ''
+        if final and collision:protected=' ['+str(meta['gid'])+']'
+        fitted=fit_name(name,parent,opts,str(meta['gid']) if final else '',reserve=64+16*(len(parts)-1-index),protected=protected)
+        full.append(name);parent=parent/fitted
+    if not parent.resolve().is_relative_to(Path(root).resolve()):raise ValueError('gallery name escapes output root')
+    decision=dict(template=opts['gallery_name'],full_relative='/'.join(full),relative=str(parent.relative_to(Path(root).resolve())),
+        truncated='/'.join(full)!=parent.relative_to(Path(root).resolve()).as_posix(),unresolved_credit_tags=unresolved)
+    return parent,decision
+
+
+def gallery_directories(root):
+    """Skip private caches, test artifacts and symlinks while supporting grouping folders."""
+    root=Path(root)
+    for base, dirs, files in os.walk(root,followlinks=False):
+        dirs[:]=[d for d in dirs if not d.startswith(('.','_','xeh-stage-')) and not (Path(base)/d).is_symlink()]
+        if Path(base)!=root:yield Path(base)
+
+
+def manifest_paths(root):
+    return [folder/'.xeh-manifest.json' for folder in gallery_directories(root) if (folder/'.xeh-manifest.json').is_file()]
+
+
+def invalidate_index(root):
+    with _index_lock:_indexes.pop(str(Path(root).resolve()),None)
+
+
+def find_id(root,gid):
+    root=Path(root).resolve();key=str(root)
+    with _index_lock:
+        record=_indexes.get(key)
+        if record:
+            try:unchanged=all(path.stat().st_mtime_ns==mtime for path,mtime in record[0])
+            except OSError:unchanged=False
+        else:unchanged=False
+        if not unchanged:
+            dirs=[root]+list(gallery_directories(root));mapping={}
+            for folder in dirs[1:]:
+                manifest=folder/'.xeh-manifest.json'
+                if not manifest.is_file():continue
+                try:
+                    data=json.loads(manifest.read_text(encoding='utf-8'))
+                    mapping.setdefault(str(data['gid']),[]).append(folder)
+                except (ValueError,KeyError,TypeError):continue
+            record=([(p,p.stat().st_mtime_ns) for p in dirs],mapping);_indexes[key]=record
+        matches=record[1].get(str(gid),[])
+        # Revalidate identity: metadata may have been replaced without a directory change.
+        valid=[]
+        for folder in matches:
+            try:
+                if str(json.loads((folder/'.xeh-manifest.json').read_text(encoding='utf-8'))['gid'])==str(gid):valid.append(folder)
+            except (OSError,ValueError,KeyError,TypeError):pass
+        if len(valid)!=len(matches):invalidate_index(root);return find_id(root,gid)
+        if len(valid)>1:raise ValueError('multiple directories for gallery ID; resolve manually')
+        return valid[0] if valid else None

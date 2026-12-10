@@ -7,7 +7,7 @@ err_msg = {
     ERR_CANT_DOWNLOAD_EXH: "需要登录后才能下载里站",
     ERR_ONLY_VISIBLE_EXH: "这个本子只有里站能看到",
     ERR_MALFORMED_HATHDL: "hathdl文件有猫饼，解析失败",
-    ERR_GALLERY_REMOVED: "这个本子被移除了，大概里站能看到",
+    ERR_GALLERY_REMOVED: "该画廊已被移除或不可用",
     ERR_KEY_EXPIRED: "下载链接不太正常",
     ERR_NO_PAGEURL_FOUND: "没有找到页面链接，网站改版了嘛？",
     ERR_CONNECTION_ERROR: "连接有问题？",
@@ -145,3 +145,5 @@ UPDATE_COMPLETE = "更新完成，请重新启动程序应用更新"
 UPDATE_NO_UPDATE = "没有可用更新"
 UPDATE_AVAILABLE = "发现可用的更新: 发布于 %s \"%s\" (%s)"
 UPDATE_DOWNLOAD_MANUALLY = "可以从 https://dl.yooooo.us/share/xeHentai/ 下载更新"
+
+EXH_GALLERY_UNAVAILABLE = '里站返回 HTTP 404：该画廊已被移除或不可用'

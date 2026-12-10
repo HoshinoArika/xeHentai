@@ -17,12 +17,15 @@ def load_update():
             need_remove = False
             update_id = ""
             with zipfile.ZipFile(SRC_UPDATE_FILE, 'r') as z:
+                if not {'xeHentai/integrity.py', 'xeHentai/verification.py', 'xeHentai/check_engine.py'}.issubset(set(z.namelist())):
+                    sys.stderr.write('Ignoring incompatible upstream update: local verification extensions would be lost.\n')
+                    return
                 try:
                    r = json.loads(z.read("info.json"))
                 except:
                     need_remove = True
                 else:
-                    if 'v' not in r and r['v'] != SRC_UPDATE_VERSION:
+                    if 'v' not in r or r['v'] != const.SRC_UPDATE_VERSION:
                         # ignoring legacy file
                         need_remove = True
                     else:
@@ -43,6 +46,8 @@ def load_update():
 
 
 if __name__ == "__main__":
+    from multiprocessing import freeze_support
+    freeze_support()
     load_update()
 
     from xeHentai import cli, i18n

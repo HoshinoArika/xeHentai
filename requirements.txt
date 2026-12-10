@@ -1,1 +1,2 @@
 requests[socks]
+Pillow>=12.0

@@ -5,7 +5,7 @@ PACKAGE_NAME = 'xeHentai'
 
 PROJ_METADATA = '%s.json' % PROJ_NAME
 
-import os, json, imp
+import os, json, runpy
 here = os.path.abspath(os.path.dirname(__file__))
 
 try:
@@ -16,7 +16,7 @@ try:
     CHANGELOG = open(os.path.join(here, 'CHANGELOG.md')).read()
 except:
     CHANGELOG = ""
-VERSION = imp.load_source('version', os.path.join(here, '%s/const.py' % PACKAGE_NAME)).__version__
+VERSION = runpy.run_path(os.path.join(here, '%s/const.py' % PACKAGE_NAME))['__version__']
 
 packages = [
     'xeHentai',
@@ -24,7 +24,7 @@ packages = [
     'xeHentai.i18n',
     'xeHentai.updater',
 ]
-requires = ['requests']
+requires = ['requests[socks]', 'Pillow>=12.0']
 
 from setuptools import setup
 
@@ -40,6 +40,7 @@ setup(
     package_dir={'requests': 'requests'},
     include_package_data=True,
     install_requires=requires,
+    python_requires=">=3.10",
     license='GPLv3',
     zip_safe=False,
     classifiers=(
@@ -48,15 +49,9 @@ setup(
         'Natural Language :: English',
         'OSI Approved :: GNU General Public License v3 (GPLv3)',
         'Programming Language :: Python',
-        'Programming Language :: Python :: 2.6',
-        'Programming Language :: Python :: 2.7',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.3',
-        'Programming Language :: Python :: 3.4',
-        'Programming Language :: Python :: 3.5',
         'Programming Language :: Python :: Implementation :: CPython',
         'Programming Language :: Python :: Implementation :: PyPy'
     ),
-    requires=requires,
     entry_points = {'console_scripts': ["xeH = xeHentai.cli:start"]},
 )

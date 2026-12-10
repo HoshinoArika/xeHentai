@@ -7,7 +7,7 @@ err_msg = {
     ERR_CANT_DOWNLOAD_EXH: "can't download exhentai.org without login",
     ERR_ONLY_VISIBLE_EXH: "this gallery is only visible in exhentai.org",
     ERR_MALFORMED_HATHDL: "malformed .hathdl, can't parse",
-    ERR_GALLERY_REMOVED: "this gallery has been removed, may be visible in exhentai",
+    ERR_GALLERY_REMOVED: "this gallery has been removed or is unavailable",
     ERR_KEY_EXPIRED: "image url is expired",
     ERR_NO_PAGEURL_FOUND: "no page url found, change of site structure?",
     ERR_CONNECTION_ERROR: "a connection problem occurs",
@@ -148,3 +148,5 @@ UPDATE_NO_UPDATE = "Program is up-to-date"
 UPDATE_AVAILABLE = "Update available: %s \"%s\" (%s)"
 UPDATE_DOWNLOAD_MANUALLY = "You can download update from https://dl.yooooo.us/share/xeHentai/"
 
+
+EXH_GALLERY_UNAVAILABLE = 'ExHentai returned HTTP 404: this gallery has been removed or is unavailable'
