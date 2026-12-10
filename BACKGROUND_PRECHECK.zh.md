@@ -82,3 +82,22 @@ set "BACKGROUND_PRECHECK_LOOKAHEAD=3"
 最终 BACKGROUND 脚本另在真实 Windows PTY 跑批量紧凑与旧逐 URL 详细/历史模式，isatty=True，WARN 黄色/ERROR 红色和复位 API 均成功；后台不调用终端颜色 API。最终 wheel 安装后的原入口完成两个画廊、共享双进程 full、后台接管及独立日志验收，零图片 HTTP。
 
 工作区 BACKGROUND_ACCEPTANCE.json 保存源码 SHA-256、场景、颜色、性能和取消统计；BACKGROUND_PERFORMANCE.json、background_performance.log、background_regression.log、background_package.log 和 background_acceptance/ 保存可复核证据。benchmark_background_precheck.py 是本地只读性能脚本。运行资料、图片、Cookie、URL 清单不提交 Git，不推送远端。
+
+
+## 本地准备调度补充（2026-12-11）
+
+保留现有后台开关、lookahead 窗口及前台顺序。窗口内最多两个本地准备协调线程，避免一个较慢目录独占整个准备队列；元数据请求仍受原单独队列约束。它们共享同一个进程池、核心数、I/O限制和 RAM 预算，不各自新建池或各占一份2GB预算。后台批次按队列轮转，前台优先。缺目录、无效链接不进入图片核验；目录不明或映射需要网页确认的情况交回前台。
+
+同作品/同目录仍互斥：重复链接等待已有本地准备，复用其结果；前台接管和目录迁移更新保留目录占用及索引。后台只读，不执行图片/目录改名和清理；细节写独立后台日志，前台只显示接管摘要。已有预读取量通过 verification.verify_prefetch_mib 配置，本轮未调整配置文件。
+
+新增事件测试把第二个目录的准备阻塞，验证第三个目录在它解除前完成；断言全批只创建一个共享池。这证明准备阶段可重叠，不代表 SMB 带宽或解码性能会随线程数线性增长。
+
+
+接管等待同样按 verify_progress_interval_seconds（默认5秒）输出前台摘要，包括会话创建之前的网页/目录阶段，以及创建之后的完成数、读取/执行数和RAM输入预算。等待同作品/同目录占用也有提示。详细后台记录始终写独立文件，ready后才转接当前会话回调；完成或取消后等待循环立即停止。当前“等待当前画廊准备完成”并不承诺仅等一个校验小批次。修改代码后需要重新启动原download.bat，已运行的进程不会自动载入。
+
+
+## 提前补充窗口及计时（方案一，2026-12-11）
+
+接管后即补充后续工作，当前本地校验、改名或清理尚未返回时也能准备后续画廊；整个jobs窗口仍不超过lookahead。CPU池/RAM输入预算共享，读取、清理哈希及文件变更按现有I/O限制准入；后台批次兼顾字节量与核心数。重动画仍逐帧full，不能靠跳帧提速。
+
+报告分开记录content_check_seconds、queue_wait_seconds、foreground_seconds、foreground_handoff_wait_seconds、background_ready_wait_seconds和filesystem_stages。后台会话年龄、worker累计时间均不等于前台处理墙钟。后台标题和明细留在后台文件，前台只有当前作品标题、接管状态和最后统一问题汇总。
