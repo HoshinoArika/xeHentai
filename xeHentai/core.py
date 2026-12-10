@@ -42,6 +42,7 @@ class xeHentai(object):
         self.verstr = "%s-py%d%d" % (self.verstr, sys.version_info[0], sys.version_info[1])
         self.logger = logger.Logger()
         self._exit = False
+        self._user_cancelled = False
         self._cleanup_lock = RLock()
         self.tasks = Queue() # for queueing, stores gid only
         self.last_task_guid = None
@@ -395,12 +396,20 @@ class xeHentai(object):
                 if TASK_STATE_PAUSED < task.state < TASK_STATE_FINISHED:
                     if self.cfg.get('batch_progress'):
                         position=list(self._all_tasks).index(task_guid)+1
-                        self.logger.info('[DOWNLOAD %d/%d] | URL: %s',position,len(self._all_tasks),task.url)
+                        self.logger.gallery_heading(position,len(self._all_tasks),task.url)
                     self.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
                     self.save_session()
                     cnt = 0
                     try:
                         self._do_task(task_guid)
+                    except InterruptedError:
+                        if self._exit == XEH_STATE_FULL_EXIT and self._user_cancelled:
+                            task.state = TASK_STATE_PAUSED
+                            self.logger.info('Verification cancelled by user; task unfinished | URL: %s',task.url)
+                        else:
+                            task.state = TASK_STATE_FAILED
+                            task.log_error(traceback.format_exc())
+                        task.cleanup()
                     except Exception:
                         task.state = TASK_STATE_FAILED
                         task.log_error(traceback.format_exc())

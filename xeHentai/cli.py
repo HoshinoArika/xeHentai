@@ -132,6 +132,7 @@ def _run_tasks(xeH, opt):
                 xeH._exit = XEH_STATE_SOFT_EXIT
             time.sleep(1)
     except KeyboardInterrupt:
+        xeH._user_cancelled = True
         log.info(i18n.XEH_CLEANUP)
         xeH._term_threads()
     except Exception as ex:
@@ -291,7 +292,8 @@ def parse_opt():
     parser.add_argument('--verify-cpu-list', default=_def.get('verify_cpu_list'), help='Logical CPU IDs, e.g. 0,2,4,6')
     parser.add_argument('--verify-level', choices=('full', 'hash', 'quick'), default=_def.get('verify_level', 'full'))
     parser.add_argument('--verify-io-threads',type=int,default=_def.get('verify_io_threads'))
-    parser.add_argument('--verify-prefetch-mib',type=int,default=_def.get('verify_prefetch_mib',64))
+    parser.add_argument('--verify-prefetch-mib',type=int,default=_def.get('verify_prefetch_mib',512),
+        help='In-flight compressed image RAM budget in MiB (1..4096); default 512; not total process memory')
     parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def.get('verify_pipeline',True))
     parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
     parser.add_argument('--batch-progress',action='store_true',help='Per-URL progress in a single original-entry process')

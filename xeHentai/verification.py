@@ -288,6 +288,9 @@ def finish(task):
     task.logger.info('Verification workers (cumulative): %.2fs read, %.2fs decode, %.2fs hash; %.2fs pool setup, %.2fs queue wait; prefetch %.2f/%d MiB' %
         (session.stats['read'],session.stats['decode'],session.stats['hash'],session.stats['pool_setup_seconds'],
          session.stats['queue_wait_seconds'],session.stats['prefetch_peak_bytes']/(1024*1024),session.options['prefetch_mib']))
+    task.logger.info('Verification scheduling: %.2fs cumulative budget wait; %d waiting peak; %d submitted peak, %d executing peak; %.2fs cumulative ready-to-worker delay; %.2fs parent CPU; %d frames decoded' %
+        (session.stats['budget_wait_seconds'],session.stats['budget_wait_peak'],session.stats['submitted_peak'],
+         session.stats['executing_peak'],session.stats['dispatch_seconds'],session.stats['parent_cpu_seconds'],session.stats['frames_checked']))
     return []
 
 

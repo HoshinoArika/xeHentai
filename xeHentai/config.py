@@ -85,7 +85,8 @@ verify_cpu_list = None
 verify_level = "full"
 verify_originals = False
 verify_io_threads = None
-verify_prefetch_mib = 64
+# On-demand compressed input RAM allowance, MiB; excludes decoded pixels and IPC copies.
+verify_prefetch_mib = 512
 verify_pipeline = True
 
 # Original xeHentai title naming is the default. Batch scripts may override.

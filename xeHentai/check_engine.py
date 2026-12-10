@@ -8,7 +8,7 @@ import multiprocessing as mp
 import os
 from pathlib import Path
 import re
-from threading import RLock, Event, Condition, get_native_id
+from threading import RLock, Event, Condition, Thread, get_native_id
 from contextlib import contextmanager
 import time
 import zipfile
@@ -16,6 +16,9 @@ import zipfile
 from .integrity import inspect_image, atomic_json, _json_write_lock
 
 _assigned_cpu = None
+_worker_activity = None
+_worker_slot = None
+PROGRESS_INTERVAL = 5.0
 _memory_api = None
 
 
@@ -84,7 +87,7 @@ def settings(options=None):
         raise ValueError('explicit CPU affinity is unavailable on this platform')
     readers=options.get('verify_io_threads')
     if readers is None:readers=min(8,cores)
-    budget=options.get('verify_prefetch_mib',64)
+    budget=options.get('verify_prefetch_mib',512)
     pipeline=options.get('verify_pipeline',True)
     if type(readers) is not int or not 1<=readers<=64:raise ValueError('verify-io-threads must be 1..64')
     if type(budget) is not int or not 1<=budget<=4096:raise ValueError('verify-prefetch-mib must be 1..4096')
@@ -93,11 +96,12 @@ def settings(options=None):
         originals=originals,io_threads=readers,prefetch_mib=budget,pipeline=pipeline and mode=='parallel')
 
 
-def _initialize_worker(tokens):
-    global _assigned_cpu
+def _initialize_worker(tokens, activity=None):
+    global _assigned_cpu, _worker_activity, _worker_slot
+    _worker_activity = activity
     import signal
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    _assigned_cpu = tokens.get(timeout=10)
+    _assigned_cpu, _worker_slot = tokens.get(timeout=10)
     if os.name == 'nt':
         import ctypes
         from ctypes import wintypes
@@ -125,9 +129,19 @@ def trusted(info):
 
 
 def _job(job):
+    # Advisory execution counts; submitted futures also include IPC/queue waits.
+    if _worker_activity is not None: _worker_activity[_worker_slot] = 1
+    try:
+        return _verify_job(job)
+    finally:
+        if _worker_activity is not None: _worker_activity[_worker_slot] = 0
+
+
+def _verify_job(job):
     path, member, baseline, level = job[:4]
     prepared = job[4] if len(job)>4 else None
     start, cpu = time.perf_counter(), time.process_time()
+    dispatch_seconds = max(0., start-prepared[3]) if prepared is not None and len(prepared)>3 else 0.
     timings = dict(read=0., structure=0., decode=0., hash=0.)
     bytes_read = 0
     for attempt in range(2):
@@ -172,7 +186,7 @@ def _job(job):
                 checked_at=datetime.now(timezone.utc).isoformat())
             return dict(info=info, timings=timings, cpu_seconds=time.process_time()-cpu,
                         wall_seconds=time.perf_counter()-start, pid=os.getpid(),
-                        bytes_read=bytes_read, peak_rss_bytes=peak_rss(),
+                        bytes_read=bytes_read, peak_rss_bytes=peak_rss(), dispatch_seconds=dispatch_seconds,
                         cpus=allowed_cpus() if _assigned_cpu is not None else [], level=used_level)
         if attempt:
             raise ValueError('file changed during verification')
@@ -183,6 +197,7 @@ class VerificationRuntime:
     def __init__(self):
         self.lock = RLock()
         self.pool = self.tokens = None
+        self.activity = None
         self.key = None
         self.closed = False
         self.created = 0
@@ -200,9 +215,10 @@ class VerificationRuntime:
                 self._shutdown()
                 context = mp.get_context('spawn')
                 self.tokens = context.Queue()
-                for cpu in key: self.tokens.put(cpu)
+                for slot,cpu in enumerate(key): self.tokens.put((cpu,slot))
+                self.activity = context.RawArray('b',len(key))
                 self.pool = ProcessPoolExecutor(len(key), mp_context=context,
-                    initializer=_initialize_worker, initargs=(self.tokens,))
+                    initializer=_initialize_worker, initargs=(self.tokens,self.activity))
                 self.key = key
                 self.created += 1
             yield self.pool, reused, time.perf_counter()-setup, waited
@@ -218,6 +234,7 @@ class VerificationRuntime:
         if self.tokens:
             self.tokens.close();self.tokens.join_thread();self.tokens=None
         self.key = None
+        self.activity = None
 
     def invalidate(self, expected=None):
         with self.lock:
@@ -233,16 +250,28 @@ class _ReadBudget:
     def __init__(self, limit):
         self.limit, self.used, self.peak = limit, 0, 0
         self.condition = Condition()
+        self.waiters = self.wait_peak = 0
+        self.wait_seconds = 0.
 
     def acquire(self, size, cancel):
         if size > self.limit: return False
         with self.condition:
-            while self.used+size > self.limit:
-                if cancel.is_set(): raise InterruptedError('verification cancelled')
-                self.condition.wait(.1)
+            if self.used+size > self.limit:
+                started=time.perf_counter()
+                self.waiters+=1;self.wait_peak=max(self.wait_peak,self.waiters)
+                try:
+                    while self.used+size > self.limit:
+                        if cancel.is_set(): raise InterruptedError('verification cancelled')
+                        self.condition.wait(.1)
+                finally:
+                    self.waiters-=1;self.wait_seconds+=time.perf_counter()-started
             if cancel.is_set(): raise InterruptedError('verification cancelled')
             self.used += size;self.peak=max(self.peak,self.used)
         return True
+
+    def snapshot(self):
+        with self.condition:
+            return self.used,self.waiters
 
     def release(self,size):
         with self.condition:
@@ -281,6 +310,13 @@ class VerificationSession:
         self._reader_lock=RLock();self._active_readers=set()
         self._lock = RLock()
         self._cancel = Event()
+        self._status_lock=RLock()
+        self._reader_phases={}
+        self._status={}
+        self._heartbeat_stop=Event()
+        self._heartbeat_thread=None
+        self._budget=None
+        self._activity=None
         self.resume_enabled, self.interrupted = resume, False
         self._resume_paths, self._run_validated = set(), set()
         self.started = time.perf_counter()
@@ -291,7 +327,9 @@ class VerificationSession:
         self.stats.update(check_wall_seconds=0.,directory_seconds=0.,preparation_seconds=0.,path_seconds=0.,stat_seconds=0.,stat_queries=0,
             pool_setup_seconds=0.,queue_wait_seconds=0.,pool_creations=0,pool_reuses=0,
             cache_read_seconds=0.,cache_write_seconds=0.,cache_read_bytes=0,cache_write_bytes=0,
-            prefetch_peak_bytes=0,prefetch_bypassed=0,shutdown_seconds=0.)
+            prefetch_peak_bytes=0,prefetch_bypassed=0,shutdown_seconds=0.,
+            budget_wait_seconds=0.,budget_wait_peak=0,submitted_peak=0,executing_peak=0,
+            ready_peak=0,reader_peak=0,dispatch_seconds=0.,parent_cpu_seconds=0.,frames_checked=0)
         history_started=time.perf_counter()
         if self.cache_path and self.cache_path.exists():
             try:
@@ -332,6 +370,9 @@ class VerificationSession:
         self.stats['quick_reused' if result['level'] == 'quick' else 'checked'] += 1
         self.stats['worker_cpu_seconds'] += result['cpu_seconds']
         self.stats['bytes_read'] += result['bytes_read']
+        self.stats['dispatch_seconds'] += result.get('dispatch_seconds',0.)
+        self.stats['frames_checked'] += info.get('frames',1) if result['level']=='full' else 0
+        self._completed()
         self.worker_peaks[result['pid']] = max(self.worker_peaks.get(result['pid'],0),result['peak_rss_bytes'])
         for name, seconds in result['timings'].items():
             self.stats[name] += seconds
@@ -343,16 +384,90 @@ class VerificationSession:
         if self.progress and (count % 100 == 0):
             self.progress('Verified %d files (%s, %d logical CPUs)' % (count, self.options['mode'], self.options['cores']))
 
+    def _completed(self):
+        with self._status_lock:
+            self._status['completed']=self._status.get('completed',0)+1
+            self._status['last_complete']=time.perf_counter()
+
+    def _phase(self, name):
+        with self._status_lock: self._status['phase']=name
+
+    def _reader_phase(self, native_id, phase):
+        with self._status_lock:
+            if phase is None: self._reader_phases.pop(native_id,None)
+            else: self._reader_phases[native_id]=phase
+
+    def _sample_execution(self):
+        activity=self._activity
+        running=sum(activity[:]) if activity is not None else 0
+        self.stats['executing_peak']=max(self.stats['executing_peak'],running)
+        return running
+
+    def progress_snapshot(self):
+        # No filesystem access and no session/runtime lease lock: works during SMB waits.
+        now=time.perf_counter()
+        with self._status_lock:
+            state=dict(self._status)
+            phases=list(self._reader_phases.values())
+        budget=self._budget
+        used,waiting=budget.snapshot() if budget is not None else (0,0)
+        state.update(reading=phases.count('read'),reader_state=phases.count('state'),
+            waiting_budget=waiting,prefetch_bytes=used,executing=self._sample_execution(),
+            budget_bytes=self.options['prefetch_mib']*1024*1024,
+            errors=self.stats['errors'],elapsed=now-state.get('started',now),
+            since_complete=now-state.get('last_complete',now))
+        return state
+
+    def _heartbeat(self):
+        previous=0
+        while not self._heartbeat_stop.wait(PROGRESS_INTERVAL):
+            state=self.progress_snapshot()
+            completed=state.get('completed',0)
+            message=('Verification progress: %d/%d; errors %d; %.1fs elapsed; '
+                '%.1fs since completion; phase %s; reading %d, reader-state %d, '
+                'budget-wait %d, ready %d, submitted %d, executing %d/%d; '
+                'RAM inputs %.1f/%d MiB; recent +%d') % (
+                completed,state.get('total',0),state['errors'],state['elapsed'],
+                state['since_complete'],state.get('phase','preparing'),state['reading'],
+                state['reader_state'],state['waiting_budget'],state.get('ready',0),
+                state.get('submitted',0),state['executing'],self.options['cores'],
+                state['prefetch_bytes']/(1024*1024),self.options['prefetch_mib'],completed-previous)
+            try: self.progress(message)
+            except Exception: self.stats['progress_callback_errors']=self.stats.get('progress_callback_errors',0)+1
+            previous=completed
+
+    @contextmanager
+    def _monitor(self,total):
+        now=time.perf_counter()
+        with self._status_lock:
+            self._status=dict(started=now,last_complete=now,total=total,completed=0,
+                phase='file-state',submitted=0,ready=0)
+        self._heartbeat_stop.clear()
+        if self.progress:
+            self._heartbeat_thread=Thread(target=self._heartbeat,name='xeh-check-progress',daemon=True)
+            self._heartbeat_thread.start()
+        try: yield
+        finally: self._stop_heartbeat()
+
+    def _stop_heartbeat(self):
+        self._heartbeat_stop.set()
+        thread=self._heartbeat_thread
+        if thread is not None: thread.join();self._heartbeat_thread=None
+
     def _reader(self, job, budget):
         native_id=get_native_id()
         with self._reader_lock:self._active_readers.add(native_id)
+        self._reader_phase(native_id,'state')
         try:
             path=job[0]
             for attempt in range(2):
                 if self._cancel.is_set():raise InterruptedError('verification cancelled')
+                self._reader_phase(native_id,'state')
                 before=signature(path);size=before[0]
                 if not size:raise ValueError('empty file')
+                self._reader_phase(native_id,'budget')
                 if not budget.acquire(size,self._cancel):return None
+                self._reader_phase(native_id,'read')
                 try:
                     start=time.perf_counter()
                     with open(path,'rb') as stream:
@@ -366,37 +481,43 @@ class VerificationSession:
                     data=b''.join(chunks)
                     elapsed=time.perf_counter()-start
                     if not remaining and not extra and before==signature(path):
-                        return data,before,elapsed,size
+                        return data,before,elapsed,size,time.perf_counter()
                 except BaseException:
                     budget.release(size)
                     raise
                 budget.release(size)
                 if attempt:raise ValueError('file changed during verification')
         finally:
+            self._reader_phase(native_id,None)
             with self._reader_lock:self._active_readers.discard(native_id)
 
     def _run_jobs(self, jobs, error):
+        self._phase('pool-wait/start')
         with self.runtime.lease(self.options) as lease:
             pool,reused,setup,waited=lease
             self._pool=pool
+            self._activity=self.runtime.activity
+            self._phase('read/verify')
             self.stats['pool_reuses' if reused else 'pool_creations']+=1
             self.stats['pool_setup_seconds']+=setup
             self.stats['queue_wait_seconds']+=waited
             iterator=iter(jobs.items());pending={};readers={};exhausted=False
             pipeline=self.options['pipeline'] and self.options['level']=='full'
             budget=_ReadBudget(self.options['prefetch_mib']*1024*1024)
+            self._budget=budget
             if pipeline and self._read_pool is None:
                 self._read_pool=ThreadPoolExecutor(self.options['io_threads'],thread_name_prefix='xeh-read')
             def submit(key,job,payload=None):
                 size=payload[3] if payload else 0
-                actual=job+(payload[:3],) if payload else job
+                prepared=payload[:3]+(payload[4],) if payload and len(payload)>4 else (payload[:3] if payload else None)
+                actual=job+(prepared,) if payload else job
                 try:pending[pool.submit(_job,actual)]=(key,job,size)
                 except Exception as exc:
                     if size:budget.release(size)
                     error(key,job,exc)
             def fill():
                 nonlocal exhausted
-                cap=self.options['io_threads']*2 if pipeline else self.options['cores']*2
+                cap=max(self.options['io_threads']*2,self.options['cores']) if pipeline else self.options['cores']*2
                 while not exhausted and (len(readers)<cap if pipeline else len(pending)<cap):
                     try:key,job=next(iterator)
                     except StopIteration:exhausted=True;break
@@ -422,6 +543,12 @@ class VerificationSession:
                             submit(key,job,payload)
                         except Exception as exc:error(key,job,exc)
                     fill()
+                    ready=sum(f.done() for f in readers)
+                    with self._status_lock:self._status.update(submitted=len(pending),ready=ready)
+                    self.stats['submitted_peak']=max(self.stats['submitted_peak'],len(pending))
+                    self.stats['ready_peak']=max(self.stats['ready_peak'],ready)
+                    self.stats['reader_peak']=max(self.stats['reader_peak'],len(readers))
+                    self._sample_execution()
                     waiting=list(pending)
                     if len(pending)<self.options['cores']*2:waiting+=list(readers)
                     if waiting:wait(waiting,timeout=.1,return_when=FIRST_COMPLETED)
@@ -442,19 +569,31 @@ class VerificationSession:
                         if payload:budget.release(payload[3])
                     except BaseException:pass
                 self.stats['prefetch_peak_bytes']=max(self.stats['prefetch_peak_bytes'],budget.peak)
+                self.stats['budget_wait_seconds']+=budget.wait_seconds
+                self.stats['budget_wait_peak']=max(self.stats['budget_wait_peak'],budget.wait_peak)
+                with self._status_lock:self._status.update(submitted=0,ready=0)
                 self._pool=None
+                self._activity=None
+                self._budget=None
                 if getattr(self,'_pool_broken',False):self.runtime.invalidate(pool)
 
     def check_many(self, requests):
         """Validate a batch once. Result retrieval never repeats filesystem queries."""
+        requests=list(requests)
+        with self._lock, self._monitor(len(requests)):
+            return self._check_many(requests)
+
+    def _check_many(self, requests):
         with self._lock:
             started=time.perf_counter()
+            parent_cpu=time.process_time()
             cleanup_before=self.stats['cache_write_seconds']+self.stats['shutdown_seconds']
             try:
                 items={}
                 for request in requests:
                     path,baseline=request[:2];member=request[2] if len(request)>2 else None
                     items[self._key(path,member)]=(path,baseline,member)
+                with self._status_lock:self._status['total']=len(items)
                 need_stat={str(v[0]) for key,v in items.items() if key in self.cache or key in self.errors or key in self._resume_paths}
                 stamp=time.perf_counter()
                 def get_stat(path):
@@ -475,16 +614,16 @@ class VerificationSession:
                 jobs={}
                 for key,(path,baseline,member) in items.items():
                     value=signatures.get(str(path))
-                    if isinstance(value,OSError):self.errors[key]=(None,str(value));continue
+                    if isinstance(value,OSError):self.errors[key]=(None,str(value));self._completed();continue
                     sig=value+([member] if member else []) if value is not None else None
                     if key in self.cache and self.cache[key][0]==sig:
-                        self.stats['cache_hits']+=1;continue
+                        self.stats['cache_hits']+=1;self._completed();continue
                     history=self.history.get(key,{})
                     validation=history.get('validation',{}) if isinstance(history,dict) else {}
                     if not isinstance(validation,dict):validation={}
                     if key in self._resume_paths and trusted(history) and validation.get('full') is True and validation.get('signature')==sig and (not baseline or not baseline.get('sha256') or baseline['sha256']==history['sha256']):
-                        self.cache[key]=(sig,history);self._run_validated.add(key);self.stats['resumed']+=1;continue
-                    if key in self.errors and self.errors[key][0]==sig and sig is not None:continue
+                        self.cache[key]=(sig,history);self._run_validated.add(key);self.stats['resumed']+=1;self._completed();continue
+                    if key in self.errors and self.errors[key][0]==sig and sig is not None:self._completed();continue
                     jobs[key]=(str(path),member,self._baseline(key,baseline),self.options['level'])
                 if not jobs:return
                 if self._cancel.is_set():raise InterruptedError('verification cancelled')
@@ -494,13 +633,14 @@ class VerificationSession:
                     if isinstance(exc,BrokenProcessPool):self._pool_broken=True
                     try:sig=signature(job[0])+([job[1]] if job[1] else [])
                     except OSError:sig=None
-                    self.errors[key]=(sig,'%s: %s'%(type(exc).__name__,exc));self.stats['errors']+=1
+                    self.errors[key]=(sig,'%s: %s'%(type(exc).__name__,exc));self.stats['errors']+=1;self._completed()
                 try:self._run_jobs(jobs,error)
                 except BaseException:self.abort();raise
             except BaseException:
                 if not self.interrupted:self.abort()
                 raise
             finally:
+                self.stats['parent_cpu_seconds']+=time.process_time()-parent_cpu
                 cleanup_delta=self.stats['cache_write_seconds']+self.stats['shutdown_seconds']-cleanup_before
                 self.stats['check_wall_seconds']+=max(0.,time.perf_counter()-started-cleanup_delta)
 
@@ -552,6 +692,7 @@ class VerificationSession:
     def close(self):
         with self._lock:
             start=time.perf_counter()
+            self._phase('cleanup')
             for name in ('_read_pool','_stat_pool'):
                 pool=getattr(self,name)
                 if pool:pool.shutdown(wait=True,cancel_futures=True);setattr(self,name,None)
@@ -559,6 +700,7 @@ class VerificationSession:
             self._pool=None
             self.stats['shutdown_seconds']+=time.perf_counter()-start
             self.flush_cache()
+            self._stop_heartbeat()
 
     def flush_cache(self):
         with self._lock:
