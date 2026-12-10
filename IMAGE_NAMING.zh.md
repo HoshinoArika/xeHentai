@@ -84,8 +84,8 @@ py xeH.py --rename-existing --check-image-names True --rename-existing-images Tr
 - 只读预览用户真实 SMB 的 61 个画廊/8305 页清单：全部能生成规则，待迁移 8305，最长 75 UTF-8 字节，零命名错误；未解码/重新校验这些实际图片，未执行实际批量迁移，也未联网核对内容。
 - 工作区 image_names_regression.log、image_names_focused.log、image_names_package.log、image_name_acceptance/ 和 IMAGE_NAMES_ACCEPTANCE.json 保存运行证据。用户图片、URL、Cookie、运行清单及预览不提交。
 
-## 下一轮待做：多链接的后台预检查
+## 多链接的后台预检查已实现
 
 用户要求本轮完成后提醒：当前画廊下载时，后台预先识别其他待处理链接的本地画廊、文件存在性及命名规则，让下载与本地检查重叠。目录未找到时立即跳过图片枚举/检查。下一轮还需设计作品 ID 索引与否定结果缓存、受限预检查队列、下载/改名互斥和结果失效、SMB/CPU/内存资源分配、取消恢复以及保持按画廊可读的日志。
 
-这部分调度优化本轮尚未实现；当前完整版 SEQUENTIAL_GALLERIES=True 保留。不能仅打开原生元数据预取就声称已实现跨画廊的安全后台文件预检查。
+后续批次已实现，当前完整版 BACKGROUND_PRECHECK_ENABLED=True、BACKGROUND_PRECHECK_LOOKAHEAD=3，SEQUENTIAL_GALLERIES=True 保留。检查图片及计算命名计划在后台只读完成，修复、迁移与成功确认仍由前台接管。配置、独立日志及现有本地/SMB实测见 [后台预检查说明](BACKGROUND_PRECHECK.zh.md)。
