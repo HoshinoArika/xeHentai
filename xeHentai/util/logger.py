@@ -122,14 +122,27 @@ class Logger(object):
                 message = str(fmt) + (' ' + ' '.join(map(str,args)) if args else '')
             timestamp = datetime.datetime.now(tz_GMT8()).strftime('%Y-%m-%d %H:%M:%S')
             record = '%-4s - [%s] %s' % (level,timestamp,message)
-            try:
-                self.__write(record+'\n')
-                sys.stdout.flush()
-            except IOError:
-                pass
-            encoded=(record+endl).encode('utf-8','replace')
-            for handle in (self.logf,self.mirrorf):
-                if handle:handle.write(encoded);handle.flush()
+            self._write_record(record+'\n')
+
+    def _write_record(self, text):
+        # Caller holds _write_lock so an entire heading is atomic across sinks.
+        text=text.replace('\r\n','\n')
+        try:
+            self.__write(text)
+            sys.stdout.flush()
+        except IOError:
+            pass
+        encoded=text.replace('\n',endl).encode('utf-8','replace')
+        for handle in (self.logf,self.mirrorf):
+            if handle:handle.write(encoded);handle.flush()
+
+    def gallery_heading(self, index, total, url):
+        # Keep the full launcher's original visual spacing in pooled batches.
+        border='='*60
+        text='\n\n%s\n[DOWNLOAD %d/%d]\n\n%s\n\n%s\n\n' % (
+            border,index,total,url,border)
+        with self._write_lock:
+            self._write_record(text)
 
     def _emit(self, level, color, fmt, *args, **kwargs):
         with self._write_lock:

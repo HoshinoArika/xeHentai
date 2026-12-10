@@ -36,6 +36,58 @@ class RuntimeLoggingTests(unittest.TestCase):
                 self.assertIn('first message',path.read_text(encoding='utf-8').splitlines()[0])
                 logger.cleanup()
 
+    def test_gallery_headings_keep_spacing_in_console_and_both_live_logs(self):
+        with tempfile.TemporaryDirectory() as value,patch('sys.stdout',io.StringIO()) as output:
+            primary=Path(value)/'task.log';mirror=Path(value)/'script.log'
+            logger=Logger();logger.set_logfile(primary);logger.set_mirror(mirror)
+            try:
+                logger.info('previous gallery finished')
+                for index in (1,2):
+                    url='https://exhentai.org/g/%d/abcdef1234/'%index
+                    logger.gallery_heading(index,2,url)
+                    logger.warning('task warning %d',index)
+                    logger.error('task error %d',index)
+                console=output.getvalue()
+                self.assertEqual(primary.read_text(encoding='utf-8'),console)
+                self.assertEqual(mirror.read_text(encoding='utf-8'),console)
+                for index in (1,2):
+                    block='\n\n'+'='*60+'\n[DOWNLOAD %d/2]\n\n'%index
+                    block+='https://exhentai.org/g/%d/abcdef1234/\n\n'%index+'='*60+'\n\n'
+                    self.assertEqual(console.count(block),1)
+                self.assertIn('WARN -',console);self.assertIn('ERROR -',console)
+            finally:logger.cleanup()
+
+    def test_gallery_heading_cannot_interleave_with_worker_records(self):
+        entered=Event()
+        class SlowConsole(io.StringIO):
+            def write(self,text):
+                result=super().write(text)
+                if '[DOWNLOAD ' in text:
+                    entered.set();time.sleep(.03)
+                return result
+        with tempfile.TemporaryDirectory() as value,patch('sys.stdout',SlowConsole()) as output:
+            path=Path(value)/'task.log';logger=Logger();logger.set_logfile(path)
+            try:
+                heading=Thread(target=lambda:logger.gallery_heading(1,2,'https://example.test/gallery'))
+                worker=Thread(target=lambda:(entered.wait(1),logger.info('worker message')))
+                heading.start();worker.start();heading.join();worker.join()
+                console=output.getvalue()
+                self.assertEqual(path.read_text(encoding='utf-8'),console)
+                self.assertTrue(console.startswith('\n\n'+'='*60+'\n[DOWNLOAD 1/2]'))
+                self.assertIn('='*60+'\n\nINFO',console)
+                self.assertEqual(console.count('worker message'),1)
+            finally:logger.cleanup()
+
+    def test_multiline_windows_messages_do_not_double_carriage_returns(self):
+        with tempfile.TemporaryDirectory() as value,patch('sys.stdout',io.StringIO()) as output:
+            path=Path(value)/'task.log';logger=Logger();logger.set_logfile(path)
+            try:
+                logger.error('first\r\nsecond\nthird')
+                self.assertNotIn(b'\r\r\n',path.read_bytes())
+                self.assertEqual(path.read_text(encoding='utf-8'),output.getvalue())
+                self.assertEqual(len(output.getvalue().splitlines()),3)
+            finally:logger.cleanup()
+
     def test_live_file_flushes_without_cleanup(self):
         with tempfile.TemporaryDirectory() as value,patch('sys.stdout',io.StringIO()):
             path=Path(value)/'run.log';logger=Logger();logger.set_logfile(path)
