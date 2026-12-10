@@ -8,10 +8,9 @@ from string import Formatter
 from threading import RLock
 import unicodedata
 
-DEFAULTS = dict(gallery_name='{title}', gallery_name_conflict='error',
-    name_list_separator='、', name_max_values=0, name_aliases_file=None,
-    name_truncate=False, name_truncate_mode='prefix', dir_name_max_utf8_bytes=240,
-    file_name_max_utf8_bytes=240, path_max_utf16_units=240)
+from .configuration import defaults as config_defaults
+_NAMING_KEYS=('gallery_name','gallery_name_conflict','name_list_separator','name_max_values','name_aliases_file','name_truncate','name_truncate_mode','dir_name_max_utf8_bytes','file_name_max_utf8_bytes','path_max_utf16_units')
+DEFAULTS={key:config_defaults()[key] for key in _NAMING_KEYS}
 CATEGORIES = {'doujinshi':'DJ', 'manga':'MG', 'artist cg':'ACG', 'game cg':'GCG',
     'misc':'MISC', 'non-h':'NH', 'western':'WEST', 'image set':'SET',
     'cosplay':'COS', 'asian porn':'ASIAN'}

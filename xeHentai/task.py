@@ -290,7 +290,11 @@ class Task(object):
         # create a femp file first
         # we don't need _f_lock because this will not be in a sequence
         # and we can't do that otherwise we are breaking the multi threading
-        fd_tmp, fn_tmp = tempfile.mkstemp(prefix="xehentai-")
+        work = self.config.get("run_directory")
+        if work:
+            work = os.path.join(work, "work")
+            os.makedirs(work, exist_ok=True)
+        fd_tmp, fn_tmp = tempfile.mkstemp(prefix="xehentai-", dir=work)
         os.close(fd_tmp)
         try:
             with open(fn_tmp, "wb") as f:
@@ -298,12 +302,13 @@ class Task(object):
                     if self._monitor._exit(None):
                         raise DownloadAbortedException()
                     f.write(binary)
-        except DownloadAbortedException as ex:
+        except BaseException as ex:
             try:
                 os.unlink(fn_tmp)
-            except:
+            except OSError:
                 pass
-            return
+            if isinstance(ex, DownloadAbortedException):return
+            raise
 
         self._f_lock.acquire()
         try:

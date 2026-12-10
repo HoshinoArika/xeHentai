@@ -151,6 +151,8 @@ def scan(task):
             item = good[key]
             target = task.config.get('image_format', 'original')
             expected = {'jpg': 'JPEG', 'png': 'PNG', 'webp': 'WEBP'}.get(target)
+            if target=='original' and item.get('original_retention')=='discarded' and item.get('conversion',{}).get('target') not in (None,'original'):
+                raise ValueError('original encoding was not retained; restore requires the source again')
             restore_original = target == 'original' and item.get('original') and item.get('conversion', {}).get('target') not in (None, 'original')
             quality_changed = target == 'jpg' and item.get('conversion', {}).get('target') == 'jpg' and item.get('conversion', {}).get('quality') != task.config.get('image_quality', 95)
             converted = bool((expected and item['format'] != expected) or restore_original or quality_changed)
@@ -215,6 +217,7 @@ def rename_original(folder, data, key, item, options=None):
             destination = folder / file_name(original_name,folder,options,collision='-%06d-%d' % (int(key),counter))
             counter += 1
         os.replace(folder / item['file'], destination)
+        if item.get('original_retention')=='same-as-final':item['original']=destination.name
         item['file'] = destination.name
 
 
@@ -259,6 +262,11 @@ def materialize(task, source, fid, source_name):
 
 
 def finish(task):
+    with task._f_lock:
+        return _finish(task)
+
+
+def _finish(task):
     task.log_stage('final','4/4 最终完整性校验')
     folder = Path(task.get_fpath())
     session = get_session(task)
@@ -291,9 +299,19 @@ def finish(task):
                source_errors=source_errors,
                checked_at=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
                verification=session.summary())
-    write_report(task.config['dir'], [row], merge=True)
     if source_errors:
+        write_report(task.config['dir'], [row], merge=True,options=task.config)
         raise ValueError('retained originals failed validation: %s' % source_errors)
+    if task.config.get('cleanup_temp_after_success',False):
+        from .gallery_cleanup import clean
+        try:row['cleanup']=clean(folder,task._verification,good,task.config,session,task.logger)
+        except InterruptedError:raise
+        except Exception as exc:
+            row['cleanup']=dict(status='warning',error=str(exc))
+            task.logger.warning('图片已验证，临时清理未完成：%s；不会重新下载有效图片。',exc)
+    task._verification['last_verification']={key:row[key] for key in ('status','checked_at','total','valid','errors','source_errors')}
+    atomic_json(folder/MANIFEST,task._verification)
+    write_report(task.config['dir'], [row], merge=True,options=task.config)
     task.logger.info('Verified %s: %d/%d pages; selected range complete; %s; %.2fs active' %
                      (task.gid, len(good), task.meta['total'],session.options['level'],session.summary()['active_seconds']))
     getattr(task.logger,'detail',task.logger.info)('Verification: %s; %d logical CPUs; %d file checks, %d cache hits, %d resumed; %.2fs' %
@@ -312,11 +330,13 @@ def finish(task):
     return []
 
 
-def write_report(root, results, merge=False):
+def write_report(root, results, merge=False, options=None):
     """Serialize existing results only. This function never opens an image."""
     import html
     from .integrity import _json_write_lock
-    root = Path(root)
+    from .run_history import report_root,failed_path
+    source_root=root
+    root = report_root(root,options)
     with _json_write_lock:
         if merge:
             try:
@@ -329,7 +349,7 @@ def write_report(root, results, merge=False):
         atomic_json(root / 'check_report.json', results)
         (root / 'check_report.html').write_text('<meta charset="utf-8"><p>每条记录按 checked_at 标识实际检查时间；下载模式仅更新当前画廊。</p><pre>' +
             html.escape(json.dumps(results, ensure_ascii=False, indent=2)) + '</pre>', encoding='utf-8')
-        (root / 'failed_urls.txt').write_text(''.join(row['url'] + '\n' for row in results
+        failed_path(source_root,options).write_text(''.join(row['url'] + '\n' for row in results
             if row.get('url') and row['status'] not in ('passed', 'partial')), encoding='utf-8')
     return results
 
@@ -400,6 +420,8 @@ def check_directory(root, options=None, progress=None):
                 data = json.loads(path.read_text(encoding='utf-8'))
                 manifests.append((path, data))
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
+        if (options or {}).get('run_directory'):
+            session.attach_gallery_caches([path.parent for path,data in manifests])
         # Batch all galleries into a single bounded pool; do not start a pool per gallery.
         jobs = []
         from .integrity import manifest_files
@@ -450,14 +472,27 @@ def check_directory(root, options=None, progress=None):
             try: results.append(_zip_result(path, session))
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
         summary = session.summary()
+    if (options or {}).get('run_directory') and not (options or {}).get('keep_check_cache_after_success'):
+        # A normally completed full run must not turn into an indefinite resume cache.
+        for path,data in manifests:
+            try:(path.parent/'.xeh-check-cache.json').unlink(missing_ok=True)
+            except OSError:pass
     # Pool shutdown and history writing are included in the final elapsed time.
     summary = session.summary()
     for row in results:
         row['checked_at'] = __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
         row['check_scope'] = 'final-and-original' if session.options['originals'] else 'final-images'
         row['check_level'] = session.options['level']
-    write_report(root, results)
-    atomic_json(root / 'check_timing.json', summary)
+    if (options or {}).get('run_directory'):
+        by_id={row.get('gid'):row for row in results if row.get('gid')}
+        for path,data in manifests:
+            row=by_id.get(str(data.get('gid')))
+            if row:
+                data['last_verification']={key:row[key] for key in ('status','checked_at','total','valid','errors','source_errors','check_level','check_scope') if key in row}
+                atomic_json(path,data)
+    write_report(root, results, options=options)
+    from .run_history import report_root
+    atomic_json(report_root(root,options) / 'check_timing.json', summary)
     if progress:
         progress('Verification complete: %d checks, %d resumed, %d quick reuse; %.2fs wall; %.2fs cumulative worker CPU' %
                  (summary['checked'], summary['resumed'], summary['quick_reused'], summary['elapsed_seconds'], summary['worker_cpu_seconds']))

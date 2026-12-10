@@ -27,16 +27,10 @@ if PY3K:
 else:
     from Queue import Queue, Empty
 
-from . import config as default_config
-sys.path.insert(1, FILEPATH)
-try:
-    import config
-except ImportError:
-    config = default_config
-sys.path.pop(1)
+from . import configuration as config_loader
 
 class xeHentai(object):
-    def __init__(self):
+    def __init__(self, configuration=None):
         self.verstr = "%.3f%s" % (__version__, '-dev' if DEVELOPMENT else "")
         if VERSION_UPDATE:
             self.verstr = "%s-%s(%s)" % (self.verstr, VERSION_UPDATE[:7], VERSION_UPDATE_LOADER)
@@ -50,9 +44,7 @@ class xeHentai(object):
         self.last_task_guid = None
         self._all_tasks = {} # for saving states
         self._all_threads = [[] for i in range(20)]
-        self.cfg = {k:v for k,v in default_config.__dict__.items() if not k.startswith("_")}
-        # note that ignored_errors are overwritten using val from custom config
-        self.cfg.update({k:v for k,v in config.__dict__.items() if not k.startswith("_")})
+        self.cfg = config_loader.load()[0] if configuration is None else config_loader.resolve(configuration)
         self.proxy = None
         self.cookies = {"nw": "1"}
         self.headers = {
@@ -78,13 +70,13 @@ class xeHentai(object):
         image_name_settings(dict(self.cfg, **updates))
         from .precheck import settings as precheck_settings
         precheck_settings(dict(self.cfg, **updates))
+        config_loader.validate(dict(self.cfg, **updates))
         self.cfg.update(updates)
         # merge ignored errors list
         if 'ignored_errors' in cfg_dict and cfg_dict['ignored_errors']:
             self.cfg['ignored_errors'] = list(set(self.cfg['ignored_errors'] + cfg_dict['ignored_errors']))
         self.logger.set_level(logger.Logger.WARNING - self.cfg['log_verbose'])
-        self.logger.verbose("cfg %s" % {k: ('<redacted>' if k in ('cookie', 'key', 'rpc_secret') else v)
-                                            for k, v in self.cfg.items()})
+        self.logger.verbose("cfg %s" % config_loader.redact(self.cfg))
         if cfg_dict.get('proxy'):
             if not self.proxy: # else we keep it None
                 self.proxy = proxy.Pool()
@@ -114,15 +106,17 @@ class xeHentai(object):
         return ERR_NO_ERROR, ""
 
     def _get_httpreq(self, proxy_policy):
-        request = HttpReq(self.headers, logger=self.logger, proxy=self.proxy, proxy_policy=proxy_policy)
+        request = HttpReq(self.headers, logger=self.logger, proxy=self.proxy, proxy_policy=proxy_policy, retry=self.cfg["request_retries"], timeout=self.cfg["metadata_timeout_seconds"])
         request._exit = lambda unused: self._exit >= XEH_STATE_FULL_EXIT
+        if self.cfg.get("run_directory"):
+            request.debug_path=os.path.join(self.cfg["run_directory"],"debug.htm")
         return request
 
     def _get_httpworker(self, tid, task_q, flt, suc, fail, keep_alive, proxy_policy, timeout, stream_mode, lowspeed_threshold, task_logger=None):
         worker = HttpWorker(tid, task_q, flt, suc, fail,
             headers = self.headers, proxy = self.proxy, logger = task_logger or self.logger,
             keep_alive = keep_alive, proxy_policy = proxy_policy, timeout = timeout, stream_mode = stream_mode,
-            lowspeed_threshold = lowspeed_threshold)
+            lowspeed_threshold = lowspeed_threshold, retry=self.cfg["worker_request_retries"])
         worker._exit=lambda unused:self._exit >= XEH_STATE_FULL_EXIT
         return worker
 
@@ -130,6 +124,9 @@ class xeHentai(object):
         url = url.strip()
         cfg = {k:v for k, v in self.cfg.items() if k in (
             "dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
+            "run_directory", "launcher_joined", "runtime_enabled", "cleanup_temp_after_success", "original_backup_policy", "keep_check_cache_after_success",
+            "verify_auto_parallel_core_limit", "verify_auto_io_thread_limit", "verify_progress_interval_seconds", "verify_checkpoint_interval_seconds",
+            "background_metadata_ttl_seconds", "background_request_retries", "background_timeout_seconds",
             "image_name_mode", "image_index_width", "check_image_names", "rename_existing_images",
             "proxy_image", "proxy_image_only", "ignored_errors", "low_speed_threshold",
             "gallery_name", "gallery_name_conflict", "name_list_separator", "name_max_values", "name_aliases_file",
@@ -532,7 +529,8 @@ class xeHentai(object):
                 p.join()
 
     def save_session(self):
-        with open("h.json", "w") as f:
+        target=self.cfg.get("session_path") or "h.json"
+        with open(target, "w") as f:
             try:
                 f.write(json.dumps({
                     'tasks':{} if not self.cfg['save_tasks'] else
@@ -544,8 +542,9 @@ class xeHentai(object):
         return ERR_NO_ERROR, None
 
     def load_session(self):
-        if os.path.exists("h.json"):
-            with open("h.json") as f:
+        target=self.cfg.get("session_path") or "h.json"
+        if os.path.exists(target):
+            with open(target) as f:
                 try:
                     j = json.loads(f.read())
                 except Exception as ex:

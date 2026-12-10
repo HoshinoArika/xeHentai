@@ -121,7 +121,7 @@ def flt_pageurl(r, suc, fail):
         r.text)
     if not picpage:
         try:
-            with open("debug.htm", "w") as f:
+            with open(getattr(r,"_xeh_debug_path","debug.htm"), "w", encoding="utf-8") as f:
                 f.write(r.text)
         except Exception:
             pass

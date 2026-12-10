@@ -41,3 +41,9 @@ dist/
 failed_urls.txt
 url.txt
 debug.htm
+
+# Bounded local runtime and launcher configuration bridge
+runtime/
+.xeh-launcher-*.env
+
+.xeh.lock

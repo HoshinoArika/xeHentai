@@ -140,6 +140,7 @@ class HttpReq(object):
                 r._real_url = url_history[-1]
 
                 r.iter_content_cb = stream_cb
+                r._xeh_debug_path=getattr(self,"debug_path","debug.htm")
 
                 return _filter(r, suc, fail)
             retry += 1

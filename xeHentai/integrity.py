@@ -86,6 +86,7 @@ def staging_directory(folder, prefix='.convert-'):
         try:
             if candidate.resolve().parent != folder.resolve() or candidate.is_symlink():
                 raise ValueError('staging directory escapes destination')
+            if prefix==".convert-":atomic_json(candidate/".xeh-stage.json",dict(format="xeHentai-stage-v1",files=[],pages=[]))
             yield str(candidate)
         finally:
             if candidate.resolve().parent != folder.resolve() or candidate.is_symlink():
@@ -93,6 +94,7 @@ def staging_directory(folder, prefix='.convert-'):
             shutil.rmtree(candidate)
     else:
         with temporary as name:
+            if prefix==".convert-":atomic_json(Path(name)/".xeh-stage.json",dict(format="xeHentai-stage-v1",files=[],pages=[]))
             yield name
 
 
@@ -231,6 +233,13 @@ def store_image(source, folder, page, target='original', quality=95, inspector=N
     folder.mkdir(parents=True, exist_ok=True)
     output = folder / ('%06d.%s' % (page, suffix))
     tmp = output.with_name(output.name + '.tmp')
+    marker=folder/'.xeh-stage.json'
+    if marker.is_file():
+        stage=json.loads(marker.read_text(encoding='utf-8'))
+        if stage.get('format')=='xeHentai-stage-v1':
+            stage['files']=sorted(set(stage.get('files',[]))|{output.name,tmp.name})
+            stage['pages']=sorted(set(stage.get('pages',[]))|{str(page)})
+            atomic_json(marker,stage)
     try:
         if info['format'] == expected:
             tmp.write_bytes(Path(source).read_bytes())
@@ -331,7 +340,7 @@ def archive_gallery(folder, manifest, inspector=None):
         archive.write(folder / MANIFEST, MANIFEST)
         for item in good.values():
             archive.write(local_path(folder, item['file']), item['file'])
-            if item.get('original') and local_path(folder, item['original']).is_file():
+            if item.get('original') and item['original']!=item['file'] and local_path(folder, item['original']).is_file():
                 archive.write(local_path(folder, item['original']), item['original'])
     with zipfile.ZipFile(tmp) as archive:
         if archive.testzip():

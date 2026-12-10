@@ -15,16 +15,30 @@ from .const import *
 from .const import __version__
 from .util import logger
 
-from . import config as default_config
-sys.path.insert(1, FILEPATH)
-try:
-    import config
-except ImportError:
-    config = default_config
-sys.path.pop(1)
+from . import configuration as config_loader
 
 def start():
-    opt = parse_opt()
+    opt=parse_opt()
+    if opt.show_config:
+        import json
+        print(json.dumps(dict(config=config_loader.grouped(config_loader.redact(vars(opt))),sources=opt._config_origins,file=opt.config_file),ensure_ascii=False,indent=2))
+        return
+    if opt.prepare_launcher:
+        from .run_history import prepare_launcher
+        prepare_launcher(vars(opt),opt.prepare_launcher)
+        return
+    if opt.finish_launcher:
+        from .run_history import finish_launcher
+        finish_launcher(vars(opt),opt.finish_launcher,opt.run_exit_code)
+        return
+    preview=opt.preview_names or opt.preview_image_names or opt.replay_log or (opt.cleanup_existing and opt.dry_run)
+    if preview:return _start(opt)
+    from .run_history import operation
+    name='cleanup' if opt.cleanup_existing else ('check' if opt.check_only else ('rename' if opt.rename_existing else 'download'))
+    with operation(vars(opt),name):return _start(opt)
+
+
+def _start(opt):
     if getattr(opt,'replay_log',None):
         log=logger.Logger()
         try:log.replay_diagnostics(opt.replay_log)
@@ -32,6 +46,28 @@ def start():
             log.error('Cannot read historical log: %s',exc)
             sys.exit(1)
         return
+    if opt.cleanup_existing:
+        from .gallery_cleanup import cleanup_existing
+        from .run_history import report_root
+        from .verification import write_report
+        from .integrity import output_lock
+        from pathlib import Path
+        import json
+        log=logger.Logger()
+        if not opt.dry_run:log.set_logfile(opt.log_path)
+        try:
+            with output_lock(Path(opt.dir)):
+                if not opt.dry_run:
+                    from .legacy_records import collect
+                    collect(opt.dir,vars(opt))
+                rows=cleanup_existing(opt.dir,vars(opt),log,set(opt.gallery_id or []),opt.dry_run)
+            if not opt.dry_run:write_report(opt.dir,rows,options=vars(opt))
+        except (KeyboardInterrupt,InterruptedError):
+            log.warning('清理已取消；画廊中的清理记录和校验进度保留，下次可恢复。')
+            sys.exit(130)
+        finally:log.cleanup()
+        print(json.dumps(rows,ensure_ascii=False,indent=2))
+        sys.exit(0 if rows and all(row['status'] in ('passed','partial') for row in rows) else 1)
     if opt.preview_image_names or opt.rename_existing:
         from .image_names import preview_directory, migrate_directory
         from .integrity import output_lock
@@ -59,15 +95,20 @@ def start():
         from .verification import check_directory
         from .integrity import output_lock
         from pathlib import Path
+        log=logger.Logger()
+        log.set_logfile(opt.log_path)
         try:
             with output_lock(Path(opt.dir)):
-                results = check_directory(opt.dir, vars(opt), lambda message: print(message, flush=True))
+                from .legacy_records import collect
+                collect(opt.dir,vars(opt))
+                results = check_directory(opt.dir, vars(opt), log.info)
         except KeyboardInterrupt:
             print('Verification interrupted; completed results checkpointed for resume.', flush=True)
             sys.exit(130)
+        finally:log.cleanup()
         print(__import__('json').dumps(results, ensure_ascii=False, indent=2))
         sys.exit(0 if results and all(r['status'] == 'passed' for r in results) else 1)
-    xeH = xeHentai()
+    xeH = xeHentai(configuration=vars(opt))
     if opt.auto_update != "off":
         check_update(xeH.logger, {
             "auto_update": opt.auto_update,
@@ -102,6 +143,8 @@ def main(xeH, opt):
     from .integrity import output_lock
     from pathlib import Path
     with output_lock(Path(opt.dir)):
+        from .legacy_records import collect
+        collect(opt.dir,vars(opt))
         return _main(xeH, opt)
 
 
@@ -156,8 +199,9 @@ def _write_task_outcome(xeH,opt,interrupted):
             error='Task interrupted; rerun to resume' if user_cancel and t.state!=TASK_STATE_FAILED else 'Task did not finish; consult task log',
             errors=getattr(t,'_verification',{}).get('errors',{}),
             source_errors=getattr(t,'_verification',{}).get('source_errors',{})) for t in failed]
-        if rows:write_report(opt.dir,rows,merge=True)
-    with open(os.path.join(opt.dir,'failed_urls.txt'),'w',encoding='utf-8') as stream:
+        if rows:write_report(opt.dir,rows,merge=True,options=vars(opt))
+    from .run_history import failed_path
+    with failed_path(opt.dir,vars(opt)).open('w',encoding='utf-8') as stream:
         stream.write(''.join(t.url+'\n' for t in failed))
     _write_batch_result(xeH,opt,interrupted)
     return failed
@@ -262,8 +306,19 @@ def _parse_bool(value):
 
 
 def parse_opt():
-    _def = {k:v for k,v in default_config.__dict__.items() if not k.startswith("_")}
-    _def.update({k:v for k,v in config.__dict__.items() if not k.startswith("_")})
+    bootstrap=argparse.ArgumentParser(add_help=False)
+    bootstrap.add_argument('--config',dest='config_file')
+    bootstrap.add_argument('--run-directory')
+    bootstrap.add_argument('--finish-launcher')
+    preliminary,_=bootstrap.parse_known_args()
+    display_only=any(arg in ('-h','--help','--version','--replay-log') or arg.startswith('--replay-log=') for arg in sys.argv[1:])
+    try:
+        if not display_only and (preliminary.run_directory or preliminary.finish_launcher):
+            from .run_history import load_snapshot
+            _def,origins,selected=load_snapshot(preliminary.run_directory or preliminary.finish_launcher)
+        else:
+            _def,origins,selected=config_loader.load(None if display_only else preliminary.config_file,discover=not display_only)
+    except (ValueError,OSError,SyntaxError) as exc:bootstrap.error(str(exc))
     if not PY3K:
         for k in ('dir', 'log_path'):
             _def[k] = _def[k].decode('utf-8')
@@ -336,54 +391,81 @@ def parse_opt():
                         version = '%s v%.3f%s' % (SCRIPT_NAME, __version__, '-dev' if DEVELOPMENT else ""),
                         help = i18n.XEH_OPT_version)
     parser.add_argument('--urls-file', help='Read additional URLs, one per line')
+    parser.add_argument('--no-urls-file',dest='urls_file',action='store_const',const=None,help='Ignore configured URL list; use explicit URLs only')
     parser.add_argument('--cookie-file', help='Read cookie locally without putting it on command line')
     parser.add_argument('--image-name-mode', choices=('page','original','id-index-original'),default=_def.get('image_name_mode'),help='Explicit mode overrides --rename-ori; omitted preserves original behavior')
-    parser.add_argument('--image-index-width',type=int,default=_def.get('image_index_width',6))
-    parser.add_argument('--check-image-names',type=_parse_bool,default=_def.get('check_image_names',False),help='Inspect existing mapped filenames before download; default false')
-    parser.add_argument('--rename-existing-images',type=_parse_bool,default=_def.get('rename_existing_images',True),help='Migrate valid existing files when filename inspection is enabled; default true')
+    parser.add_argument('--image-index-width',type=int,default=_def['image_index_width'])
+    parser.add_argument('--check-image-names',type=_parse_bool,default=_def['check_image_names'],help='Inspect existing mapped filenames before download; default false')
+    parser.add_argument('--rename-existing-images',type=_parse_bool,default=_def['rename_existing_images'],help='Migrate valid existing files when filename inspection is enabled; default true')
     offline_names=parser.add_mutually_exclusive_group()
     offline_names.add_argument('--preview-image-names',action='store_true',help='Offline filename plan from manifests; no image reads or changes')
     offline_names.add_argument('--rename-existing',action='store_true',help='Offline validate and migrate mapped images; requires --check-image-names True')
-    parser.add_argument('--verify-images', type=_parse_bool, default=_def.get('verify_images', True))
-    parser.add_argument('--image-format', choices=('original', 'jpg', 'png', 'webp'), default=_def.get('image_format', 'original'))
-    parser.add_argument('--image-quality', type=int, choices=range(1, 101), default=_def.get('image_quality', 95))
+    parser.add_argument('--verify-images', type=_parse_bool, default=_def['verify_images'])
+    parser.add_argument('--image-format', choices=('original', 'jpg', 'png', 'webp'), default=_def['image_format'])
+    parser.add_argument('--image-quality', type=int, choices=range(1, 101), default=_def['image_quality'])
     parser.add_argument('--check-only', action='store_true', help='Offline validation; no network requests')
-    parser.add_argument('--verify-mode', choices=('serial', 'parallel'), default=_def.get('verify_mode', 'serial'))
+    parser.add_argument('--verify-mode', choices=('serial', 'parallel'), default=_def['verify_mode'])
     parser.add_argument('--verify-cores', type=int, default=_def.get('verify_cores'))
     parser.add_argument('--verify-cpu-list', default=_def.get('verify_cpu_list'), help='Logical CPU IDs, e.g. 0,2,4,6')
-    parser.add_argument('--verify-level', choices=('full', 'hash', 'quick'), default=_def.get('verify_level', 'full'))
+    parser.add_argument('--verify-level', choices=('full', 'hash', 'quick'), default=_def['verify_level'])
     parser.add_argument('--verify-io-threads',type=int,default=_def.get('verify_io_threads'))
-    parser.add_argument('--verify-prefetch-mib',type=int,default=_def.get('verify_prefetch_mib',512),
+    parser.add_argument('--verify-prefetch-mib',type=int,default=_def['verify_prefetch_mib'],
         help='In-flight compressed image RAM budget in MiB (1..4096); default 512; not total process memory')
-    parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def.get('verify_pipeline',True))
+    parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def['verify_pipeline'])
     parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
-    parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def.get('log_console_details',False))
-    parser.add_argument('--background-precheck-enabled',type=_parse_bool,default=_def.get('background_precheck_enabled',False))
-    parser.add_argument('--background-precheck-lookahead',type=int,default=_def.get('background_precheck_lookahead',3))
+    parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def['log_console_details'])
+    parser.add_argument('--background-precheck-enabled',type=_parse_bool,default=_def['background_precheck_enabled'])
+    parser.add_argument('--background-precheck-lookahead',type=int,default=_def['background_precheck_lookahead'])
     parser.add_argument('--background-precheck-log',default=_def.get('background_precheck_log'),help='Separate background log; never foreground/mirror log')
-    parser.add_argument('--sequential-galleries',type=_parse_bool,default=_def.get('sequential_galleries',False))
+    parser.add_argument('--sequential-galleries',type=_parse_bool,default=_def['sequential_galleries'])
     parser.add_argument('--replay-log',help='Replay historical WARN/ERROR with original timestamps and native terminal colors; no download')
     parser.add_argument('--batch-progress',action='store_true',help='Per-URL progress in a single original-entry process')
     parser.add_argument('--batch-result-file',help='Atomic batch summary for the full launcher')
-    parser.add_argument('--verify-originals', type=_parse_bool, default=_def.get('verify_originals', False))
+    parser.add_argument('--verify-originals', type=_parse_bool, default=_def['verify_originals'])
     from .naming import DEFAULTS as naming_defaults
-    parser.add_argument('--gallery-name', default=_def.get('gallery_name', naming_defaults['gallery_name']),
+    parser.add_argument('--gallery-name', default=_def['gallery_name'],
                         help='Gallery folder template; default: {title}')
-    parser.add_argument('--gallery-name-conflict', choices=('error','suffix-id'), default=_def.get('gallery_name_conflict','error'))
-    parser.add_argument('--name-list-separator', default=_def.get('name_list_separator','、'))
-    parser.add_argument('--name-max-values', type=int, default=_def.get('name_max_values',0))
+    parser.add_argument('--gallery-name-conflict', choices=('error','suffix-id'), default=_def['gallery_name_conflict'])
+    parser.add_argument('--name-list-separator', default=_def['name_list_separator'])
+    parser.add_argument('--name-max-values', type=int, default=_def['name_max_values'])
     parser.add_argument('--name-aliases-file', default=_def.get('name_aliases_file'))
-    parser.add_argument('--name-truncate', type=_parse_bool, default=_def.get('name_truncate',False))
-    parser.add_argument('--name-truncate-mode', choices=('prefix','keep-id'), default=_def.get('name_truncate_mode','prefix'))
-    parser.add_argument('--dir-name-max-utf8-bytes', type=int, default=_def.get('dir_name_max_utf8_bytes',240))
-    parser.add_argument('--file-name-max-utf8-bytes', type=int, default=_def.get('file_name_max_utf8_bytes',240))
-    parser.add_argument('--path-max-utf16-units', type=int, default=_def.get('path_max_utf16_units',240))
+    parser.add_argument('--name-truncate', type=_parse_bool, default=_def['name_truncate'])
+    parser.add_argument('--name-truncate-mode', choices=('prefix','keep-id'), default=_def['name_truncate_mode'])
+    parser.add_argument('--dir-name-max-utf8-bytes', type=int, default=_def['dir_name_max_utf8_bytes'])
+    parser.add_argument('--file-name-max-utf8-bytes', type=int, default=_def['file_name_max_utf8_bytes'])
+    parser.add_argument('--path-max-utf16-units', type=int, default=_def['path_max_utf16_units'])
     parser.add_argument('--preview-names', action='store_true', help='Offline naming preview of existing manifests; no image reads')
+    parser.add_argument('--config',dest='config_file')
+    parser.add_argument('--show-config',action='store_true',help='Print effective grouped configuration and source; no cookies/network/output writes')
+    parser.add_argument('--runtime-enabled',type=_parse_bool)
+    parser.add_argument('--runtime-dir')
+    parser.add_argument('--keep-recent-runs',dest='log_keep_recent_runs',type=int)
+    parser.add_argument('--clean-temp-after-success',dest='cleanup_temp_after_success',type=_parse_bool)
+    parser.add_argument('--original-backup-policy',choices=('always','converted-only','never'))
+    parser.add_argument('--cleanup-existing',action='store_true',help='Offline full validation and manifest-owned temporary cleanup')
+    parser.add_argument('--gallery-id',action='append',help='Limit offline cleanup to these gallery IDs')
+    parser.add_argument('--dry-run',action='store_true',help='Preview cleanup; no gallery/image/cache writes')
+    parser.add_argument('--prepare-launcher',metavar='BRIDGE',help=argparse.SUPPRESS)
+    parser.add_argument('--finish-launcher',metavar='RUN_DIR',help=argparse.SUPPRESS)
+    parser.add_argument('--run-directory',help=argparse.SUPPRESS)
+    parser.add_argument('--run-exit-code',type=int,default=0,help=argparse.SUPPRESS)
+    parser.set_defaults(**_def)
+    if any(arg.split('=',1)[0] in ('-p','--proxy') for arg in sys.argv[1:]):parser.set_defaults(proxy=[])
     args = parser.parse_args()
+    args.config_file=selected
+    args._config_origins=origins
+    args.log_verbose=args.verbose
+    if isinstance(args.download_range,str):
+        try:args.download_range=_parse_range(args.download_range)
+        except argparse.ArgumentTypeError as exc:parser.error(str(exc))
+    args.dir=os.path.abspath(args.dir)
+    for action in parser._actions:
+        if any(arg.split('=',1)[0] in action.option_strings for arg in sys.argv[1:]):origins[action.dest]='command-line'
     if args.replay_log:
         return args  # Historical display must not read Cookie/URL files or validate download settings.
     from .check_engine import settings
     try:
+        config_loader.validate(vars(args))
         settings(vars(args))
         from .naming import settings as naming_settings
         naming_settings(vars(args))
@@ -393,14 +475,14 @@ def parse_opt():
         precheck_settings(vars(args))
         if args.rename_existing and not args.check_image_names:
             raise ValueError("--rename-existing requires --check-image-names True")
-        if (args.rename_existing or args.preview_image_names) and (args.check_only or args.preview_names):
+        if (args.rename_existing or args.preview_image_names or args.cleanup_existing) and (args.check_only or args.preview_names):
             raise ValueError("select only one offline operation")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    if args.cookie_file and not args.cookie and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing:
+    if args.cookie_file and not args.cookie and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing and not args.cleanup_existing and not args.show_config and not args.prepare_launcher and not args.finish_launcher:
         with open(args.cookie_file, encoding='utf-8-sig') as f:
             args.cookie = f.read().strip()
-    if args.urls_file and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing:
+    if args.urls_file and not args.check_only and not args.preview_names and not args.preview_image_names and not args.rename_existing and not args.cleanup_existing and not args.show_config and not args.prepare_launcher and not args.finish_launcher:
         with open(args.urls_file, encoding='utf-8-sig') as f:
             args.urls.extend(line.strip() for line in f if line.strip() and not line.lstrip().startswith('#'))
 

@@ -20,11 +20,13 @@ from .util.logger import Logger
 
 
 def settings(options):
-    enabled=options.get('background_precheck_enabled',False)
-    ahead=options.get('background_precheck_lookahead',3)
+    from .configuration import resolve
+    options=resolve(options)
+    enabled=options['background_precheck_enabled']
+    ahead=options['background_precheck_lookahead']
     if type(enabled) is not bool:raise ValueError('background-precheck-enabled must be a boolean')
     if type(ahead) is not int or not 1<=ahead<=32:raise ValueError('background-precheck-lookahead must be 1..32')
-    target=options.get('background_precheck_log') or str(Path(options.get('log_path','eh.log')).with_name('background_precheck.log'))
+    target=options.get('background_precheck_log') or str(Path(options['log_path']).with_name('background_precheck.log'))
     if enabled:
         target=Path(target).resolve()
         for key in ('log_path','log_mirror'):
@@ -54,6 +56,8 @@ def read_manifest(folder, meta):
 
 
 def inspect_local(folder, meta, options, session, log):
+    from .configuration import resolve
+    options=resolve(options)
     data,stamp=read_manifest(folder,meta)
     if (folder/image_names.JOURNAL).exists():
         return dict(status='pending-rename-recovery',manifest=stamp,valid=0,errors={})
@@ -63,7 +67,7 @@ def inspect_local(folder, meta, options, session, log):
         session.check_many([(local_path(folder,item['original']),_original_baseline(item))
                             for item in good.values() if item.get('original')])
     pending=0
-    if options.get('check_image_names',False):
+    if options['check_image_names']:
         pending=sum(row['changed'] for row in image_names.plan(folder,data,good,options))
     return dict(status='checked',manifest=stamp,valid=len(good),errors=errors,pending_names=pending,
                 total=meta['total'],verification=session.summary())
@@ -93,6 +97,7 @@ class Prechecker:
     def __init__(self, engine):
         self.engine=engine
         _,self.lookahead=settings(engine.cfg)
+        self.ttl=engine.cfg.get("background_metadata_ttl_seconds",__import__("xeHentai.config",fromlist=["background_metadata_ttl_seconds"]).background_metadata_ttl_seconds)
         self.stop=Event();self.lock=RLock()
         self.jobs={};self.metadata_cache=OrderedDict();self.local_cache=OrderedDict()
         self.foreground_gid=None;self.foreground_folder=None;self.foreground_guid=None;self.local_active=None
@@ -140,7 +145,7 @@ class Prechecker:
                 if job.auth!=self._auth():raise ValueError('credentials changed; defer metadata to foreground')
                 key=(job.url,job.auth,fingerprint(job.config))
                 cached=self.metadata_cache.get(key)
-                if cached and time.monotonic()-cached[0]<300:
+                if cached and time.monotonic()-cached[0]<self.ttl:
                     job.metadata,job.resolved_url,job.code=copy.deepcopy(cached[1]),cached[2],cached[3]
                     job.metadata_at=cached[0]  # reuse must not extend the age of the original HTTP response
                     self.stats['metadata_reused']+=1
@@ -150,7 +155,9 @@ class Prechecker:
                 else:
                     log.info('后台读取画廊信息 | URL: %s',job.url)
                     request=self.engine._get_httpreq(util.get_proxy_policy(job.config))
-                    request.logger=log;request.retry=1;request.timeout=min(job.config['download_timeout'],10)
+                    from .configuration import resolve
+                    selected=resolve(job.config)
+                    request.logger=log;request.retry=selected["background_request_retries"];request.timeout=min(job.config['download_timeout'],selected["background_timeout_seconds"])
                     request.session.headers=dict(self.engine.headers)
                     request._exit=lambda unused:self.stop.is_set()
                     try:
@@ -270,7 +277,7 @@ class Prechecker:
             if job.session:job.session.close()
             task.logger.info('后台准备结果配置或认证变化，按原流程重新确认。')
             return None
-        metadata_fresh=time.monotonic()-job.metadata_at<300
+        metadata_fresh=time.monotonic()-job.metadata_at<self.ttl
         if metadata_fresh:
             if job.metadata:task._prepared_metadata=(job.resolved_url,copy.deepcopy(job.metadata))
             elif job.code:task._prepared_failure=(job.resolved_url,job.code)

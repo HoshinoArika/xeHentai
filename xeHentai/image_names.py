@@ -17,17 +17,18 @@ MODES = ('page', 'original', 'id-index-original')
 
 
 def settings(options=None):
-    opts = options or {}
+    from .configuration import resolve
+    opts = resolve(options)
     mode = opts.get('image_name_mode')
     if mode is not None and mode not in MODES:
         raise ValueError('invalid image-name-mode')
-    width = opts.get('image_index_width', 6)
+    width = opts['image_index_width']
     if type(width) is not int or not 1 <= width <= 18:
         raise ValueError('image-index-width must be between 1 and 18')
     for key, default in (('check_image_names', False), ('rename_existing_images', True)):
         if type(opts.get(key, default)) is not bool:
             raise ValueError('%s must be a boolean' % key)
-    if (mode is not None or opts.get('check_image_names', False)) and not opts.get('verify_images', True):
+    if (mode is not None or opts['check_image_names']) and not opts['verify_images']:
         raise ValueError('explicit image naming/migration requires --verify-images True; legacy -r is still supported')
     return mode or ('original' if opts.get('rename_ori') else 'page'), width
 
@@ -181,6 +182,7 @@ def recover(folder, data, session, log):
         item = data['pages'][entry['page']]
         item.update(session.remember(target, info), file=entry['after'],
                     source_name=entry['source_name'], source_name_origin=entry['source_name_origin'])
+        if item.get('original_retention')=='same-as-final':item['original']=entry['after']
         data.setdefault('known_files', {})[entry['page']] = entry['after']
         getattr(log, 'detail', log.info)('图片重命名：%s -> %s', entry['before'], entry['after'])
     atomic_json(folder / MANIFEST, data)

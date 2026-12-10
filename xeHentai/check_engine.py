@@ -18,7 +18,9 @@ from .integrity import inspect_image, atomic_json, _json_write_lock
 _assigned_cpu = None
 _worker_activity = None
 _worker_slot = None
-PROGRESS_INTERVAL = 5.0
+from .configuration import resolve as config_values
+from . import config as default_config
+PROGRESS_INTERVAL = default_config.verify_progress_interval_seconds
 _memory_api = None
 
 
@@ -64,17 +66,17 @@ def allowed_cpus():
 
 
 def settings(options=None):
-    options = options or {}
-    mode = options.get('verify_mode', 'serial')
-    level = options.get('verify_level', 'full')
+    options = config_values(options)
+    mode = options['verify_mode']
+    level = options['verify_level']
     if mode not in ('serial', 'parallel') or level not in ('full', 'hash', 'quick'):
         raise ValueError('invalid verification mode/level')
     cores = options.get('verify_cores')
     if cores is None:
-        cores = min(4, len(allowed_cpus())) if mode == 'parallel' else 1
+        cores = min(options["verify_auto_parallel_core_limit"], len(allowed_cpus())) if mode == 'parallel' else 1
     if type(cores) is not int or cores < 1 or (mode == 'serial' and cores != 1):
         raise ValueError('serial requires 1 core; parallel requires a positive core count')
-    originals = options.get('verify_originals', False)
+    originals = options['verify_originals']
     if type(originals) is not bool:
         raise ValueError('verify_originals must be a boolean')
     available = allowed_cpus()
@@ -86,9 +88,9 @@ def settings(options=None):
     if raw and not supported:
         raise ValueError('explicit CPU affinity is unavailable on this platform')
     readers=options.get('verify_io_threads')
-    if readers is None:readers=min(8,cores)
-    budget=options.get('verify_prefetch_mib',512)
-    pipeline=options.get('verify_pipeline',True)
+    if readers is None:readers=min(options["verify_auto_io_thread_limit"],cores)
+    budget=options['verify_prefetch_mib']
+    pipeline=options['verify_pipeline']
     if type(readers) is not int or not 1<=readers<=64:raise ValueError('verify-io-threads must be 1..64')
     if type(budget) is not int or not 1<=budget<=4096:raise ValueError('verify-prefetch-mib must be 1..4096')
     if type(pipeline) is not bool:raise ValueError('verify-pipeline must be a boolean')
@@ -324,6 +326,8 @@ class VerificationSession:
     def __init__(self, options=None, cache_path=None, progress=None, resume=False, runtime=None):
         self.options = settings(options)
         self.background=False
+        self._progress_interval=(options or {}).get("verify_progress_interval_seconds")
+        self.checkpoint_interval=config_values(options)["verify_checkpoint_interval_seconds"]
         self._background_checkpoint_at=time.perf_counter()
         self.cache_path = Path(cache_path) if cache_path else None
         self.progress = progress
@@ -374,6 +378,10 @@ class VerificationSession:
                 pass  # No trustworthy cache: fall back to full checks.
 
         self.stats['cache_read_seconds']+=time.perf_counter()-history_started
+
+    @property
+    def progress_interval(self):
+        return PROGRESS_INTERVAL if self._progress_interval is None else self._progress_interval
 
     def _key(self, path, member=None):
         return json.dumps([os.path.normcase(os.path.abspath(path)), member], ensure_ascii=False)
@@ -447,7 +455,7 @@ class VerificationSession:
 
     def _heartbeat(self):
         previous=0
-        while not self._heartbeat_stop.wait(PROGRESS_INTERVAL):
+        while not self._heartbeat_stop.wait(self.progress_interval):
             state=self.progress_snapshot()
             completed=state.get('completed',0)
             message=('Verification progress: %d/%d; errors %d; %.1fs elapsed; '
@@ -667,7 +675,7 @@ class VerificationSession:
                     for offset in range(0,len(entries),chunk):
                         if self._cancel.is_set():raise InterruptedError('verification cancelled')
                         self._run_jobs(dict(entries[offset:offset+chunk]),error)
-                        if self.background and time.perf_counter()-self._background_checkpoint_at>=5.:
+                        if self.background and time.perf_counter()-self._background_checkpoint_at>=self.checkpoint_interval:
                             self.flush_cache()
                             self._background_checkpoint_at=time.perf_counter()
                 except BaseException:self.abort();raise
@@ -755,7 +763,43 @@ class VerificationSession:
                     if self.progress:self.progress('Verification cache not saved; next run will recheck files: %s'%exc)
                 finally:self.stats['cache_write_seconds']+=time.perf_counter()-start
 
+    def attach_gallery_caches(self, folders):
+        self._gallery_cache_routes={str(Path(folder).resolve()):Path(folder)/'.xeh-check-cache.json' for folder in folders}
+        for folder,path in self._gallery_cache_routes.items():
+            try:
+                raw=path.read_bytes();data=json.loads(raw)
+                if data.get('version')!=2:continue
+                self.stats['cache_read_bytes']+=len(raw)
+                self.history.update(data.get('files',{}))
+                checkpoint=data.get('interrupted') or {}
+                if self.resume_enabled and checkpoint.get('level')==self.options['level'] and checkpoint.get('originals')==self.options['originals']:
+                    self._resume_paths.update(checkpoint.get('files',[]))
+            except (OSError,ValueError,AttributeError,TypeError):pass
+
+    def _save_gallery_history(self):
+        # Existing global check caches are read as a compatibility fallback, never rewritten here.
+        with _json_write_lock:
+            for folder,path in self._gallery_cache_routes.items():
+                def belongs(key):
+                    try:return Path(json.loads(key)[0]).is_relative_to(Path(folder))
+                    except (ValueError,TypeError,IndexError):return False
+                try:
+                    data=json.loads(path.read_text(encoding='utf-8'))
+                    files=data.get('files',{}) if data.get('version')==2 else {}
+                    if not isinstance(files,dict):files={}
+                except (OSError,ValueError,AttributeError):files={}
+                files.update({key:value for key,value in self._dirty.items() if belongs(key)})
+                output=dict(version=2,files=files)
+                if self.resume_enabled and self.interrupted:
+                    retained=(self._run_validated|self._resume_paths)-self.errors.keys()
+                    output['interrupted']=dict(level=self.options['level'],originals=self.options['originals'],files=sorted(key for key in retained if belongs(key)))
+                if path.parent.is_dir():
+                    atomic_json(path,output);self.stats['cache_write_bytes']+=path.stat().st_size
+            self.history.update(self._dirty);self._dirty.clear()
+
     def _save_history(self):
+        if hasattr(self,"_gallery_cache_routes"):
+            return self._save_gallery_history()
         with _json_write_lock:
             current = {}
             try:

@@ -1,0 +1,128 @@
+"""One configuration pipeline: packaged defaults -> selected user file -> CLI.
+
+No cookies/URL files or output directories are read/created by this module.
+"""
+import copy
+import os
+from pathlib import Path
+import runpy
+import types
+
+from . import config as defaults_file
+
+ALIASES = {
+ 'paths': {'download_dir':'dir','runtime_dir':'runtime_dir','urls_file':'urls_file','cookie_file':'cookie_file','aliases_file':'name_aliases_file'},
+ 'download': {'threads':'download_thread_cnt','scan_threads':'scan_thread_cnt','timeout_seconds':'download_timeout','range':'download_range','original_resolution':'download_ori'},
+ 'network': {'proxies':'proxy','image_proxy':'proxy_image','images_only_proxy':'proxy_image_only','request_retries':'request_retries','metadata_timeout_seconds':'metadata_timeout_seconds'},
+ 'gallery_naming': {'template':'gallery_name','japanese_title':'jpn_title','conflict':'gallery_name_conflict','list_separator':'name_list_separator','max_values':'name_max_values'},
+ 'image_naming': {'mode':'image_name_mode','page_number_digits':'image_index_width','check_existing_filenames':'check_image_names','auto_rename_existing':'rename_existing_images'},
+ 'name_limits': {'truncate':'name_truncate','truncate_mode':'name_truncate_mode','directory_utf8_bytes':'dir_name_max_utf8_bytes','file_utf8_bytes':'file_name_max_utf8_bytes','path_utf16_units':'path_max_utf16_units'},
+ 'images': {'format':'image_format','quality':'image_quality'},
+ 'verification': {'enabled':'verify_images','level':'verify_level','mode':'verify_mode','cores':'verify_cores','cpu_list':'verify_cpu_list','originals':'verify_originals','io_threads':'verify_io_threads','prefetch_mib':'verify_prefetch_mib','pipeline':'verify_pipeline'},
+ 'background_precheck': {'enabled':'background_precheck_enabled','lookahead':'background_precheck_lookahead','log_path':'background_precheck_log','metadata_ttl_seconds':'background_metadata_ttl_seconds','request_retries':'background_request_retries','timeout_seconds':'background_timeout_seconds'},
+ 'logging': {'keep_recent_runs':'log_keep_recent_runs','console_details':'log_console_details','replay_diagnostics':'replay_diagnostics','verbosity':'log_verbose','log_path':'log_path','mirror_path':'log_mirror'},
+ 'cleanup': {'after_success':'cleanup_temp_after_success','original_backup_policy':'original_backup_policy','keep_check_cache_after_success':'keep_check_cache_after_success'},
+ 'archive': {'enabled':'make_archive'},
+ 'launcher': {'batch_reuse':'batch_reuse'},
+ 'advanced': {'runtime_enabled':'runtime_enabled','sequential_galleries':'sequential_galleries','checkpoint_interval_seconds':'verify_checkpoint_interval_seconds','progress_interval_seconds':'verify_progress_interval_seconds'},
+}
+PATHS={'dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
+SECRETS={'cookie','key','rpc_secret','password','username'}
+
+
+def defaults():
+    return copy.deepcopy({key:value for group in defaults_file.CONFIG.values() for key,value in group.items()})
+
+
+def resolve(options=None):
+    result=defaults()
+    result.update(options or {})
+    return result
+
+
+def _expand(path, base, program):
+    if path is None:return None
+    if not isinstance(path,(str,os.PathLike)):raise ValueError('path must be a string or None')
+    value=str(path).replace('{program_dir}',str(program)).replace('{config_dir}',str(base))
+    target=Path(value).expanduser()
+    return str(target if target.is_absolute() else base/target)
+
+
+def load(path=None, *, discover=True):
+    values=defaults();origins={key:'project-default' for key in values}
+    program=Path(__file__).resolve().parent.parent
+    selected=path or (os.environ.get('XEH_CONFIG_FILE') if discover else None) or None
+    if selected is None and discover:
+        candidate=program/'config.py'
+        if candidate.is_file():selected=str(candidate)
+    if selected:
+        source=Path(selected).expanduser().resolve()
+        if not source.is_file():raise ValueError('configuration file does not exist: '+str(source))
+        if source==Path(defaults_file.__file__).resolve():raise ValueError('select a user config.py, not the packaged default file')
+        namespace=runpy.run_path(str(source))
+        provided={}
+        if 'CONFIG' in namespace:
+            tree=namespace['CONFIG']
+            if not isinstance(tree,dict):raise ValueError('CONFIG must be a grouped dictionary')
+            for section,fields in tree.items():
+                if section not in defaults_file.CONFIG:raise ValueError('unknown configuration section: '+str(section))
+                if not isinstance(fields,dict):raise ValueError('configuration section must be a dictionary: '+section)
+                for field,value in fields.items():
+                    key=ALIASES.get(section,{}).get(field,field)
+                    if key not in defaults_file.CONFIG[section]:raise ValueError('unknown configuration field: %s.%s'%(section,field))
+                    if key in provided and provided[key]!=value:raise ValueError('conflicting configuration aliases: '+key)
+                    provided[key]=value
+        else:
+            for key,value in namespace.items():
+                if key.startswith('_') or isinstance(value,types.ModuleType):continue
+                if key not in values:raise ValueError('unknown legacy configuration field: '+key)
+                provided[key]=value
+        for key,value in provided.items():
+            values[key]=value;origins[key]=str(source)
+            if key in PATHS and value is not None:values[key]=_expand(value,source.parent,program)
+        selected=str(source)
+    # Default runtime is anchored to the program, other original defaults keep their semantics.
+    values['runtime_dir']=_expand(values['runtime_dir'],program,program)
+    validate(values)
+    return values,origins,selected
+
+
+def validate(values):
+    base=defaults()
+    for key,default in base.items():
+        value=values.get(key,default)
+        if isinstance(default,bool) and type(value) is not bool:raise ValueError('%s must be True or False'%key)
+        if type(default) is int and type(value) is not int:raise ValueError('%s must be an integer'%key)
+    for key in ('log_keep_recent_runs','request_retries','worker_request_retries','background_request_retries','background_timeout_seconds','metadata_timeout_seconds'):
+        if values[key]<1:raise ValueError('%s must be positive'%key)
+    for key in ('verify_checkpoint_interval_seconds','verify_progress_interval_seconds','background_metadata_ttl_seconds'):
+        if not isinstance(values[key],(int,float)) or isinstance(values[key],bool) or values[key]<=0:raise ValueError('%s must be positive seconds'%key)
+    if values['original_backup_policy'] not in ('always','converted-only','never'):raise ValueError('original_backup_policy must be always, converted-only or never')
+    if values['original_backup_policy']=='never' and values['verify_originals'] and values['image_format']!='original':raise ValueError('cannot verify discarded converted originals; use converted-only or always')
+    if not isinstance(values['proxy'],list) or any(not isinstance(item,str) for item in values['proxy']):raise ValueError('proxy must be a list of strings')
+    if values.get('download_range') is not None and not isinstance(values['download_range'],(str,list,tuple)):raise ValueError('download_range must be a range string or list of pairs')
+    ranges=values.get('download_range')
+    if isinstance(ranges,(list,tuple)):
+        if any(not isinstance(pair,(tuple,list)) or len(pair)!=2 or any(type(n) is not int for n in pair) or pair[0]<1 or pair[1]<pair[0] for pair in ranges):raise ValueError('download_range pairs require positive start <= end')
+    for key in ('verify_auto_parallel_core_limit','verify_auto_io_thread_limit'):
+        if values[key]<1:raise ValueError(key+' must be positive')
+    if values['download_thread_cnt']<1 or values['scan_thread_cnt']<1 or values['download_timeout']<=0:raise ValueError('download threads and timeout must be positive')
+
+
+def redact(values):
+    def safe(key,value):
+        if key in SECRETS:return '<redacted>' if value else value
+        if isinstance(value,dict):return {k:safe(k,v) for k,v in value.items()}
+        if key=='proxy' and value:
+            from urllib.parse import urlsplit,urlunsplit
+            result=[]
+            for url in value:
+                parsed=urlsplit(url)
+                result.append(urlunsplit(parsed._replace(netloc=('<redacted>@'+parsed.netloc.rsplit('@',1)[-1]) if '@' in parsed.netloc else parsed.netloc)))
+            return result
+        return value
+    return {key:safe(key,value) for key,value in values.items() if not key.startswith('_')}
+
+
+def grouped(values):
+    return {section:{key:values[key] for key in fields if key in values} for section,fields in defaults_file.CONFIG.items()}
