@@ -351,6 +351,8 @@ def parse_opt():
     parser.add_argument('--path-max-utf16-units', type=int, default=_def.get('path_max_utf16_units',240))
     parser.add_argument('--preview-names', action='store_true', help='Offline naming preview of existing manifests; no image reads')
     args = parser.parse_args()
+    if args.replay_log:
+        return args  # Historical display must not read Cookie/URL files or validate download settings.
     from .check_engine import settings
     try:
         settings(vars(args))

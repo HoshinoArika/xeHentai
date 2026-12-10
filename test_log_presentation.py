@@ -74,7 +74,7 @@ class LogPresentationTests(unittest.TestCase):
     def test_replay_original_cli_never_initializes_downloader_or_network(self):
         from xeHentai.cli import start
         path=self.root/'history.log';path.write_text('ERROR - [2000-01-01 00:00:00] old failure\n')
-        with patch('sys.argv',['xeH','--replay-log',str(path)]),patch('sys.stdout',io.StringIO()),patch('xeHentai.cli.xeHentai') as engine,patch('requests.sessions.Session.request',side_effect=AssertionError('network')):
+        with patch('sys.argv',['xeH','--replay-log',str(path),'--cookie-file',str(self.root/'missing-cookie'),'--urls-file',str(self.root/'missing-urls')]),patch('sys.stdout',io.StringIO()),patch('xeHentai.cli.xeHentai') as engine,patch('requests.sessions.Session.request',side_effect=AssertionError('network')):
             start();engine.assert_not_called()
 
     def test_page_numbers_preserve_order_across_formats_and_out_of_order_arrival(self):
