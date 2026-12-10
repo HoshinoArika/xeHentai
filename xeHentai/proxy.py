@@ -6,6 +6,7 @@
 import re
 import time
 import random
+from threading import RLock
 from requests.exceptions import ConnectTimeout, ConnectionError, ProxyError, InvalidSchema
 from requests.packages.urllib3.exceptions import ProxySchemeUnknown
 from . import util
@@ -19,84 +20,94 @@ class PoolException(Exception):
 class LowSpeedException(Exception):
     pass
 
+def _target_read_timeout(error):
+    """requests may wrap urllib3 ReadTimeoutError inside ConnectionError."""
+    pending, seen = [error], set()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen: continue
+        seen.add(id(value))
+        if type(value).__name__ in ('ReadTimeout','ReadTimeoutError'): return True
+        pending.extend(v for v in (getattr(value,'__cause__',None),getattr(value,'__context__',None),
+            getattr(value,'reason',None)) if isinstance(v,BaseException))
+        pending.extend(v for v in getattr(value,'args',()) if isinstance(v,BaseException))
+    return False
+
+
 class Pool(object):
-    def __init__(self, disable_policy = None):
-        self.proxies = {}
-        self.errors = {}
-        if not disable_policy:
-            self.disable_policy = lambda x, y: y >= MAX_FAIL
-        else:
-            self.disable_policy = disable_policy
-        self.disabled = {} # key: expire
+    def __init__(self, disable_policy=None):
+        self.proxies, self.errors, self.disabled = {}, {}, {}
+        self._lock = RLock()
+        self._default_policy = disable_policy is None
+        self.disable_policy = disable_policy or (lambda success, failures: failures >= MAX_FAIL)
+
+    def _refresh(self):
+        for address, expiry in list(self.disabled.items()):
+            if 0 < expiry <= time.time():
+                del self.disabled[address]
+                if address in self.proxies: self.proxies[address][2] = 0
 
     def proxied_request(self, session):
-        for d in self.disabled:
-            if 0 < self.disabled[d] < time.time():
-                try:
-                    del self.disabled[d]
-                except:
-                    pass
-        l = [i for i in self.proxies.keys() if i not in self.disabled]
-        if not l:
-            raise PoolException("try to use proxy but no proxies avaliable")
-        # _ = self.proxies[random.choice(l)]
-        _ = self.proxies[l[0]]
-        return _[0](session), self.not_good(l[0])
+        with self._lock:
+            self._refresh()
+            available = [address for address in self.proxies if address not in self.disabled]
+            if not available:
+                raise PoolException('No proxies currently available; connection failures or site ban')
+            address = available[0]
+            factory = self.proxies[address][0]
+        return factory(session), self.not_good(address)
 
     def has_available_proxies(self):
-        return len([i for i in self.proxies.keys() if i not in self.disabled]) == 0
+        with self._lock:
+            self._refresh()
+            return any(address not in self.disabled for address in self.proxies)
 
     def not_good(self, addr):
-        def n(weight = MAX_FAIL, expire = 0):
-            self.proxies[addr][2] += weight
-            if self.disable_policy(*self.proxies[addr][1:]):
-                # add to disabled set
-                self.disabled[addr] = expire + time.time()
-        return n
-
-    def trace_proxy(self, addr, weight = 1, check_func = None, exceptions = []):
-        def _(func):
-            def __(*args, **kwargs):
-                ex = None
-                try:
-                    r = func(*args, **kwargs)
-                except Exception as _ex:
-                    ex = _ex
-                    for e in [ConnectTimeout, ConnectionError, ProxyError] + exceptions:
-                        if isinstance(ex, e):
-                            # ignore BadStatusLine, this doesn't mean the proxy is bad
-                            if e == ConnectionError and 'BadStatusLine' in str(e):
-                                continue
-                            self.proxies[addr][2] += weight
-                            break
-                else:
-                    if check_func and not check_func(r):
-                        self.proxies[addr][2] += weight
-                    else:
-                        # suc count + 1
-                        self.proxies[addr][1] += weight
+        def bad(weight=MAX_FAIL, expire=0):
+            with self._lock:
+                self.proxies[addr][2] += weight
                 if self.disable_policy(*self.proxies[addr][1:]):
-                    # add to disabled set and never expire
-                    self.disabled[addr] = 0
-                # print(self.proxies[addr])
-                if ex:
-                    # import traceback
-                    # traceback.print_exc()
-                    raise ex
-                return r
-            return __
-        return _
+                    self.disabled[addr] = time.time()+expire if expire>0 else 0
+        return bad
+
+    def trace_proxy(self, addr, weight=1, check_func=None, exceptions=None):
+        def decorate(func):
+            def call(*args, **kwargs):
+                try:
+                    response = func(*args, **kwargs)
+                except Exception as error:
+                    relevant = isinstance(error,tuple([ConnectTimeout,ConnectionError,ProxyError]+list(exceptions or [])))
+                    relevant = relevant and not _target_read_timeout(error)
+                    relevant = relevant and 'BadStatusLine' not in str(error)
+                    if relevant:
+                        with self._lock:
+                            self.proxies[addr][2] += weight
+                            if self.disable_policy(*self.proxies[addr][1:]):
+                                self.disabled[addr] = time.time()+30 if self._default_policy else 0
+                    raise
+                else:
+                    accepted = not check_func or check_func(response)
+                    with self._lock:
+                        if accepted:
+                            self.proxies[addr][1] += weight
+                            if self._default_policy: self.proxies[addr][2] = 0
+                        else:
+                            self.proxies[addr][2] += weight
+                            if self.disable_policy(*self.proxies[addr][1:]):
+                                self.disabled[addr] = time.time()+30 if self._default_policy else 0
+                    return response
+            return call
+        return decorate
 
     def add_proxy(self, addr):
-        if re.match("socks[45][ah]*://([^:^/]+)(\:\d{1,5})*/*$", addr):
-            p = socks_proxy(addr, self.trace_proxy)
-        elif re.match("https*://([^:^/]+)(\:\d{1,5})*/*$", addr):
-            p = http_proxy(addr, self.trace_proxy)
-        elif re.match("https*://([^:^/]+)(\:\d{1,5})*/.+\.php\?.*b=.+", addr):
-            p = glype_proxy(addr, self.trace_proxy)
-        else:
-            raise ValueError("%s is not an acceptable proxy address" % addr)
-        self.proxies[addr] = [p, 0, 0]
+        if re.match(r"socks[45][ah]*://([^:^/]+)(\:\d{1,5})*/*$",addr):
+            handler=socks_proxy(addr,self.trace_proxy)
+        elif re.match(r"https*://([^:^/]+)(\:\d{1,5})*/*$",addr):
+            handler=http_proxy(addr,self.trace_proxy)
+        elif re.match(r"https*://([^:^/]+)(\:\d{1,5})*/.+\.php\?.*b=.+",addr):
+            handler=glype_proxy(addr,self.trace_proxy)
+        else: raise ValueError('%s is not an acceptable proxy address' % addr)
+        with self._lock: self.proxies[addr]=[handler,0,0]
 
 def socks_proxy(addr, trace_proxy):
     proxy_info = {
