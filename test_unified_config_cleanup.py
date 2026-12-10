@@ -242,6 +242,24 @@ class GalleryCleanupTests(unittest.TestCase):
             self.assertTrue(all(item['original']==item['file'] for item in data['pages'].values()))
             self.assertFalse((folder/'.originals').exists())
 
+    def test_original_cli_dry_run_creates_no_directory_lock_or_runtime(self):
+        with tempfile.TemporaryDirectory() as value:
+            root=Path(value);folder,data,hashes=self.fixture(root)
+            profile=root/'config.py';profile.write_text("CONFIG="+repr(dict(paths=dict(runtime_dir=str(root/'runtime'),urls_file='missing-urls',cookie_file='missing-cookie'))),encoding='utf-8')
+            args=[sys.executable,str(REPO/'xeH.py'),'--config',str(profile),'--cleanup-existing','--dry-run','--gallery-id','123','-d',str(root)]
+            result=subprocess.run(args,capture_output=True,text=True,encoding='utf-8',env=dict(os.environ,PYTHONUTF8='1',PYTHONIOENCODING='utf-8'),cwd=root,timeout=20)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertFalse((root/'.xeh.lock').exists());self.assertFalse((root/'runtime').exists());self.assertFalse((folder/'.xeh-check-cache.json').exists())
+            missing=root/'missing-download-directory';args[-1]=str(missing)
+            result=subprocess.run(args,capture_output=True,text=True,encoding='utf-8',env=dict(os.environ,PYTHONUTF8='1',PYTHONIOENCODING='utf-8'),cwd=root,timeout=20)
+            self.assertEqual(result.returncode,1,result.stdout+result.stderr);self.assertFalse(missing.exists());self.assertFalse((root/'runtime').exists())
+            # Maintenance flags alone must never fall through into the configured download batch.
+            for flag in (['--dry-run'],['--gallery-id','123']):
+                result=subprocess.run([sys.executable,str(REPO/'xeH.py'),'--config',str(profile)]+flag,capture_output=True,text=True,encoding='utf-8',env=dict(os.environ,PYTHONUTF8='1',PYTHONIOENCODING='utf-8'),cwd=root,timeout=20)
+                self.assertEqual(result.returncode,2,result.stdout+result.stderr);self.assertIn('require --cleanup-existing',result.stderr)
+            self.assertFalse((root/'runtime').exists())
+
+
     def test_existing_smb_full_cleanup_and_cancellation(self):
         parent=os.environ.get('XEH_TEST_SMB_PARENT')
         if not parent:self.skipTest('SMB parent not provided')

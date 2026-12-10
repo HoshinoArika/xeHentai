@@ -54,9 +54,13 @@ def _start(opt):
         from pathlib import Path
         import json
         log=logger.Logger()
+        if not Path(opt.dir).is_dir():
+            log.error('下载目录不存在，未创建目录：%s',opt.dir)
+            sys.exit(1)
         if not opt.dry_run:log.set_logfile(opt.log_path)
+        from contextlib import nullcontext
         try:
-            with output_lock(Path(opt.dir)):
+            with (nullcontext() if opt.dry_run else output_lock(Path(opt.dir))):
                 if not opt.dry_run:
                     from .legacy_records import collect
                     collect(opt.dir,vars(opt))
@@ -463,6 +467,8 @@ def parse_opt():
         if any(arg.split('=',1)[0] in action.option_strings for arg in sys.argv[1:]):origins[action.dest]='command-line'
     if args.replay_log:
         return args  # Historical display must not read Cookie/URL files or validate download settings.
+    if (args.dry_run or args.gallery_id) and not args.cleanup_existing:
+        parser.error('--dry-run and --gallery-id require --cleanup-existing')
     from .check_engine import settings
     try:
         config_loader.validate(vars(args))
