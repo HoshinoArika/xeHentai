@@ -197,3 +197,8 @@ Firefox用户需要安装[Greasemonkey](https://addons.mozilla.org/en-US/firefox
 GPLv3
 ***
 ![@fffonion](http://img.t.sinajs.cn/t5/style/images/register/logo.png)[@fffonion](http://weibo.com/376463435)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;![Blog](https://s.w.org/about/images/logos/wordpress-logo-32-blue.png)&nbsp;&nbsp;[博客](https://yooooo.us)
+
+
+## 本地优先校验增强
+
+继续使用原入口 xeH.py，双击 download.bat 可读取本机配置。新增图片校验、断点续传清单和本地格式转换。详见 [增强版说明](SAFE_DOWNLOAD.zh.md)。
