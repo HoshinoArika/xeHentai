@@ -85,9 +85,11 @@ set "VERIFY_ORIGINALS=False"
 REM Reuse one original xeH process and its check pool for all URLs.
 REM False retains the original per-URL subprocess mode.
 set "BATCH_REUSE=True"
-REM Reader concurrency and compressed prefetch budget; decoder cores remain independent.
+REM RAM budget in MiB, allocated on demand; 2048 MiB = 2 GiB. No image staging to disk.
+REM Covers in-flight compressed inputs, not total process memory or decoded pixels.
+REM Reader concurrency is independent of decoder cores.
 set "VERIFY_IO_THREADS=8"
-set "VERIFY_PREFETCH_MIB=64"
+set "VERIFY_PREFETCH_MIB=2048"
 set "VERIFY_PIPELINE=True"
 
 

@@ -17,7 +17,8 @@ set "VERIFY_CORES=8"
 set "VERIFY_LEVEL=full"
 set "VERIFY_ORIGINALS=False"
 set "VERIFY_IO_THREADS=8"
-set "VERIFY_PREFETCH_MIB=64"
+REM RAM input budget in MiB, on demand; not total process memory.
+set "VERIFY_PREFETCH_MIB=512"
 set "VERIFY_PIPELINE=True"
 
 REM -a False: keep folders; do not create ZIP.
