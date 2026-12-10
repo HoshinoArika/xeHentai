@@ -1,3 +1,7 @@
+# Version history
+
+Current fork additions, compatibility notes, configuration and regression scope are documented in [CHANGE_RECORD.zh.md](CHANGE_RECORD.zh.md). The entries below retain the original upstream release history.
+
 # Changelog
 
 ## 2.023

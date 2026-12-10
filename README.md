@@ -6,6 +6,14 @@
 
 [xeHentai WebUI](https://github.com/fffonion/xeHentai-webui)
 
+## This fork
+
+This branch keeps the original `xeH.py` / `xeH` entry points and the full Windows `download.bat`. It adds full image validation, manifest-based local reuse and recovery, optional filename migration, bounded background prechecks, SMB file-operation optimizations, grouped configuration, and per-run logs with a final problem-URL summary.
+
+Use Python 3.10+ and install `requirements.txt` (including Pillow 12+). Copy `config.example.py` to a new local `config.py`, supply your own cookie/URL files and output directory, then run the full launcher or original CLI. Do not overwrite an existing private configuration. Upstream binaries do not include these additions.
+
+See the [current usage guide](SAFE_DOWNLOAD.zh.md), [detailed changes](CHANGE_RECORD.zh.md), [configuration](UNIFIED_CONFIG.zh.md), and [privacy notes](PRIVACY.zh.md). Project defaults retain the original gallery-title naming; the public template opts into enhanced naming and background checks. Private configuration, inputs, media and run records are ignored.
+
 ## TL;DR
 
 Windows users can download packed binaries from [here](https://github.com/fffonion/xeHentai/releases) or [here](http://dl.yooooo.us/share/xeHentai/). The package is built using [PyInstaller](http://www.pyinstaller.org/).
@@ -13,11 +21,8 @@ Windows users can download packed binaries from [here](https://github.com/fffoni
 Or run directly from source code:
 
 ```shell
-pip install -U requests[socks]
-git clone https://github.com/fffonion/xeHentai.git
-cd xeHentai
-python ./setup.py install
-xeH
+python -m pip install -r requirements.txt
+python xeH.py --help
 ```
 
 The program is running in non-interactive mode by default. To run interactively, use `xeH.py -i`.
@@ -26,7 +31,7 @@ The program is running in non-interactive mode by default. To run interactively,
 
 ### Configuration file
 
-If you are running from source code, please copy `xeHentai/config.py` to your current directory first. Use that file as your config file.
+For a first source run, copy `config.example.py` to `config.py` in the program directory. Edit that private file; `xeHentai/config.py` contains packaged defaults. The grouped configuration and current options are documented in the guides above.
 
 The priority of configuration is: Interactive inputs > Command line options > User config.py > Internal config.py.
 
@@ -100,7 +105,7 @@ optional arguments:
                         set download proxies, can be used multiple times,
                         currenlty supported: socks5/4a, http(s), glype.
                         Proxies are only used on webpages by default (current:
-                        ['socks5h://127.0.0.1:16963'])
+                        ['socks5h://127.0.0.1:1080'])
   --proxy-image         use proxies on images and webpages (default: True)
   --proxy-image-only    only use proxies on images, not webpages (current:
                         False)

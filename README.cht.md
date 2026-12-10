@@ -1,5 +1,7 @@
 ﻿# 紳♂士♂站♂小♂爬♂蟲
 
+本分支的新增功能、Python 3.10+ 需求、統一設定及恢復方式請先參閱 [使用說明](SAFE_DOWNLOAD.zh.md) 與 [完整改動記錄](CHANGE_RECORD.zh.md)。首次複製 `config.example.py` 為程式根目錄的 `config.py`，保留既有私人設定；以下原版參考中的舊設定與安裝步驟以新版說明為準。
+
 [![Build Status](https://travis-ci.org/fffonion/xeHentai.svg?branch=master)](https://travis-ci.org/fffonion/xeHentai)
 
 [English](README.md) [繁體中文](README.cht.md)

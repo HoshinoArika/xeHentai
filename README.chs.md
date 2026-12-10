@@ -6,27 +6,28 @@
 
 [xeHentai Web界面](https://github.com/fffonion/xeHentai-webui)
 
+## 本分支增加了什么
+
+在原入口和完整版 `download.bat` 上增加：图片full完整性校验、本地优先复用及补缺、Manifest、可恢复的已有图片/目录改名、跨平台名称预算、后台预检查、SMB性能优化、按画廊分隔的日志及失败链接汇总、统一配置和近期记录清理。
+
+默认保留原版目录命名，公开配置模板提供可选的原标题补缺/紧凑后缀、ID+补零页码+原名、后台检查等组合。项目默认、模板和你的本机配置是不同层级；具体行为、限制及299项回归范围见 [完整改动记录](CHANGE_RECORD.zh.md)。
+
 ## 快速入门
 
-windows用户可以下载可执行文件 [这里](https://github.com/fffonion/xeHentai/releases) [或这里](http://dl.yooooo.us/share/xeHentai/)
+本分支需要 Python 3.10+ 与 Pillow 12+。在本仓库源码目录建立虚拟环境、安装 `requirements.txt`，首次将 `config.example.py` 复制为根目录 `config.py`，填写自己的 Cookie、URL文件和下载目录后，运行完整版 `download.bat`。原 `xeH.py` / 安装后的 `xeH` 入口继续可用；交互模式为 `xeH.py -i`。
 
-或者可以运行源码
+逐步命令与配置差异见 [增强版使用说明](SAFE_DOWNLOAD.zh.md)。上游发布页的旧可执行包不包含这里的增强功能。
 
-```shell
-pip install -U requests[socks]
-git clone https://github.com/fffonion/xeHentai.git
-cd xeHentai
-python ./setup.py install
-xeH
-```
-
-新版本默认为命令行模式，如果需要使用交互模式，请运行`xeH.py -i`
+- [统一配置、10轮日志与暂存清理](UNIFIED_CONFIG.zh.md)
+- [图片命名、页序识别与取消恢复](IMAGE_NAMING.zh.md)
+- [多链接后台预检查](BACKGROUND_PRECHECK.zh.md)
+- [测试验收要求](TESTING_ACCEPTANCE.zh.md) / [隐私与公开说明](PRIVACY.zh.md)
 
 ## 详细说明
 
 ### 配置文件
 
-使用源码运行的用户请先将`xeHentai/config.py`复制到当前目录。
+首次将 `config.example.py` 复制为程序根目录 `config.py`；已有配置保留。`xeHentai/config.py` 为项目默认值来源，日常不修改。
 
 配置的优先级为 交互模式 > 命令行参数 > 用户config.py > 内置config.py。
 
@@ -199,23 +200,6 @@ GPLv3
 ![@fffonion](http://img.t.sinajs.cn/t5/style/images/register/logo.png)[@fffonion](http://weibo.com/376463435)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;![Blog](https://s.w.org/about/images/logos/wordpress-logo-32-blue.png)&nbsp;&nbsp;[博客](https://yooooo.us)
 
 
-## 本地优先校验增强
+## 增强功能的进一步说明
 
-继续使用原入口 xeH.py，双击 download.bat 可读取本机配置。新增图片校验、断点续传清单和本地格式转换。详见 [增强版说明](SAFE_DOWNLOAD.zh.md)。
-
-完整校验的批量进程池、SMB流水线与本地/共享实测见 [性能优化记录](PERFORMANCE_OPTIMIZATION.zh.md)。
-
-大型动态WEBP的RAM预算、5秒进度和本地/SMB实测见[动画校验记录](ANIMATION_VERIFICATION.zh.md)。
-
-日志、原入口断点续检及手动取消后的恢复实测与修复见[全面复查记录](CANCELLATION_REVIEW.zh.md)。
-
-日志等级、阶段、历史颜色与文件排序见[日志视图记录](LOGGING_REVIEW.zh.md)；贡献与修改前阅读[验收要求](TESTING_ACCEPTANCE.zh.md)。
-
-
-增强版图片命名：参见[图片命名与已有文件迁移](IMAGE_NAMING.zh.md)，支持作品 ID + 补零页码 + 原文件名，以及下载前可选的本地迁移。
-
-
-多链接优化：参见[后台预检查配置、实测与取消恢复](BACKGROUND_PRECHECK.zh.md)，在原入口中重叠当前下载与后续画廊的只读检查，前后台日志分开。
-
-
-公开仓库与本机 Cookie、链接、配置及别名的分离方式见[隐私说明](PRIVACY.zh.md)。首次运行请复制 config.example.py 为 config.py 并自行填写本地输入。
+性能、RAM及动画校验原理见 [性能说明](PERFORMANCE_OPTIMIZATION.zh.md) 和 [动画校验说明](ANIMATION_VERIFICATION.zh.md)；取消与日志要求见 [取消恢复](CANCELLATION_REVIEW.zh.md)、[日志说明](LOGGING_REVIEW.zh.md)。具体改动和最新验证范围统一记录在 [CHANGE_RECORD.zh.md](CHANGE_RECORD.zh.md)，个人原始运行记录不公开。

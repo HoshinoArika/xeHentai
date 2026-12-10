@@ -1,41 +1,29 @@
-# 图片命名与已有文件迁移（2026-12-10）
+# 图片命名与已有文件迁移
 
 ## 配置与默认值
 
-所有功能继续使用原 xeH.py / xeH 和完整版 download.bat。
+继续使用原 `xeH.py` / `xeH` 和完整版 `download.bat`。当前版本只在根目录 `config.py` 的 `image_naming` 分组修改业务设置；旧 BAT 变量说明已过时，不要把它们重新加回脚本。项目默认值与公开模板分别如下：
 
-2026-12-10 配置名称说明：本轮仅优化 BAT 中实际编辑的变量名称并增加中文注释；命令行参数和 Python 配置键继续兼容原名称，功能与默认值不变。原图片格式、full 校验、归档开关、范围下载、原逐 URL 模式及日志布局保留。
-
-| 设置 | 项目默认 | 示例配置的完整版 download.bat |
+| 字段 | 项目默认 | 公开模板 |
 |---|---|---|
-| image_name_mode / IMAGE_FILENAME_MODE | None，沿用原 -r/rename_ori | id-index-original |
-| image_index_width / IMAGE_PAGE_NUMBER_DIGITS | 6 | 6 |
-| check_image_names / CHECK_EXISTING_IMAGE_FILENAMES | False，关闭已有文件名检查 | True |
-| rename_existing_images / AUTO_RENAME_EXISTING_IMAGES | True，检查开启后允许迁移 | True |
+| image_name_mode | None，沿用旧 -r/rename_ori | id-index-original |
+| image_index_width | 6 | 6 |
+| check_image_names | False | True |
+| rename_existing_images | True | True |
 
-```bat
-set "IMAGE_FILENAME_MODE=id-index-original"
-set "IMAGE_PAGE_NUMBER_DIGITS=6"
-set "CHECK_EXISTING_IMAGE_FILENAMES=True"
-set "AUTO_RENAME_EXISTING_IMAGES=True"
+```python
+# 合并进现有 CONFIG，不要覆盖其他分组。
+'image_naming': {
+    'image_name_mode': 'id-index-original',
+    'image_index_width': 6,
+    'check_image_names': True,
+    'rename_existing_images': True,
+},
 ```
 
-已有图片的内容校验不受 CHECK_EXISTING_IMAGE_FILENAMES 影响，仍由 verify_images/verify_level 控制。False 只关闭额外的文件名检查及自动迁移，不会因名称不同重新下载；True + AUTO_RENAME_EXISTING_IMAGES=False 只检查并报告待迁移数。新下载图片始终使用当前命名规则。简版保留 page/检查关闭供参考。
+检查 False 保留已有名称；检查 True + 自动迁移 False 只报告；两者 True 才检查并迁移。内容校验独立由 verify_images/verify_level 控制，新图片始终遵循当前目标规则。未完成事务即使下次关闭开关也必须恢复。
 
-显式 --image-name-mode 优先于旧 -r；不指定时保持旧行为。page 为补零页码，original 为源文件名，id-index-original 为作品 ID_页码_源文件名。新显式命名/迁移依赖 verify_images=True 和清单，以保证恢复安全；旧的 verify_images=False + -r 路径仍保留，检测到未完成迁移时拒绝继续旧路径写入并要求先恢复。
-
-## 脚本变量名称对照与开关组合
-
-| 旧 BAT 变量 | 当前 BAT 变量 | 含义 |
-|---|---|---|
-| `IMAGE_NAME_MODE` | `IMAGE_FILENAME_MODE` | 新图片命名方式，以及已有图片的目标规则 |
-| `IMAGE_INDEX_WIDTH` | `IMAGE_PAGE_NUMBER_DIGITS` | 画廊页码最少位数，不是作品 ID 位数 |
-| `CHECK_IMAGE_NAMES` | `CHECK_EXISTING_IMAGE_FILENAMES` | 是否检查已有图片的文件名，不是内容校验开关 |
-| `RENAME_EXISTING_IMAGES` | `AUTO_RENAME_EXISTING_IMAGES` | 检查后是否实际改名，不控制新图片 |
-
-检查 False：保留已有名称；检查 True + 自动改名 False：只检查并报告；两者 True：检查并迁移。新图片始终按命名方式处理，已有有效图片不因名称不同而重下。未完成迁移恢复仍按原安全规则执行。
-
-这些名称只用于 BAT 配置区及变量引用。底层继续使用 --image-name-mode、--image-index-width、--check-image-names、--rename-existing-images；Python 的 image_name_mode、image_index_width、check_image_names、rename_existing_images 不变，旧命令和旧 Python 配置仍可用。不要在脚本中另加旧 BAT 变量来覆盖新项，应直接编辑新的四项。
+命令行仍支持 `--image-name-mode`、`--image-index-width`、`--check-image-names`、`--rename-existing-images`，显式参数优先。page 为补零页码，original 为源文件名，id-index-original 为 ID_页码_原名；未指定新模式时保留旧 -r 行为。新显式命名/迁移依赖校验与清单，旧关闭校验路径仍兼容，但不能绕过待恢复事务。
 
 ## 名称与页序
 
@@ -57,11 +45,11 @@ index 使用画廊真实页码，不使用下载完成顺序或本批计数。�
 
 有清单按页码映射操作；无清单时仅在正常下载已有可信画廊元数据的情况下，采用唯一且有效范围内的旧纯数字页码文件。任意原文件名无映射时明确拒绝猜测及整批重下；额外无映射图片告警并保持原状。离线操作没有画廊元数据时，对无清单目录报告 unmapped，不猜作品 ID、总页数或顺序。
 
-先检查全部目标的冲突与路径安全，再把待迁移文件移入私有临时目录，最后移到目标名；依赖原输出目录锁。任何不明目标或重复目标导致明确失败，禁止覆盖；不会修改附件、其他画廊或已有 ZIP。图片字节不变，无新增图片缓存副本。旧 .originals、正常下载/转换缓存仍依原功能保留。
+先检查全部目标的冲突与路径安全；普通无依赖目标直接一次改名，交换/循环等依赖和旧事务使用两阶段临时目录；全程依赖原输出目录锁。任何不明目标或重复目标导致明确失败，禁止覆盖；不会修改附件、其他画廊或已有 ZIP。图片字节不变，无新增图片缓存副本。旧 .originals、正常下载/转换缓存仍依原功能保留。
 
 .xeh-name-migration.json 保存迁移页码、原/目标/临时路径和哈希基线。每个移动可恢复；提交清单、known_files 和校验路径后清理记录。即使下次关闭文件名检查/迁移，也先恢复未完成事务，避免把已移名图片误判为缺失。遇到外部改动、缺失或冲突会停止并保留记录供排查，不删除不明文件。切勿手工删除未完成事务的临时目录/记录。
 
-日志保留当前画廊阶段与颜色，显示已符合/待迁移/无映射数量、迁移结果；逐文件路径写完整日志，CONSOLE_DETAILS=True 可显示明细。重复执行不叠加前缀；full 结果复用于改名和收尾，避免为命名再次解码。hash/quick 的历史强度标记不能仅因改名升级为 full。
+日志保留当前画廊阶段与颜色，显示已符合/待迁移/无映射数量、迁移结果；逐文件路径写完整日志，`logging.log_console_details=True` 可显示明细。重复执行不叠加前缀；full 结果复用于改名和收尾，避免为命名再次解码。hash/quick 的历史强度标记不能仅因改名升级为 full。
 
 ## 同一入口的离线操作
 
@@ -72,28 +60,12 @@ py xeH.py --preview-image-names -d "下载根目录" --image-name-mode id-index-
 py xeH.py --rename-existing --check-image-names True --rename-existing-images True -d "下载根目录" --image-name-mode id-index-original --image-index-width 6 --name-truncate True --verify-level full
 ```
 
---rename-existing 是显式本地模式，不读 Cookie/URL 文件、不创建下载器、不发 HTTP、不重建 ZIP。它按现有清单核验并迁移有效页，对缺失/损坏报告失败，不联网补图。取消退出 130，重跑同一命令恢复；预览不能替代校验结果。默认 --check-only 保持原内容只读检查用途，不隐式改图片名。若实际路径很长，应继续使用用户现有 240 字节/240 UTF-16 预算，而非通过提高限制掩盖目标介质限制。
-
-## 本轮实测证据与范围
-
-- 211 项完整回归通过，60.107 秒，真实 SMB 已启用，无跳过；新增 23 项涵盖页序、格式、范围、重名、截断、旧编号、无映射、开关、宽度变化、冲突、转换/本地修复、预览/离线原入口和取消恢复。
-- 真实原入口进程在实际移名后注入 KeyboardInterrupt，退出 130；新进程关闭文件名检查后仍恢复事务，最终全部哈希及映射正确。HTTP 拦截只允许合成元数据，两次运行共两次元数据请求、零图片请求。其他本地及实际 SMB 注入覆盖暂存、提交、最后一次移动和清单提交/清理之间的取消。
-- 完整 BAT 的批量紧凑、旧逐 URL 详细/历史回放、下载中取消再启及真实 SMB 均使用用户新配置实测；旧页码文件迁移后仍仅补合成缺页，逐页不同内容及哈希正确。保留原 188 项覆盖，没有放松原退出码、重试/失败清单、日志、范围、ZIP及 full 检查断言。
-- 在最终 IMAGENAMES 版本真实 Windows PTY 另跑两个完整 BAT 模式：WARN 黄色、ERROR 红色、历史回放颜色正常；isatty=True，原生颜色 API 全部成功。
-- wheel 构建及安装后的原入口双进程 full 校验、本地迁移、部分缺页失败报告与哈希/排序检查通过，运行时 HTTP 禁止。构建使用临时隔离构建依赖，不修改全局 Python。
-- 只读预览用户真实 SMB 的 61 个画廊/8305 页清单：全部能生成规则，待迁移 8305，最长 75 UTF-8 字节，零命名错误；未解码/重新校验这些实际图片，未执行实际批量迁移，也未联网核对内容。
-- 工作区 image_names_regression.log、image_names_focused.log、image_names_package.log、image_name_acceptance/ 和 IMAGE_NAMES_ACCEPTANCE.json 保存运行证据。用户图片、URL、Cookie、运行清单及预览不提交。
-
-## 多链接的后台预检查已实现
-
-用户要求本轮完成后提醒：当前画廊下载时，后台预先识别其他待处理链接的本地画廊、文件存在性及命名规则，让下载与本地检查重叠。目录未找到时立即跳过图片枚举/检查。下一轮还需设计作品 ID 索引与否定结果缓存、受限预检查队列、下载/改名互斥和结果失效、SMB/CPU/内存资源分配、取消恢复以及保持按画廊可读的日志。
-
-后续批次已实现，当前完整版 BACKGROUND_PRECHECK_ENABLED=True、BACKGROUND_PRECHECK_LOOKAHEAD=3，SEQUENTIAL_GALLERIES=True 保留。检查图片及计算命名计划在后台只读完成，修复、迁移与成功确认仍由前台接管。配置、独立日志及现有本地/SMB实测见 [后台预检查说明](BACKGROUND_PRECHECK.zh.md)。
+--rename-existing 是显式本地模式，不读 Cookie/URL 文件、不创建下载器、不发 HTTP、不重建 ZIP。它按现有清单核验并迁移有效页，对缺失/损坏报告失败，不联网补图。取消退出 130，重跑同一命令恢复；预览不能替代校验结果。默认 --check-only 保持原内容只读检查用途，不隐式改图片名。若实际路径很长，应继续使用配置的 UTF-8/UTF-16 预算，而非通过提高限制掩盖目标介质限制。
 
 
 ## 正常下载流程的本地优先与半途改名恢复（2026-12-11）
 
-继续运行原来的完整版 download.bat。这次没有新增入口或开关，也没有修改 config.py、内置默认配置或配置示例。已有 check_image_names / rename_existing_images 仍控制命名检查和新迁移；未完成事务不受这两个开关关闭影响，必须先恢复，才能判断哪些页实际缺失。
+继续运行原来的完整版 download.bat。命名功能接入原正常下载流程，配置统一读取根目录 config.py。已有 check_image_names / rename_existing_images 仍控制命名检查和新迁移；未完成事务不受这两个开关关闭影响，必须先恢复，才能判断哪些页实际缺失。
 
 本地处理顺序如下：
 
@@ -116,6 +88,6 @@ py xeH.py --rename-existing --check-image-names True --rename-existing-images Tr
 
 普通前缀迁移现在使用version2直接事务，每张一次不覆盖改名，不复制图片。原名/目标无依赖才走此路径；交换、循环、大小写及旧version1保留两阶段。先写计划，移动边界检查源签名/链接/类型，移动后转移本轮full结果；重启按实际位置和原哈希恢复，名称冲突或外部变化停止。不要手删.xeh-name-migration.json；原格式接收另有.xeh-original-commit.json，完成后自动清除，同样不是可以随意删除的垃圾。
 
-用户{title_enriched} {compact_meta}超限时，ID、已知分类、已知语言和页数先占预算，原标题主体和作者段随后分配，parody逐项填剩余空间并用+N标识剩余项。不会因作者过长把分类/语言整块扔掉；原题语言标记被截掉会回补语言短码，无元数据不猜语言。默认{title}不改变。完整信息、原始名、显示字段及预算保存在Manifest的metadata/naming.field_budget。MISC代表misc其他分类，与省略符…无关。
+自定义 {title_enriched} {compact_meta}超限时，ID、已知分类、已知语言和页数先占预算，原标题主体和作者段随后分配，parody逐项填剩余空间并用+N标识剩余项。不会因作者过长把分类/语言整块扔掉；原题语言标记被截掉会回补语言短码，无元数据不猜语言。默认{title}不改变。完整信息、原始名、显示字段及预算保存在Manifest的metadata/naming.field_budget。MISC代表misc其他分类，与省略符…无关。
 
-日志新增完整亮青色作品标题栏，不依赖是否需要下载；结果仍按当前画廊顺序显示。性能、取消/新进程与SMB证据见改动记录第24节；本轮只预览真实目录名，未对真实用户库批量执行新规则。
+日志新增完整亮青色作品标题栏，不依赖是否需要下载；结果仍按当前画廊顺序显示。性能、事务取消及真实 SMB 的验收范围见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。

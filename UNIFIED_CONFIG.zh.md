@@ -1,6 +1,6 @@
 # 统一配置、近期运行记录与画廊清理
 
-日常仍运行完整版 `download.bat`。配置集中在程序根目录 `config.py`，已有用户配置已迁移并补充中文注释；`config.example.py` 是可提交、不含凭据的示例，`xeHentai/config.py` 是项目默认值的唯一来源。完整版的解释器/源码自检、Cookie字段检查、逐链接或批量模式、终端颜色、画廊分隔、失败汇总、诊断回放和暂停结束流程仍在。简版仅作调用同一配置的参考，不再维护另一套默认值。
+日常仍运行完整版 `download.bat`。配置集中在程序根目录 `config.py`，公开模板按功能分组并有中文注释；`config.example.py` 是可提交、不含凭据的示例，`xeHentai/config.py` 是项目默认值的唯一来源。完整版的解释器/源码自检、Cookie字段检查、逐链接或批量模式、终端颜色、画廊分隔、失败汇总、诊断回放和暂停结束流程仍在。简版仅作调用同一配置的参考，不再维护另一套默认值。
 
 ## 配置优先级和分类
 
@@ -29,16 +29,13 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 
 `--show-config` 显示分组有效值及来源，隐藏 Cookie、账号/密钥及代理认证；不会读取 Cookie/URL 内容、访问网络或创建下载/运行目录。帮助、版本和历史回放不受损坏的下载配置阻塞，也不计入运行轮数。旧参数、原 API 和原 `-r` 命名兼容保留。
 
-## 用户当前配置
+## 公开模板与项目默认
 
-- 下载位置沿用当前 UNC 共享；旧位置在用户配置注释中保留。
-- `image_format='original'`，`make_archive=False`；目录仍使用 `{title_enriched} {compact_meta}` 与240字节/保留ID设置。
-- 图片仍为 `id-index-original`、6位页码；`check_image_names=True`、`rename_existing_images=True`。项目默认的已有文件名检查仍为 False，迁移许可为 True。
-- full / parallel / 32个逻辑核心 / 8个读取线程 / 2048 MiB预读取输入预算；后台 True、窗口3，前后台日志分开。
-- `logging.log_keep_recent_runs=10`，`cleanup.cleanup_temp_after_success=True`，`cleanup.original_backup_policy='converted-only'`，`cleanup.keep_check_cache_after_success=False`。
-- 原自定义脚本的 `auto_update='off'` 已迁入配置。
+`config.example.py` 供首次复制；已有 `config.py` 不被模板覆盖。模板启用原标题补缺/紧凑后缀、240字节和全路径限制、ID保留、6位图片前缀、已有名称检查及迁移、full并行、后台窗口3和成功清理，保存原编码且不打包。它使用临时下载目录及虚构别名，核心数自动、读取线程8、预读取预算512 MiB，不包含使用者的机器或图库信息。
 
-原生默认的预读取预算为512 MiB；用户配置为2 GiB。预算是按需使用的压缩图片输入 RAM，不是磁盘缓存，也不包含解码后像素、进程池和操作系统缓存。接收和转换阶段本来需要的临时文件与 RAM 预读取是不同用途。
+项目默认仍为原标题 `{title}`、已有名称检查关闭、串行full、后台和成功清理关闭。两套设置区别详见 [使用说明](SAFE_DOWNLOAD.zh.md)。需要更大 RAM 输入预算可自行设 `verification.verify_prefetch_mib=2048`，无需在BAT里补参数。
+
+预算按需使用，约束压缩图片输入 RAM，不是磁盘缓存，也不包含解码后像素、进程池或系统缓存。转换/接收阶段原有暂存文件是另一用途。自己的 UNC、核心数和凭据只写本机配置。
 
 ## 最近10轮存在哪里
 
@@ -76,7 +73,7 @@ runtime/runs/run-时间-随机ID/
 - `.xeh-check-cache.json`：可再生校验数据。取消后的已验证文件检查点留在各画廊；完成且设置不保留时删除。全目录离线校验仍共用原有一个进程池，检查点按画廊保存，不在下载根目录积累大缓存。正常 full 完成后下一次 full 会重新解码，不能因清缓存优化变成 hash/quick。
 - `.xeh-name-migration.json`：尚未结束的改名事务，恢复完成前不清理。`.xeh.lock` 为1字节互斥锁文件，不是图片副本。
 
-为保留旧API独立原图副本的兼容行为，项目默认 `cleanup_temp_after_success=False`；用户配置和公开示例显式开启。普通自动清理遇到非full会deferred；离线清理始终full。
+为保留旧API独立原图副本的兼容行为，项目默认 `cleanup_temp_after_success=False`；公开示例显式开启；已有用户配置以自己的值为准。普通自动清理遇到非full会deferred；离线清理始终full。
 
 清理计划先写进画廊 Manifest，再删除有明确归属的副本。取消后根据当前通过验证的成品和记录继续；多页共用原图时必须全部有效才可删除并同步所有引用。删除前重新核对文件状态，发生变化则保留。清理警告不会把有效成品误计成需要重新下载，也不降低 full 的结构/所有帧解码/哈希要求。
 
@@ -97,7 +94,7 @@ py .\xeH.py --cleanup-existing -d "\\server\share\downloads\GalleryDownload\." -
 
 ## 完整版BAT实际保留的参数（配置覆盖复查）
 
-日常业务配置只改根目录 `config.py`。完整版BAT不再转发 Cookie/URL 文件、`-l/--logpath`、`--log-mirror`、后台开关等业务选项，也不在每个子进程重复传 `--config`。简版参考里的固定 `--auto-update off` 同步移除，当前用户配置本身仍为off。
+日常业务配置只改根目录 `config.py`。完整版BAT不再转发 Cookie/URL 文件、`-l/--logpath`、`--log-mirror`、后台开关等业务选项，也不在每个子进程重复传 `--config`。简版参考里的固定 `--auto-update off` 同步移除，公开配置模板本身为off。
 
 | BAT实际参数 | 用途 |
 |---|---|
