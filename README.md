@@ -14,6 +14,8 @@ Use Python 3.10+ and install `requirements.txt` (including Pillow 12+). Copy `co
 
 See the [current usage guide](SAFE_DOWNLOAD.zh.md), [detailed changes](CHANGE_RECORD.zh.md), [configuration](UNIFIED_CONFIG.zh.md), and [privacy notes](PRIVACY.zh.md). Project defaults retain the original gallery-title naming; the public template opts into enhanced naming and background checks. Private configuration, inputs, media and run records are ignored.
 
+Gallery records now use compact XZ-compressed manifests. Legacy JSON and ZIP records remain readable; see [format, migration and field policy](MANIFEST_FORMAT.zh.md).
+
 ## TL;DR
 
 Windows users can download packed binaries from [here](https://github.com/fffonion/xeHentai/releases) or [here](http://dl.yooooo.us/share/xeHentai/). The package is built using [PyInstaller](http://www.pyinstaller.org/).

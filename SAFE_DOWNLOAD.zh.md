@@ -89,6 +89,11 @@ Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不�
 
 ## 验证与公开
 
-公开文件导出已通过 299 项 Windows/Python 3.14 回归，包含真实 SMB 隔离目录和原完整启动流程；真实 HTTP 被拦截，没有重下用户图片。具体范围与未测边界见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。
+最终功能代码已通过 321 项 Windows/Python 3.14 回归，包含真实 SMB 隔离目录和原完整启动流程；真实 HTTP 被拦截，没有重下用户图片。具体范围与未测边界见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。
 
 本机 `config.py`、Cookie、URL、私有别名、下载内容和运行资料均被忽略。不要公开运行目录或仓库外回滚备份。见 [隐私说明](PRIVACY.zh.md)。
+
+
+## 精简压缩的作品清单
+
+新写入使用`.xeh-manifest.json.xz`，旧JSON兼容读取并在安全保存时迁移。永久记录只保留作品资料、图片映射和必要来源，不积累校验指纹、命名预算或清理统计。`py xeH.py --compact-manifests -d temp_downloads --dry-run`可预览纯元数据整理，去掉`--dry-run`才实施；它不读图片，不等同于full。字段、配置、恢复规则和独立建库读取见 [详细说明](MANIFEST_FORMAT.zh.md)。
