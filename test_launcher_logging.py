@@ -11,7 +11,7 @@ REPO=Path(__file__).parent
 
 @unittest.skipUnless(os.name=='nt','Windows full launcher acceptance')
 class FullLauncherLoggingTests(unittest.TestCase):
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -36,7 +36,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
             (local/'urls.txt').write_text('\n'.join(urls)+'\n',encoding='utf-8')
             (local/'cookie.txt').write_text('ipb_member_id=0; ipb_pass_hash=0; igneous=0',encoding='utf-8')
             shutil.copyfile(REPO/'naming_aliases.json',local/'naming_aliases.json')
-            custom='''import io,json,re,time,requests,os,sys,ctypes,_thread
+            custom='''import io,json,re,time,requests,os,sys,ctypes,_thread,threading
 from pathlib import Path
 count=1 if os.environ.get('XEH_SKIP_FAULT')=='1' else 0
 CORE=None
@@ -80,8 +80,34 @@ def init(self,*a,**kw):
     global CORE
     real_init(self,*a,**kw);CORE=self
 xeHentai.__init__=init
+from xeHentai import precheck,verification,check_engine
+def event(kind,gid):
+    with Path(EVENTS).open('a',encoding='utf-8') as output:output.write(json.dumps(dict(kind=kind,gid=str(gid),time=time.monotonic()))+'\\n')
+real_inspect=precheck.inspect_local
+def inspect(*args,**kw):
+    event('background_start',args[1]['gid'])
+    result=real_inspect(*args,**kw)
+    event('background_done',args[1]['gid'])
+    return result
+precheck.inspect_local=inspect
+real_finish=verification.finish
+def finish(task):
+    result=real_finish(task);event('foreground_finished',task.gid);return result
+verification.finish=finish
+real_jobs=check_engine.VerificationSession._run_jobs
+bg_cancelled=False
+def jobs(self,*args,**kw):
+    global bg_cancelled
+    result=real_jobs(self,*args,**kw)
+    if self.background and os.environ.get('XEH_LOG_BG_CANCEL')=='1' and not bg_cancelled:
+        bg_cancelled=True;event('background_cancel_after_chunk','1');_thread.interrupt_main();deadline=time.monotonic()+8
+        while not self._cancel.is_set():
+            if time.monotonic()>deadline:raise RuntimeError('CLI failed to cancel background check')
+            time.sleep(.01)
+    return result
+check_engine.VerificationSession._run_jobs=jobs
 AUDIT_HTTP_BLOCKED=True
-'''.replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl')))
+'''.replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl')))
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
@@ -93,11 +119,13 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertEqual(count,1,name)
             (local/'download.bat').write_bytes(script.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8'))
             result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
-                env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL=str(int(cancel)),XEH_SKIP_FAULT='0'),timeout=50)
+                env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL=str(int(cancel)),XEH_SKIP_FAULT='0',XEH_LOG_BG_CANCEL=str(int(cancel_background))),timeout=50)
             console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
             full=(local/'download_script.log').read_text(encoding='utf-8')
             cancelled_console=None
-            if cancel:
+            first_requests=[]
+            if cancel or cancel_background:
+                first_requests=(local/'image_requests.txt').read_text().splitlines() if (local/'image_requests.txt').exists() else []
                 self.assertEqual(result.returncode,1,console[-3000:])
                 first_batch=json.loads((local/'batch_result.json').read_text(encoding='utf-8'))
                 self.assertTrue(first_batch['interrupted']);self.assertTrue(first_batch['cancelled_by_user'])
@@ -106,11 +134,12 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertNotIn('Traceback',console if not native_tty else full)
                 cancelled_console=console
                 result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
-                    env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL='0',XEH_SKIP_FAULT='1'),timeout=50)
+                    env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL='0',XEH_SKIP_FAULT='1',XEH_LOG_BG_CANCEL='0'),timeout=50)
                 console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
                 full=(local/'download_script.log').read_text(encoding='utf-8')
                 reports=json.loads((root/'check_report.json').read_text(encoding='utf-8'))
                 self.assertGreaterEqual(next(row for row in reports if row['gid']=='0')['verification']['resumed'],5)
+                if cancel_background:self.assertGreaterEqual(next(row for row in reports if row['gid']=='1')['verification']['resumed'],1)
             artifact=os.environ.get('XEH_TEST_LOG_ARTIFACT_DIR')
             if artifact:
                 saved=Path(artifact)/(label+('_native' if native_tty else ''));saved.mkdir(parents=True,exist_ok=True)
@@ -119,12 +148,27 @@ AUDIT_HTTP_BLOCKED=True
                 (saved/'script.log').write_text(full,encoding='utf-8')
                 shutil.copyfile(local/'current_run.log',saved/'task.log')
                 if native_tty:shutil.copyfile(local/'native_colors.jsonl',saved/'native_colors.jsonl')
+                shutil.copyfile(local/'background_events.jsonl',saved/'background_events.jsonl')
+                if (local/'background_precheck.log').exists():shutil.copyfile(local/'background_precheck.log',saved/'background_precheck.log')
             self.assertEqual(result.returncode,1,console[-5000:]+(result.stderr or b'').decode('utf-8',errors='replace'))
             self.assertEqual((local/'failed_urls.txt').read_text(encoding='utf-8').strip(),'invalid-gallery-url')
             if reuse:
                 batch=json.loads((local/'batch_result.json').read_text(encoding='utf-8'))
                 self.assertEqual((batch['successful'],batch['failed'],batch['pool_creations']),(2,1,1))
-            self.assertEqual((local/'image_requests.txt').read_text().splitlines(),['1','2','2'] if cancel else ['1','2'])
+            if cancel_background:
+                self.assertIn(first_requests,([],['1']))
+                self.assertEqual((local/'image_requests.txt').read_text().splitlines(),first_requests+['2'])
+            else:self.assertEqual((local/'image_requests.txt').read_text().splitlines(),['1','2','2'] if cancel else ['1','2'])
+            events=[json.loads(line) for line in (local/'background_events.jsonl').read_text().splitlines()]
+            if reuse and not cancel and not cancel_background:
+                background_done=next(row['time'] for row in events if row['kind']=='background_done' and row['gid']=='1')
+                foreground_done=next(row['time'] for row in events if row['kind']=='foreground_finished' and row['gid']=='0')
+                self.assertLess(background_done,foreground_done,'background must actually finish while the first gallery is still running')
+            if reuse:
+                self.assertIn('后台检查完成',(local/'background_precheck.log').read_text(encoding='utf-8'))
+                self.assertNotIn('后台检查完成',full)
+                self.assertNotIn('后台读取画廊信息',full)
+            else:self.assertFalse((local/'background_precheck.log').exists())
             view=full if native_tty else console
             if native_tty:
                 colors=[json.loads(line) for line in (local/'native_colors.jsonl').read_text().splitlines()]
@@ -132,7 +176,8 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertIn(6,[c['color'] for c in colors]);self.assertIn(12,[c['color'] for c in colors])
             retry_view=cancelled_console if cancel and not native_tty else view
             retry=[line for line in retry_view.splitlines() if '#6' in line and '出错' in line]
-            self.assertTrue(retry,console[-5000:]);self.assertTrue(all('WARN -' in line for line in retry))
+            if not cancel_background:self.assertTrue(retry,console[-5000:])
+            self.assertTrue(all('WARN -' in line for line in retry))
             self.assertTrue(all('[GID:0]' in line for line in retry))
             self.assertNotIn('DEBG - [', '\n'.join(retry))
             self.assertIn('Verification timing:',full)
@@ -162,7 +207,7 @@ AUDIT_HTTP_BLOCKED=True
                     if not (gid=='0' and n==6):self.assertEqual(item['source_name_origin'],'local-fallback')
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
-            print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel,real_http=0)),flush=True)
+            print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
 
     def test_full_batch_compact_ordered_retry_and_summary(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='local_compact')
@@ -172,6 +217,9 @@ AUDIT_HTTP_BLOCKED=True
 
     def test_ordered_batch_cancellation_and_restart_keeps_preverified_pages(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),cancel=True,label='local_cancel_restart')
+
+    def test_background_check_cancelled_via_real_cli_then_restarts(self):
+        with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),cancel_background=True,label='background_cancel_restart')
 
     def test_smb_full_launcher_contract(self):
         parent=os.environ.get('XEH_TEST_SMB_PARENT')

@@ -12,7 +12,7 @@ REM ============================================================
 REM Script Version
 REM ============================================================
 
-set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+IMAGENAMES-20261210-CONFIG2"
+set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+BACKGROUND-20261210"
 
 
 REM ============================================================
@@ -117,6 +117,18 @@ set "VERIFY_ORIGINALS=False"
 REM Reuse one original xeH process and its check pool for all URLs.
 REM False retains the original per-URL subprocess mode.
 set "BATCH_REUSE=True"
+
+REM 后台预检查：当前画廊下载时，提前读取后续链接信息并检查已有目录、图片和命名。
+REM True=开启；False=关闭，恢复原串行准备流程。程序默认关闭，你的脚本开启。
+REM 后台不下载图片、不改名、不修复；轮到该画廊时再复用检查结果并执行必要操作。
+REM 链接不可用或本地目录不存在时跳过图片检查；访问异常不会被当成目录不存在。
+REM 需要 BATCH_REUSE=True；旧逐 URL 子进程模式保留原行为并关闭后台预检查。
+set "BACKGROUND_PRECHECK_ENABLED=True"
+
+REM 最多提前准备几个后续画廊，范围 1～32；推荐 3，避免无限读取 SMB 和占用内存。
+REM CPU、读取线程及预读取 RAM 与前台共用现有 VERIFY 配置，前台校验优先。
+REM 后台详细日志独立保存为 background_precheck.log，不混入当前画廊的终端输出。
+set "BACKGROUND_PRECHECK_LOOKAHEAD=3"
 REM Ordered gallery blocks; keep detailed diagnostics in files by default.
 set "SEQUENTIAL_GALLERIES=True"
 set "CONSOLE_DETAILS=False"
@@ -135,6 +147,10 @@ REM ============================================================
 REM Internal Files
 REM ============================================================
 
+REM 内部计算有效开关：保留旧逐 URL 模式，不跨进程启动额外下载入口。
+set "BACKGROUND_PRECHECK_EFFECTIVE=%BACKGROUND_PRECHECK_ENABLED%"
+if /i "%BATCH_REUSE%"=="False" set "BACKGROUND_PRECHECK_EFFECTIVE=False"
+set "BACKGROUND_PRECHECK_LOG=%~dp0background_precheck.log"
 set "SCRIPT_LOG=%~dp0download_script.log"
 set "RUN_LOG=%~dp0current_run.log"
 set "FAILED_FILE=%~dp0failed_urls.txt"
@@ -392,6 +408,9 @@ echo   %VERIFY_LEVEL%, %VERIFY_MODE%, %VERIFY_CORES% cores, %VERIFY_PREFETCH_MIB
 echo.
 echo Log View:
 echo   Ordered galleries: %SEQUENTIAL_GALLERIES%
+echo   Background precheck: %BACKGROUND_PRECHECK_EFFECTIVE%  Lookahead: %BACKGROUND_PRECHECK_LOOKAHEAD%
+echo   Background log: "%BACKGROUND_PRECHECK_LOG%"
+if /i "%BATCH_REUSE%"=="False" if /i "%BACKGROUND_PRECHECK_ENABLED%"=="True" echo   Background precheck disabled in legacy per-URL mode.
 echo   Console details: %CONSOLE_DETAILS%
 echo   Historical replay: %REPLAY_DIAGNOSTICS%
 echo.
@@ -548,6 +567,7 @@ REM Append a dot component so a trailing backslash cannot escape the closing quo
 --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
 --verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% ^
 --sequential-galleries %SEQUENTIAL_GALLERIES% --console-details %CONSOLE_DETAILS% ^
+--background-precheck-enabled %BACKGROUND_PRECHECK_EFFECTIVE% --background-precheck-lookahead %BACKGROUND_PRECHECK_LOOKAHEAD% --background-precheck-log "%BACKGROUND_PRECHECK_LOG%" ^
 -t %THREADS% ^
 --timeout %TIMEOUT% ^
 --auto-update off ^
@@ -692,6 +712,7 @@ echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress f
 --verify-mode %VERIFY_MODE% --verify-cores %VERIFY_CORES% --verify-level %VERIFY_LEVEL% --verify-originals %VERIFY_ORIGINALS% ^
 --verify-io-threads %VERIFY_IO_THREADS% --verify-prefetch-mib %VERIFY_PREFETCH_MIB% --verify-pipeline %VERIFY_PIPELINE% ^
 --sequential-galleries %SEQUENTIAL_GALLERIES% --console-details %CONSOLE_DETAILS% ^
+--background-precheck-enabled %BACKGROUND_PRECHECK_EFFECTIVE% --background-precheck-lookahead %BACKGROUND_PRECHECK_LOOKAHEAD% --background-precheck-log "%BACKGROUND_PRECHECK_LOG%" ^
 -t %THREADS% ^
 --timeout %TIMEOUT% ^
 --auto-update off ^
