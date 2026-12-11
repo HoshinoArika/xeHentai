@@ -4,7 +4,7 @@ import hashlib,json,os,re,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 
 from PIL import Image
-from xeHentai import integrity
+from xeHentai import integrity, manifest as manifest_store
 from xeHentai.check_engine import allowed_cpus
 
 REPO=Path(__file__).parent
@@ -12,7 +12,7 @@ REPO=Path(__file__).parent
 
 @unittest.skipUnless(os.name=='nt','Windows full launcher acceptance')
 class FullLauncherLoggingTests(unittest.TestCase):
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -31,8 +31,14 @@ class FullLauncherLoggingTests(unittest.TestCase):
                     Image.frombytes('RGB',(96,96),unique).save(target,format='JPEG',quality=90)
                     pages[str(n)]=dict(integrity.inspect_image(target),file=target.name,conversion=dict(target='original',quality=95))
                     expected[(gid,n)]=hashlib.sha256(target.read_bytes()).hexdigest()
-                integrity.atomic_json(folder/integrity.MANIFEST,dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6))
+                saved=dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6)
+                if startup_legacy:(folder/manifest_store.LEGACY).write_text(json.dumps(saved),encoding='utf-8')
+                else:integrity.atomic_json(folder/integrity.MANIFEST,saved)
             self.assertEqual(len(set(expected.values())),11)
+            if startup_legacy:
+                orphan=root/'not-in-url-list';orphan.mkdir();shutil.copyfile(source,orphan/'keep.jpg')
+                (orphan/manifest_store.LEGACY).write_text(json.dumps(dict(gid='9',title='orphan',total=1,pages={'1':dict(integrity.inspect_image(orphan/'keep.jpg'),file='keep.jpg')})),encoding='utf-8')
+                orphan_hash=hashlib.sha256((orphan/'keep.jpg').read_bytes()).hexdigest()
             urls=['https://exhentai.org/g/%s/abcdef1234/'%gid for gid in ('0','1')]+['invalid-gallery-url']
             url_file=local/('custom links.txt' if custom_config else 'urls.txt')
             cookie_file=local/('custom cookie.txt' if custom_config else 'cookie.txt')
@@ -83,7 +89,7 @@ real_init=xeHentai.__init__
 def init(self,*a,**kw):
     global CORE
     real_init(self,*a,**kw);CORE=self
-    keys=('manifest_compression_level','manifest_max_decoded_mib','log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update')
+    keys=('manifest_auto_compact','manifest_compression_level','manifest_max_decoded_mib','log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update')
     with Path(OBSERVED).open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(values={key:self.cfg.get(key) for key in keys},sources={key:self.cfg.get('_config_origins',{}).get(key) for key in keys}))+chr(10))
 xeHentai.__init__=init
 from xeHentai import precheck,verification,check_engine
@@ -158,7 +164,7 @@ AUDIT_HTTP_BLOCKED=True
                 profile['background_precheck'].update(background_precheck_log=str(custom_background),background_precheck_lookahead=1)
                 profile['verification'].update(verify_cores=1,verify_prefetch_mib=128)
                 profile['download'].update(download_timeout=17,download_thread_cnt=2)
-                profile['manifest']=dict(manifest_compression_level=0,manifest_max_decoded_mib=32)
+                profile['manifest']=dict(manifest_auto_compact=False,manifest_compression_level=0,manifest_max_decoded_mib=32)
                 profile['images']=dict(image_format='original',image_quality=61)
                 profile['archive']=dict(make_archive=False)
             (local/'config.py').write_text('CONFIG = '+repr(profile),encoding='utf-8')
@@ -209,6 +215,10 @@ AUDIT_HTTP_BLOCKED=True
             self.assertFalse((root/'check_timing.json').exists())
             self.assertFalse((run/'work').exists())
             self.assertNotEqual(json.loads((run/'run.json').read_text())['status'],'running')
+            if startup_legacy:
+                self.assertEqual(full.count('启动检查：精简已有画廊 Manifest（仅元数据）'),1)
+                self.assertTrue((orphan/manifest_store.NAME).exists());self.assertFalse((orphan/manifest_store.LEGACY).exists())
+                self.assertEqual(hashlib.sha256((orphan/'keep.jpg').read_bytes()).hexdigest(),orphan_hash)
             if custom_config:
                 self.assertTrue(custom_primary.read_text(encoding='utf-8').startswith('ERROR - [old] historical primary sentinel\n'))
                 self.assertTrue(custom_mirror.read_text(encoding='utf-8').startswith('historical mirror sentinel\n'))
@@ -222,7 +232,7 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertEqual(len(observed),1 if reuse else 3)
                 for row in observed:
                     actual=row['values']
-                    for key,expected_value in dict(manifest_compression_level=0,manifest_max_decoded_mib=32,log_path=str(custom_primary),log_mirror=str(custom_mirror),background_precheck_log=str(custom_background),verify_cores=1,verify_prefetch_mib=128,download_timeout=17,download_thread_cnt=2,image_format='original',make_archive=False,image_quality=61,cookie_file=str(cookie_file),auto_update='off').items():
+                    for key,expected_value in dict(manifest_auto_compact=False,manifest_compression_level=0,manifest_max_decoded_mib=32,log_path=str(custom_primary),log_mirror=str(custom_mirror),background_precheck_log=str(custom_background),verify_cores=1,verify_prefetch_mib=128,download_timeout=17,download_thread_cnt=2,image_format='original',make_archive=False,image_quality=61,cookie_file=str(cookie_file),auto_update='off').items():
                         self.assertEqual(actual[key],expected_value,(key,actual))
                         self.assertEqual(row['sources'][key],str(local/'config.py'),key)
                     self.assertEqual(actual['background_precheck_enabled'],reuse)
@@ -351,6 +361,11 @@ AUDIT_HTTP_BLOCKED=True
         parent=os.environ.get('XEH_TEST_SMB_PARENT')
         if not parent:self.skipTest('actual SMB not configured')
         self.run_case(Path(parent),label='smb_original_commit_restart',cancel_commit=True)
+
+    def test_startup_auto_compacts_unlisted_gallery_in_full_batch_and_legacy(self):
+        for reuse in (True,False):
+            with tempfile.TemporaryDirectory() as root:
+                self.run_case(Path(root),reuse=reuse,label='startup_auto_'+str(reuse),startup_legacy=True)
 
     def test_smb_full_launcher_contract(self):
         parent=os.environ.get('XEH_TEST_SMB_PARENT')

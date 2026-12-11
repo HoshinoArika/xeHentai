@@ -11,7 +11,7 @@ import types
 from . import config as defaults_file
 
 ALIASES = {
- 'manifest': {'compression_level':'manifest_compression_level','max_decoded_mib':'manifest_max_decoded_mib'},
+ 'manifest': {'auto_compact':'manifest_auto_compact','compression_level':'manifest_compression_level','max_decoded_mib':'manifest_max_decoded_mib'},
  'paths': {'download_dir':'dir','runtime_dir':'runtime_dir','urls_file':'urls_file','cookie_file':'cookie_file','aliases_file':'name_aliases_file'},
  'download': {'threads':'download_thread_cnt','scan_threads':'scan_thread_cnt','timeout_seconds':'download_timeout','range':'download_range','original_resolution':'download_ori'},
  'network': {'proxies':'proxy','image_proxy':'proxy_image','images_only_proxy':'proxy_image_only','request_retries':'request_retries','metadata_timeout_seconds':'metadata_timeout_seconds'},

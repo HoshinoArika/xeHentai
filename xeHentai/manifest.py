@@ -152,7 +152,8 @@ def unpack(value):
 
 def decode(raw,options=None):
     _,limit=_settings(options)
-    if raw.startswith(b'\xfd7zXZ\x00'):
+    compressed=raw.startswith(b'\xfd7zXZ\x00')
+    if compressed:
         decoder=lzma.LZMADecompressor(memlimit=96*1024*1024)
         try:decoded=decoder.decompress(raw,max_length=limit+1)
         except lzma.LZMAError as exc:raise ValueError('invalid compressed manifest') from exc
@@ -161,7 +162,9 @@ def decode(raw,options=None):
     if len(raw)>limit:raise ValueError('manifest exceeds decoded size limit')
     value=json.loads(raw.decode('utf-8-sig'))
     if not isinstance(value,dict):raise ValueError('manifest must be an object')
-    return bind(unpack(value) if 'v' in value else value,options)
+    data=bind(unpack(value) if 'v' in value else value,options)
+    data.stored_compact=bool(compressed and value.get('v')==1)
+    return data
 
 def encode(data,options=None):
     options=options if options is not None else getattr(data,'options',None)
@@ -265,6 +268,7 @@ def save(folder,data,options=None):
             _finish_migration(folder)
         else:atomic_bytes(new,raw)
         if len(state)==2:state_path.unlink(missing_ok=True)
+    if isinstance(data,Record):data.last_saved_bytes=len(raw);data.stored_compact=True
     return new
 
 def archive_name(archive):
@@ -290,18 +294,81 @@ def compact_tree(root,options=None,dry_run=False,ids=None):
         return _compact_tree(root,options,dry_run,ids)
 
 
-def _compact_tree(root,options,dry_run,ids):
+def _compact_tree(root,options,dry_run,ids,folders=None,skip_current=False,progress=None):
     from .naming import gallery_directories
     rows=[]
-    for folder in [root]+list(gallery_directories(root)):
+    folders=[root]+list(gallery_directories(root)) if folders is None else folders
+    for number,folder in enumerate(folders):
+        if progress:progress.update('读取/精简清单',number,len(folders))
         try:
             if not exists(folder):continue
             file=path(folder);data=load(folder,options)
             if ids and str(data['gid']) not in ids:continue
             if data.get('pending_original_commits') or data.get('cleanup',{}).get('pending') or any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json',STATE)):
                 rows.append(dict(gid=data['gid'],status='deferred',reason='unfinished gallery transaction'));continue
-            before=file.stat().st_size;raw=encode(data,options)
-            if not dry_run:save(folder,data,options)
-            rows.append(dict(gid=data['gid'],status='preview' if dry_run else 'passed',before_bytes=before,after_bytes=len(raw)))
-        except (ValueError,OSError,KeyError,TypeError) as exc:rows.append(dict(status='failed',error=str(exc)))
+            if skip_current and file.name==NAME and getattr(data,'stored_compact',False) and not (folder/MIGRATION).exists():
+                rows.append(dict(gid=data['gid'],status='unchanged'));continue
+            before=file.stat().st_size
+            if dry_run:after=len(encode(data,options))
+            else:
+                save(folder,data,options);after=data.last_saved_bytes
+            rows.append(dict(gid=data['gid'],status='preview' if dry_run else 'passed',before_bytes=before,after_bytes=after))
+        except (ValueError,OSError,KeyError,TypeError) as exc:rows.append(dict(status='failed',path=str(folder),error=str(exc)))
     return rows
+
+
+AUTO_MARKER='manifest-auto.json'
+
+
+def _automatic_folders(root,options):
+    """Enumerate manifest names, excluding private payloads and runtime history."""
+    folders=[];errors=[]
+    runtime=options.get('runtime_dir')
+    excluded=os.path.normcase(os.path.abspath(runtime)) if runtime else None
+    def error(exc):errors.append(dict(status='failed',path=str(exc.filename or root),error=str(exc)))
+    for base,dirs,files in os.walk(root,followlinks=False,onerror=error):
+        dirs[:]=[name for name in dirs if not name.startswith(('.', '_', 'xeh-stage-')) and not (Path(base)/name).is_symlink() and os.path.normcase(os.path.abspath(Path(base)/name))!=excluded]
+        if any(name in files for name in NAMES):folders.append(Path(base))
+    return folders,errors
+
+
+def automatic(root,options,log):
+    """Startup-only metadata pass. Caller holds the original download root lock."""
+    from .configuration import resolve
+    from .filesystem_progress import StageProgress
+    options=resolve(options)
+    if not options['manifest_auto_compact']:return dict(status='disabled')
+    root=Path(root);identity=os.path.normcase(os.path.abspath(root));marker=None
+    directory=options.get('run_directory')
+    if directory:
+        from .run_history import _owned
+        directory=Path(directory)
+        if _owned(directory,directory.parent):
+            work=directory/'work'
+            if work.is_symlink() or (hasattr(work,'is_junction') and work.is_junction()):raise ValueError('linked automatic manifest work directory')
+            marker=work/AUTO_MARKER
+            if marker.is_symlink():marker=None
+            try:
+                previous=json.loads(marker.read_text(encoding='utf-8'))
+                if previous.get('version')==1 and previous.get('root')==identity:
+                    return dict(status='already-checked')
+                marker=None  # Preserve an unrecognized work file, never overwrite it.
+            except FileNotFoundError:pass
+            except (ValueError,OSError,TypeError,AttributeError):marker=None
+    log.stage('启动检查：精简已有画廊 Manifest（仅元数据）')
+    with StageProgress(log,'启动清单检查',interval=options['verify_progress_interval_seconds']) as progress:
+        progress.update('扫描已有目录')
+        folders,errors=_automatic_folders(root,options)
+        rows=_compact_tree(root,options,False,None,folders=folders,skip_current=True,progress=progress)+errors
+        progress.update('检查完成',len(folders),len(folders))
+    counts={status:sum(row['status']==status for row in rows) for status in ('passed','unchanged','deferred','failed')}
+    for row in rows:
+        if row['status']=='passed':log.info('自动精简 Manifest [GID:%s]：%d -> %d 字节',row['gid'],row['before_bytes'],row['after_bytes'])
+        elif row['status']=='deferred':log.warning('自动精简延期 [GID:%s]：存在未完成事务，留给原流程恢复。',row['gid'])
+        elif row['status']=='failed':log.warning('自动精简未完成，原文件保留：%s | %s',row.get('path',''),row['error'])
+    summary=dict(status='checked',**counts)
+    log.info('启动清单检查完成：已精简 %d，已是精简格式 %d，延期 %d，需处理 %d；未读取图片。',counts['passed'],counts['unchanged'],counts['deferred'],counts['failed'])
+    if marker:
+        try:atomic_bytes(marker,_json(dict(version=1,root=identity,summary=summary)))
+        except OSError as exc:log.warning('本轮清单检查标记未保存：%s；旧逐 URL 模式可能重复检查。',exc)
+    return summary

@@ -232,6 +232,9 @@ def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
 def _run_tasks(xeH, opt):
     log = xeH.logger
     try:
+        if getattr(opt,'manifest_auto_compact',False):
+            from .manifest import automatic
+            automatic(opt.dir,vars(opt),log)
         if opt.urls:
             if getattr(opt,'batch_progress',False):log.stage('批次准备：检查链接并建立任务队列')
             for u in opt.urls:

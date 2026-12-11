@@ -92,6 +92,8 @@ CONFIG = {
     # 15 Manifest：长期信息精简后使用XZ压缩；不包含运行统计/文件状态指纹。
     # compression_level：0～9，默认6；更高不保证更小，且压缩内存和耗时可能增加。
     # max_decoded_mib：单份元数据解压/读取上限，避免损坏文件无限膨胀；不是图片预读取预算。
-    'manifest': {'manifest_compression_level': 6, 'manifest_max_decoded_mib': 64},
+    # 启动原下载流程时自动检查整个下载目录的已有清单；只处理元数据，不额外检查图片。
+    # 已精简的跳过，未完成事务延期；完整版BAT逐URL模式一轮只做一次。False仅关闭启动检查。
+    'manifest': {'manifest_auto_compact': True, 'manifest_compression_level': 6, 'manifest_max_decoded_mib': 64},
 
 }
