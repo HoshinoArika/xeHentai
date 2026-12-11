@@ -118,6 +118,8 @@ def pack(data):
 def unpack(value):
     if type(value.get('v')) is not int or value.get('v')!=1:raise ValueError('unsupported manifest schema')
     _unknown(value,{'v','g','n','p','u','m','t','j','r','d','w'},'compressed manifest')
+    for field in ('p','m','d','w'):
+        if field in value and not isinstance(value[field],dict):raise ValueError('invalid compressed manifest object: '+field)
     meta=copy.deepcopy(value.get('m') or {})
     if value.get('j') and meta.get('title_main'):meta['title_jpn']=meta['title_main']
     selected=value.get('t',0)
@@ -160,9 +162,13 @@ def decode(raw,options=None):
         if len(decoded)>limit or not decoder.eof or decoder.unused_data:raise ValueError('truncated, oversized or trailing compressed manifest')
         raw=decoded
     if len(raw)>limit:raise ValueError('manifest exceeds decoded size limit')
-    value=json.loads(raw.decode('utf-8-sig'))
-    if not isinstance(value,dict):raise ValueError('manifest must be an object')
-    data=bind(unpack(value) if 'v' in value else value,options)
+    try:
+        value=json.loads(raw.decode('utf-8-sig'))
+        if not isinstance(value,dict):raise ValueError('manifest must be an object')
+        data=bind(unpack(value) if 'v' in value else value,options)
+    except (KeyError,TypeError,AttributeError,IndexError,RecursionError) as exc:
+        # Shared readers (index, precheck, verification) already isolate ValueError.
+        raise ValueError('invalid manifest structure: '+str(exc)) from exc
     data.stored_compact=bool(compressed and value.get('v')==1)
     return data
 
@@ -306,14 +312,22 @@ def _compact_tree(root,options,dry_run,ids,folders=None,skip_current=False,progr
             if ids and str(data['gid']) not in ids:continue
             if data.get('pending_original_commits') or data.get('cleanup',{}).get('pending') or any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json',STATE)):
                 rows.append(dict(gid=data['gid'],status='deferred',reason='unfinished gallery transaction'));continue
-            if skip_current and file.name==NAME and getattr(data,'stored_compact',False) and not (folder/MIGRATION).exists():
-                rows.append(dict(gid=data['gid'],status='unchanged'));continue
+            if skip_current and file.name==NAME and getattr(data,'stored_compact',False):
+                if (folder/MIGRATION).exists():
+                    # path/load verified both hashes. Keep the published snapshot,
+                    # only finish deletion of its matching old snapshot and marker.
+                    size=file.stat().st_size
+                    _finish_migration(folder)
+                    rows.append(dict(gid=data['gid'],status='passed',before_bytes=size,after_bytes=size,recovered=True))
+                else:rows.append(dict(gid=data['gid'],status='unchanged'))
+                continue
             before=file.stat().st_size
             if dry_run:after=len(encode(data,options))
             else:
                 save(folder,data,options);after=data.last_saved_bytes
             rows.append(dict(gid=data['gid'],status='preview' if dry_run else 'passed',before_bytes=before,after_bytes=after))
-        except (ValueError,OSError,KeyError,TypeError) as exc:rows.append(dict(status='failed',path=str(folder),error=str(exc)))
+        # A structurally damaged record must not abort unrelated galleries.
+        except (ValueError,OSError,KeyError,TypeError,AttributeError,IndexError,RecursionError) as exc:rows.append(dict(status='failed',path=str(folder),error=str(exc)))
     return rows
 
 
@@ -363,7 +377,8 @@ def automatic(root,options,log):
         progress.update('检查完成',len(folders),len(folders))
     counts={status:sum(row['status']==status for row in rows) for status in ('passed','unchanged','deferred','failed')}
     for row in rows:
-        if row['status']=='passed':log.info('自动精简 Manifest [GID:%s]：%d -> %d 字节',row['gid'],row['before_bytes'],row['after_bytes'])
+        if row.get('recovered'):log.info('恢复 Manifest 迁移 [GID:%s]：保留已发布精简清单，完成旧快照清理。',row['gid'])
+        elif row['status']=='passed':log.info('自动精简 Manifest [GID:%s]：%d -> %d 字节',row['gid'],row['before_bytes'],row['after_bytes'])
         elif row['status']=='deferred':log.warning('自动精简延期 [GID:%s]：存在未完成事务，留给原流程恢复。',row['gid'])
         elif row['status']=='failed':log.warning('自动精简未完成，原文件保留：%s | %s',row.get('path',''),row['error'])
     summary=dict(status='checked',**counts)

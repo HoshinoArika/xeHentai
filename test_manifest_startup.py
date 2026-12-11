@@ -1,5 +1,5 @@
 """Original startup automatically compacts only metadata, once per launcher run."""
-import hashlib,json,os,subprocess,sys,tempfile,threading,time,unittest
+import copy,hashlib,json,lzma,os,subprocess,sys,tempfile,threading,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 from xeHentai import manifest as m,integrity,configuration,run_history
@@ -114,3 +114,133 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
         if not parent:self.skipTest('actual SMB not provided')
         with integrity.staging_directory(Path(parent),prefix='_startup-contract-') as value:
             root=Path(value);self.assertEqual(root.resolve().parent,Path(parent).resolve());self.native(root)
+
+    def test_malformed_records_warn_and_continue_without_writes(self):
+        with tempfile.TemporaryDirectory() as value:
+            root=Path(value);source=self.legacy(root/'source');payload=m.pack(source)
+            bad=[]
+            for n,mutate in enumerate((lambda d:d.update(m='broken'),lambda d:d.update(p=[]),lambda d:d.update(d=[]))):
+                folder=root/('bad%d'%n);folder.mkdir();data=copy.deepcopy(payload);mutate(data)
+                file=folder/m.NAME;file.write_bytes(lzma.compress(json.dumps(data).encode()));bad.append((file,file.read_bytes(),file.stat().st_mtime_ns))
+            folder=root/'bad-legacy';data=self.legacy(folder,'124');data['pages']=[];file=folder/m.LEGACY;file.write_text(json.dumps(data));bad.append((file,file.read_bytes(),file.stat().st_mtime_ns))
+            folders=[p.parent for p,_,_ in bad]+[root/'source'];log=Log()
+            with integrity.output_lock(root),patch.object(m,'_automatic_folders',return_value=(folders,[])),patch('PIL.Image.open',side_effect=AssertionError('image read')),patch('requests.sessions.Session.request',side_effect=AssertionError('HTTP')):
+                result=m.automatic(root,self.options(root),log)
+            self.assertEqual(result['failed'],len(bad));self.assertEqual(result['passed'],1)
+            for file,raw,mtime in bad:self.assertEqual((file.read_bytes(),file.stat().st_mtime_ns),(raw,mtime))
+            self.assertTrue((root/'source'/m.NAME).exists());self.assertEqual(sum('原文件保留' in text for text in log.messages),len(bad))
+
+    def test_published_migration_recovers_without_rewriting_or_encoding(self):
+        with tempfile.TemporaryDirectory() as value:
+            root=Path(value);folder=root/'gallery';self.legacy(folder);real=m.atomic_bytes
+            def cancel(path,raw):
+                real(path,raw)
+                if path.name==m.NAME:raise KeyboardInterrupt()
+            with integrity.output_lock(root),patch.object(m,'atomic_bytes',side_effect=cancel):
+                with self.assertRaises(KeyboardInterrupt):m.automatic(root,self.options(root),Log())
+            file=folder/m.NAME;before=(file.read_bytes(),file.stat().st_mtime_ns)
+            with integrity.output_lock(root),patch.object(m,'encode',side_effect=AssertionError('published snapshot must not be recompressed')),patch.object(m,'atomic_bytes',side_effect=AssertionError('published snapshot must not be rewritten')):
+                result=m.automatic(root,self.options(root),Log())
+            self.assertEqual(result['passed'],1);self.assertEqual((file.read_bytes(),file.stat().st_mtime_ns),before)
+            self.assertFalse((folder/m.LEGACY).exists());self.assertFalse((folder/m.MIGRATION).exists())
+
+    def native_cancel_recovery(self,root,boundary,storage):
+        folder=root/'gallery';folder.mkdir();data=manifest_fixtures.ManifestTests().fixture(folder,3)
+        (folder/m.LEGACY).write_text(json.dumps(data),encoding='utf-8')
+        expected={row['file']:row['sha256'] for row in data['pages'].values()}
+        with tempfile.TemporaryDirectory(prefix='startup-recovery-control-') as value:
+            control=Path(value);runtime=control/'runtime';profile=control/'config.py'
+            profile.write_text('CONFIG='+repr(dict(paths=dict(dir=str(root),runtime_dir=str(runtime)),verification=dict(verify_level='full',verify_mode='parallel',verify_cores=2),advanced=dict(auto_update='off'))),encoding='utf-8')
+            rows=[]
+            def invoke(mode):
+                guard=r"""import runpy,requests,socket
+from pathlib import Path
+from PIL import Image
+
+def denied(*a,**kw):raise AssertionError('website access forbidden')
+requests.sessions.Session.request=denied
+socket.socket.connect=denied
+if MODE.startswith('startup'):Image.open=denied
+AUDIT_HTTP_BLOCKED=True
+assert requests.sessions.Session.request is denied and socket.socket.connect is denied
+if MODE=='startup-cancel':
+ from xeHentai import manifest as m
+ original=m.atomic_bytes
+ def interrupted(path,raw):
+  if path.name==m.NAME and BOUNDARY=='before-new':raise KeyboardInterrupt()
+  original(path,raw)
+  if path.name==m.NAME and BOUNDARY=='after-new':raise KeyboardInterrupt()
+ m.atomic_bytes=interrupted
+if MODE=='check-cancel':
+ from xeHentai.check_engine import VerificationSession
+ original_jobs=VerificationSession._run_jobs
+ def interrupted(self,jobs,error):
+  original_jobs(self,dict(list(jobs.items())[:1]),error)
+  raise KeyboardInterrupt()
+ VerificationSession._run_jobs=interrupted
+if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
+""".replace('MODE',repr(mode)).replace('BOUNDARY',repr(boundary)).replace('ENTRY',repr(str(REPO/'xeH.py')))
+                compile(guard,'startup and full guarded recovery','exec');wrapper=control/'entry.py';wrapper.write_text(guard,encoding='utf-8')
+                args=['invalid-gallery-url'] if mode.startswith('startup') else ['--check-only']
+                result=subprocess.run([sys.executable,str(wrapper),'--config',str(profile),*args],cwd=control,env=dict(os.environ,PYTHONPATH=str(REPO),PYTHONUTF8='1'),capture_output=True,text=True,encoding='utf-8',timeout=35)
+                text=result.stdout+result.stderr;self.assertNotIn('Traceback',text,text);rows.append(dict(mode=mode,exit=result.returncode,console=text))
+                self.assertFalse(list(runtime.glob('runs/*/work')))
+                return result
+            def timing():
+                file=max(runtime.glob('runs/*/check_timing.json'),key=lambda p:p.stat().st_mtime_ns)
+                return json.loads(file.read_text())
+            self.assertEqual(invoke('startup-cancel').returncode,130)
+            self.assertTrue((folder/m.MIGRATION).exists());self.assertTrue((folder/m.LEGACY).exists())
+            self.assertNotIn('启动清单检查完成',rows[-1]['console'])
+            published=folder/m.NAME;before=(published.read_bytes(),published.stat().st_mtime_ns) if published.exists() else None
+            self.assertEqual(invoke('startup-recover').returncode,1)
+            self.assertFalse((folder/m.LEGACY).exists());self.assertFalse((folder/m.MIGRATION).exists())
+            if before:self.assertEqual((published.read_bytes(),published.stat().st_mtime_ns),before)
+            before=(published.read_bytes(),published.stat().st_mtime_ns)
+            self.assertEqual(invoke('startup-again').returncode,1)
+            self.assertEqual((published.read_bytes(),published.stat().st_mtime_ns),before)
+            text=rows[-1]['console'];end=text.index('启动清单检查完成')
+            self.assertLess(end,text.index('invalid-gallery-url'));self.assertNotIn('启动清单检查进度',text[end:])
+            self.assertEqual(invoke('check-cancel').returncode,130)
+            checkpoint=folder/'.xeh-check-cache.json';cached=(checkpoint.read_bytes(),checkpoint.stat().st_mtime_ns)
+            self.assertEqual(len(json.loads(cached[0])['interrupted']['files']),1)
+            before=(published.read_bytes(),published.stat().st_mtime_ns)
+            self.assertEqual(invoke('startup-with-checkpoint').returncode,1)
+            self.assertEqual((published.read_bytes(),published.stat().st_mtime_ns),before)
+            self.assertEqual((checkpoint.read_bytes(),checkpoint.stat().st_mtime_ns),cached)
+            self.assertEqual(invoke('check-resume').returncode,0);resumed=timing()
+            self.assertEqual((resumed['resumed'],resumed['checked']),(1,2))
+            self.assertEqual(invoke('check-next-full').returncode,0);again=timing()
+            self.assertEqual((again['resumed'],again['checked']),(0,3))
+            for name,digest in expected.items():self.assertEqual(hashlib.sha256((folder/name).read_bytes()).hexdigest(),digest)
+            artifact=os.environ.get('XEH_TEST_MANIFEST_ARTIFACT_DIR')
+            if artifact:
+                target=Path(artifact)/(storage+'-'+boundary);target.mkdir(parents=True,exist_ok=True)
+                for n,row in enumerate(rows):
+                    (target/('%02d-%s.log'%(n,row['mode']))).write_text(row.pop('console'),encoding='utf-8')
+                (target/'result.json').write_text(json.dumps(dict(storage=storage,boundary=boundary,steps=rows,full_after_resume=resumed,full_next_run=again,hashes_unchanged=True,real_http=0),indent=2),encoding='utf-8')
+
+    def test_original_startup_cancel_new_process_and_full_resume(self):
+        for boundary in ('before-new','after-new'):
+            with tempfile.TemporaryDirectory() as value:self.native_cancel_recovery(Path(value),boundary,'local')
+
+    def test_smb_original_startup_cancel_new_process_and_full_resume(self):
+        parent=os.environ.get('XEH_TEST_SMB_PARENT')
+        if not parent:self.skipTest('actual SMB not provided')
+        for boundary in ('before-new','after-new'):
+            with integrity.staging_directory(Path(parent),prefix='_startup-recovery-') as value:
+                root=Path(value);self.assertEqual(root.resolve().parent,Path(parent).resolve());self.native_cancel_recovery(root,boundary,'SMB')
+
+    def test_corrupt_unrelated_compact_manifest_does_not_block_normal_local_reuse(self):
+        from test_local_priority import LocalPriorityTests
+        with tempfile.TemporaryDirectory() as value:
+            root=Path(value);helper=LocalPriorityTests();folder,hashes=helper.fixture(root)
+            corrupt=root/'unrelated';corrupt.mkdir();payload={'v':1,'g':'124','n':0,'p':{},'m':{'tags':'broken'}}
+            raw=lzma.compress(json.dumps(payload).encode());file=corrupt/m.NAME;file.write_bytes(raw);before=file.stat().st_mtime_ns
+            result,events=helper.invoke(root)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertFalse(any('images.example' in item['url'] for item in events))
+            self.assertIn('自动精简未完成，原文件保留',result.stdout)
+            self.assertEqual((file.read_bytes(),file.stat().st_mtime_ns),(raw,before))
+            loaded=m.load(folder)
+            self.assertEqual({key:item['sha256'] for key,item in loaded['pages'].items()},hashes)
