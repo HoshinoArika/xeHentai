@@ -115,3 +115,5 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 ## 精简压缩Manifest
 
 配置新增manifest分组，compression_level/manifest_compression_level默认6，max_decoded_mib/manifest_max_decoded_mib默认64。公开模板和本机配置有中文注释；完整版BAT不新增覆盖值。字段清单、独立读取、旧格式原子迁移及原入口纯元数据维护见 [Manifest格式说明](MANIFEST_FORMAT.zh.md)。
+
+启动自动精简由 `manifest.manifest_auto_compact` 控制，项目默认与公开模板均为 `True`，短别名 `auto_compact` 也可用。直接运行原入口会检查下载目录的已有清单，旧格式迁移、已精简跳过、活动事务延期；只处理元数据。关闭该项不影响正常保存时使用压缩格式。完整版BAT整轮只执行一次，不追加覆盖参数。

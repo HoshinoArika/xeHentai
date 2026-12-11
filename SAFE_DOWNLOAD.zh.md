@@ -97,3 +97,5 @@ Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不�
 ## 精简压缩的作品清单
 
 新写入使用`.xeh-manifest.json.xz`，旧JSON兼容读取并在安全保存时迁移。永久记录只保留作品资料、图片映射和必要来源，不积累校验指纹、命名预算或清理统计。`py xeH.py --compact-manifests -d temp_downloads --dry-run`可预览纯元数据整理，去掉`--dry-run`才实施；它不读图片，不等同于full。字段、配置、恢复规则和独立建库读取见 [详细说明](MANIFEST_FORMAT.zh.md)。
+
+正常启动时默认自动检查并精简已有Manifest，不需要额外步骤。`config.py` 的 `manifest.manifest_auto_compact=True` 控制该行为；已精简的不重写，未完成事务延期，检查只读元数据，不重复读取图片或访问网站。具体恢复约定见 [Manifest格式说明](MANIFEST_FORMAT.zh.md)。
