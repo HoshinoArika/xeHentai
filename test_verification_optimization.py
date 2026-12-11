@@ -210,7 +210,7 @@ class OptimizationTests(unittest.TestCase):
         core=SimpleNamespace(_all_tasks={'a':SimpleNamespace(state=TASK_STATE_FINISHED,url='finished'),
             'b':SimpleNamespace(state=TASK_STATE_PAUSED,url='unfinished')},_verification_runtime=SimpleNamespace(created=1))
         _write_batch_result(core,SimpleNamespace(batch_result_file=str(target)),True)
-        data=json.loads(target.read_text())
+        data=json.loads(target.read_text(encoding='utf-8'))
         self.assertTrue(data['interrupted']);self.assertEqual(data['successful'],1)
         self.assertEqual(data['failed_urls'],['unfinished'])
 
