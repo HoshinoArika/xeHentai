@@ -89,7 +89,7 @@ Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不�
 
 ## 验证与公开
 
-最终功能代码已通过 321 项 Windows/Python 3.14 回归，包含真实 SMB 隔离目录和原完整启动流程；真实 HTTP 被拦截，没有重下用户图片。具体范围与未测边界见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。
+最新功能代码已通过 336 项 Windows/Python 3.14 回归，包含真实 SMB 隔离目录和原完整启动流程；真实 HTTP 被拦截，没有重下用户图片。具体范围与未测边界见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。
 
 本机 `config.py`、Cookie、URL、私有别名、下载内容和运行资料均被忽略。不要公开运行目录或仓库外回滚备份。见 [隐私说明](PRIVACY.zh.md)。
 
