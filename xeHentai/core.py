@@ -45,6 +45,8 @@ class xeHentai(object):
         self._all_tasks = {} # for saving states
         self._all_threads = [[] for i in range(20)]
         self.cfg = config_loader.load()[0] if configuration is None else config_loader.resolve(configuration)
+        from .site_gate import SiteGate
+        self.site_gate = SiteGate(self.cfg)
         self.proxy = None
         self.cookies = {"nw": "1"}
         self.headers = {
@@ -109,6 +111,7 @@ class xeHentai(object):
 
     def _get_httpreq(self, proxy_policy):
         request = HttpReq(self.headers, logger=self.logger, proxy=self.proxy, proxy_policy=proxy_policy, retry=self.cfg["request_retries"], timeout=self.cfg["metadata_timeout_seconds"])
+        request.site_gate = self.site_gate
         request._exit = lambda unused: self._exit >= XEH_STATE_FULL_EXIT
         if self.cfg.get("run_directory"):
             request.debug_path=os.path.join(self.cfg["run_directory"],"debug.htm")
@@ -119,6 +122,7 @@ class xeHentai(object):
             headers = self.headers, proxy = self.proxy, logger = task_logger or self.logger,
             keep_alive = keep_alive, proxy_policy = proxy_policy, timeout = timeout, stream_mode = stream_mode,
             lowspeed_threshold = lowspeed_threshold, retry=self.cfg["worker_request_retries"])
+        worker.site_gate = self.site_gate
         worker._exit=lambda unused:self._exit >= XEH_STATE_FULL_EXIT
         return worker
 
@@ -137,7 +141,7 @@ class xeHentai(object):
             "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
             "verify_io_threads", "verify_prefetch_mib", "verify_pipeline", "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
         from .config import CONFIG
-        cfg.update({k:self.cfg[k] for k in CONFIG['quality']})
+        cfg.update({k:self.cfg[k] for group in ('quality','request_control') for k in CONFIG[group]})
         cfg.update(cfg_dict)
         if 'download_ori' in cfg_dict and 'download_quality' not in cfg_dict:
             cfg['download_quality']='prefer-original' if cfg['download_ori'] else 'standard'
@@ -555,6 +559,8 @@ class xeHentai(object):
                 pass
             self.rpc.join()
         self._verification_runtime.close()
+        if self.site_gate.next:
+            self.site_gate.save_batch()
         # save it again in case we miss something
         self.save_session()
         with self._state_lock:
@@ -594,7 +600,7 @@ class xeHentai(object):
                         _t = Task("", {}, self.logger).from_dict(_)
                         _t.logger=self.logger.bind_task(_t)
                         from .config import CONFIG
-                        _t.config.update({k:self.cfg[k] for k in CONFIG['quality']})
+                        _t.config.update({k:self.cfg[k] for group in ('quality','request_control') for k in CONFIG[group]})
                         _t.config['download_ori']=self.cfg['download_ori']
                         # Older normal-image queues used short keys that cannot
                         # safely identify a specific rendition after upgrading.

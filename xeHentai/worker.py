@@ -103,11 +103,16 @@ class HttpReq(object):
                     f, __not_good = self.proxy.proxied_request(self.session)
                 else:
                     f = self.session.request
-                r = f(method, url,
-                    allow_redirects=False,
-                    data=data,
-                    timeout=self.timeout,
-                    stream=stream_cb != None)
+                gate = getattr(self, 'site_gate', None)
+                if gate:
+                    gate.enter(self, getattr(self, '_quality_request', False) and not stream_cb)
+                try:
+                    r = f(method, url, allow_redirects=False, data=data,
+                          timeout=self.timeout, stream=stream_cb is not None)
+                except BaseException:
+                    if gate:
+                        gate.complete(self)
+                    raise
             except requests.RequestException as ex:
                 message="%s-%s %s %s: %s" % (i18n.THREAD,self.tname,method,url,ex)
                 if getattr(self, '_quality_request', False):
@@ -125,6 +130,17 @@ class HttpReq(object):
                     r.content_length = len(r.content)
                 else:
                     r.content_length = 0
+                if gate:
+                    try:
+                        limited = gate.complete(self, r)
+                    except BaseException:
+                        if r.raw is not None:
+                            r.close()
+                        raise
+                    if limited:
+                        if r.raw is not None:
+                            r.close()
+                        continue
                 log_url = '<quality>' if getattr(self, '_quality_request', False) else url
                 self.logger.verbose("%s-%s %s %s %d %d" % (i18n.THREAD, self.tname, method, log_url, r.status_code, r.content_length))
                 # if it's a redirect, 3xx
@@ -140,15 +156,7 @@ class HttpReq(object):
                             r.close()
                         url = urljoin(url, _new_url)
                         continue
-                # intercept some error to see if we can change IP
-                if self.proxy and r.content_length < 1024 and \
-                    re.match("Your IP address has been temporarily banned", r.text):
-                    _t = util.parse_human_time(r.text)
-                    self.logger.warn(i18n.PROXY_DISABLE_BANNED % _t)
-                    # fail this proxy immediately and set expire time
-                    __not_good(expire = _t)
-                    continue
-                
+                # The shared gate handles temporary bans before dispatch to filters.
                 r.encoding = "utf-8"
                 # r._text_bytes = r.text.encode("utf-8")
                 r._real_url = url_history[0] if stream_cb else url_history[-1]
