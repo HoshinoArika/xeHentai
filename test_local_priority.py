@@ -181,7 +181,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             opts=dict(gallery_name='{title_enriched} {compact_meta}',name_truncate=True,name_truncate_mode='keep-id',path_max_utf16_units=240)
             path,decision=naming.gallery_path(root,meta,opts)
             self.assertTrue(path.name.startswith(title+' '));self.assertIn('[9000061] [MISC]',path.name);self.assertTrue(path.name.endswith('[1334p]'))
-            self.assertIn('…',path.name);self.assertNotIn('long series '*20,path.name);self.assertTrue(decision['truncated']);self.assertEqual(decision['field_budget']['complete']['title'],title)
+            self.assertEqual(path.name,title+' [9000061] [MISC] [1334p]');self.assertNotIn('long series',path.name);self.assertTrue(decision['truncated']);self.assertEqual(decision['field_budget']['complete']['title'],title)
 
     def test_title_first_directory_move_keeps_identity_and_all_hashes(self):
         with tempfile.TemporaryDirectory() as value:

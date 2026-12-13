@@ -457,6 +457,9 @@ def parse_opt():
     parser.add_argument('--name-truncate', type=_parse_bool, default=_def['name_truncate'])
     parser.add_argument('--name-truncate-mode', choices=('prefix','keep-id'), default=_def['name_truncate_mode'])
     parser.add_argument('--dir-name-max-utf8-bytes', type=int, default=_def['dir_name_max_utf8_bytes'])
+    parser.add_argument('--smb-dir-name-max-utf8-bytes', type=lambda s: None if s.lower()=='none' else int(s),
+                        default=_def['smb_dir_name_max_utf8_bytes'], help='SMB directory byte cap, or None to inherit')
+    parser.add_argument('--directory-name-auto-retry', type=_parse_bool, default=_def['directory_name_auto_retry'])
     parser.add_argument('--file-name-max-utf8-bytes', type=int, default=_def['file_name_max_utf8_bytes'])
     parser.add_argument('--path-max-utf16-units', type=int, default=_def['path_max_utf16_units'])
     parser.add_argument('--preview-names', action='store_true', help='Offline naming preview of existing manifests; no image reads')

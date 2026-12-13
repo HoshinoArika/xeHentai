@@ -17,7 +17,7 @@ ALIASES = {
  'network': {'proxies':'proxy','image_proxy':'proxy_image','images_only_proxy':'proxy_image_only','request_retries':'request_retries','metadata_timeout_seconds':'metadata_timeout_seconds'},
  'gallery_naming': {'template':'gallery_name','japanese_title':'jpn_title','conflict':'gallery_name_conflict','list_separator':'name_list_separator','max_values':'name_max_values'},
  'image_naming': {'mode':'image_name_mode','page_number_digits':'image_index_width','check_existing_filenames':'check_image_names','auto_rename_existing':'rename_existing_images'},
- 'name_limits': {'truncate':'name_truncate','truncate_mode':'name_truncate_mode','directory_utf8_bytes':'dir_name_max_utf8_bytes','file_utf8_bytes':'file_name_max_utf8_bytes','path_utf16_units':'path_max_utf16_units'},
+ 'name_limits': {'truncate':'name_truncate','truncate_mode':'name_truncate_mode','directory_utf8_bytes':'dir_name_max_utf8_bytes','smb_directory_utf8_bytes':'smb_dir_name_max_utf8_bytes','file_utf8_bytes':'file_name_max_utf8_bytes','path_utf16_units':'path_max_utf16_units'},
  'images': {'format':'image_format','quality':'image_quality'},
  'verification': {'enabled':'verify_images','level':'verify_level','mode':'verify_mode','cores':'verify_cores','cpu_list':'verify_cpu_list','originals':'verify_originals','io_threads':'verify_io_threads','prefetch_mib':'verify_prefetch_mib','pipeline':'verify_pipeline'},
  'background_precheck': {'enabled':'background_precheck_enabled','lookahead':'background_precheck_lookahead','log_path':'background_precheck_log','metadata_ttl_seconds':'background_metadata_ttl_seconds','request_retries':'background_request_retries','timeout_seconds':'background_timeout_seconds'},
@@ -91,6 +91,9 @@ def load(path=None, *, discover=True):
 def validate(values):
     if type(values['manifest_compression_level']) is not int or not 0<=values['manifest_compression_level']<=9:raise ValueError('manifest_compression_level must be 0..9')
     if type(values['manifest_max_decoded_mib']) is not int or not 1<=values['manifest_max_decoded_mib']<=1024:raise ValueError('manifest_max_decoded_mib must be 1..1024')
+    limit = values.get('smb_dir_name_max_utf8_bytes')
+    if limit is not None and (type(limit) is not int or limit < 32):
+        raise ValueError('smb_dir_name_max_utf8_bytes must be None or an integer >= 32')
     base=defaults()
     for key,default in base.items():
         value=values.get(key,default)

@@ -129,7 +129,8 @@ class NamingTests(unittest.TestCase):
 
     def test_long_utf8_name_clips_front_preserving_compact_identity(self):
         path,decision=naming.gallery_path(self.root,self.meta(title='日'*200),self.opts)
-        self.assertTrue(decision['truncated']);self.assertTrue(path.name.startswith('[circle a、artist a] 日'))
+        self.assertTrue(decision['truncated']);self.assertNotIn('circle a',path.name)
+        self.assertEqual(path.name,'日'*((232-len('… [123] [DJ] [zh-tr] [3p]'.encode()))//3)+'… [123] [DJ] [zh-tr] [3p]')
         self.assertTrue(path.name.endswith('[123] [DJ] [zh-tr] [3p]'))
         self.assertLessEqual(len(path.name.encode('utf-8')),240)
         self.assertLessEqual(naming.units(str(path))+64,240)

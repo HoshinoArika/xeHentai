@@ -132,6 +132,7 @@ class xeHentai(object):
             "image_name_mode", "image_index_width", "check_image_names", "rename_existing_images",
             "proxy_image", "proxy_image_only", "ignored_errors", "low_speed_threshold",
             "gallery_name", "gallery_name_conflict", "name_list_separator", "name_max_values", "name_aliases_file",
+            "smb_dir_name_max_utf8_bytes", "directory_name_auto_retry",
             "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
             "verify_io_threads", "verify_prefetch_mib", "verify_pipeline", "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
         cfg.update(cfg_dict)

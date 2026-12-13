@@ -43,10 +43,70 @@ def folder_for(task):
                             reused=True, proposal_error=str(exc))
         task._naming_decision = decision
         getattr(task.logger,'detail',task.logger.info)('Gallery naming: %s -> %s' % (decision['template'],task._verified_path))
-        task.logger.info('保存目录：%s',task._verified_path)
-        if decision.get('truncated'): task.logger.warning('Gallery name truncated; complete name retained in manifest')
         task._directory_seconds=time.perf_counter()-started
     return task._verified_path
+
+
+def _name_error(exc):
+    import errno
+    return getattr(exc, 'winerror', None) in (123, 206) or exc.errno == errno.ENAMETOOLONG
+
+
+def ensure_gallery_folder(task):
+    """Only retry a failed initial mkdir, never redirect an active gallery."""
+    from .naming import retry_paths, invalidate_index
+    folder = Path(task.get_fpath())
+    decision = getattr(task, '_naming_decision', {})
+    if getattr(task, '_verification_cancel_requested', False):
+        raise InterruptedError('gallery creation cancelled')
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if (not _name_error(exc) or not decision or decision.get('reused')
+                or getattr(task, '_verifier', None) or getattr(task, '_verification', None)):
+            raise
+        root = Path(task.config['dir']).resolve()
+        meta = dict(task.meta, gid=task.gid)
+        error = exc
+        for candidate, new_decision in retry_paths(root,meta,task.config,folder):
+            if getattr(task, '_verification_cancel_requested', False):
+                raise InterruptedError('gallery creation cancelled')
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(root) or resolved==root:
+                raise ValueError('fallback escaped download root')
+            if getattr(task, '_background_manager', None):
+                task._background_manager.reserve_folder(candidate,task)
+            # A stale index or a second writer must never cause adoption by name.
+            from .batch_index import exists
+            if exists(Path(str(candidate)+'.zip')):
+                raise FileExistsError('fallback conflicts with ZIP: '+str(candidate))
+            if getattr(task, '_verification_cancel_requested', False):
+                raise InterruptedError('gallery creation cancelled')
+            task.logger.warning('创建画廊目录失败（%s），重试 %d UTF-8 字节：%s',
+                                error, len(candidate.name.encode()), candidate.name)
+            try:
+                candidate.mkdir(parents=True, exist_ok=False)
+            except OSError as retry_error:
+                if not _name_error(retry_error):
+                    raise
+                error = retry_error
+                continue
+            folder = candidate
+            task._verified_path = str(folder)
+            decision = dict(new_decision, actual_path=str(folder), reused=False, fallback=True)
+            task._naming_decision = decision
+            invalidate_index(root)
+            task.logger.info('目录名称重试成功，已创建目录（%d UTF-8 字节）',len(folder.name.encode()))
+            break
+        else:
+            raise error
+    task.logger.info('保存目录：%s',folder)
+    if decision.get('truncated') and not decision.get('reused'):
+        task.logger.info('已精简目录名称，实际长度 %d UTF-8 字节',len(folder.name.encode()))
+    if getattr(task, '_verification_cancel_requested', False):
+        raise InterruptedError('gallery creation cancelled')
+    return folder
+
 
 
 def raw_path(task, fid):
@@ -65,8 +125,7 @@ def scan(task):
     preparation_started=time.perf_counter()
     task._current_images_complete=False
     from .const import TASK_STATE_FINISHED
-    folder = Path(task.get_fpath())
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = ensure_gallery_folder(task)
     path = manifest_store.path(folder)
     if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json',manifest_store.STATE)):
         raise ValueError('rename transaction exists but its manifest is missing; refusing image download')
@@ -212,6 +271,8 @@ def scan(task):
                 task._duplicate_sizes.setdefault(item['bytes'], []).append(int(key))
     task.meta['finished'] = len(task._flist_done)
     atomic_json(path, data)
+    if data.get('naming',{}).get('truncated') and not data['naming'].get('reused'):
+        task.logger.info('完整原标题及元数据已保存至 Manifest')
     task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
                      (len(good), data['total'], data['total'] - task.meta['finished']))
     if task.meta['finished'] == data['total']:

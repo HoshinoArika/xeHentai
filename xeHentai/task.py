@@ -267,6 +267,9 @@ class Task(object):
             from .verification import scan
             return scan(self)
         fpath = self.get_fpath()
+        if not os.path.exists(fpath) and not os.path.exists("%s.zip" % fpath):
+            from .verification import ensure_gallery_folder
+            fpath = str(ensure_gallery_folder(self))
         donefile = False
         if os.path.exists(os.path.join(fpath, ".xehdone")) or os.path.exists("%s.zip" % fpath):
             donefile = True
@@ -316,10 +319,11 @@ class Task(object):
             self.page_q.put(url)
 
     def save_file(self, imgurl, redirect_url, binary_iter):
-        fpath = self.get_fpath()
         with self._f_lock:
+            fpath = self.get_fpath()
             if not os.path.isdir(fpath):
-                os.makedirs(fpath, exist_ok=True)
+                from .verification import ensure_gallery_folder
+                fpath = str(ensure_gallery_folder(self))
             img_hash = self.get_imghash(self.image_request_url(imgurl, redirect_url))
             fid, fname = self.get_fname(img_hash)
             names = re.findall(r"/([^/?]+)(?:\?|$)", redirect_url)

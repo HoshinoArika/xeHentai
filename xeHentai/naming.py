@@ -1,4 +1,5 @@
 """Gallery metadata and configurable naming. No HTTP or image reads."""
+from functools import lru_cache
 import html
 import json
 from . import manifest as manifests
@@ -10,7 +11,7 @@ from threading import RLock
 import unicodedata
 
 from .configuration import defaults as config_defaults
-_NAMING_KEYS=('gallery_name','gallery_name_conflict','name_list_separator','name_max_values','name_aliases_file','name_truncate','name_truncate_mode','dir_name_max_utf8_bytes','file_name_max_utf8_bytes','path_max_utf16_units')
+_NAMING_KEYS=('gallery_name','gallery_name_conflict','name_list_separator','name_max_values','name_aliases_file','name_truncate','name_truncate_mode','dir_name_max_utf8_bytes','file_name_max_utf8_bytes','path_max_utf16_units','smb_dir_name_max_utf8_bytes','directory_name_auto_retry')
 DEFAULTS={key:config_defaults()[key] for key in _NAMING_KEYS}
 CATEGORIES = {'doujinshi':'DJ', 'manga':'MG', 'artist cg':'ACG', 'game cg':'GCG',
     'misc':'MISC', 'non-h':'NH', 'western':'WEST', 'image set':'SET',
@@ -38,6 +39,11 @@ def settings(options=None):
             raise ValueError('%s has an invalid limit' % key)
     if not isinstance(result['name_list_separator'],str) or not result['name_list_separator']:
         raise ValueError('name-list-separator must not be empty')
+    limit = result['smb_dir_name_max_utf8_bytes']
+    if limit is not None and (type(limit) is not int or limit < 32):
+        raise ValueError('smb-dir-name-max-utf8-bytes must be None or an integer >= 32')
+    if type(result['directory_name_auto_retry']) is not bool:
+        raise ValueError('directory-name-auto-retry must be a boolean')
     rule = result['gallery_name']
     if not isinstance(rule,str) or not rule.strip(): raise ValueError('gallery-name must not be empty')
     win = PureWindowsPath(rule)
@@ -242,28 +248,66 @@ def file_name(name, parent, options=None, gid='', collision=''):
     return result
 
 
+def _title_variants(raw, languages, parodies, alias_map):
+    """Yield increasingly compact forms. Never treat arbitrary brackets as credits."""
+    yield raw
+    body = raw
+    if 'chinese' in languages and 'translated' in languages:
+        body = re.sub(r'\s*\[(?:中国翻[訳译]|中國翻[譯訳])\](?=\s*(?:\[|$))', '', body).strip()
+        if body and body != raw:
+            yield body
+        if not body:
+            return
+
+    # A conventional leading [circle (artist)] is separable. [Pixiv],
+    # [AI Generated], unknown credits and parentheses in the title are not.
+    event = r'(?:\(C\d{1,3}\)|\(COMIC1[☆★]?\d+\)|\(サンクリ[^()]*\))\s*'
+    match = re.fullmatch(r'(' + event + r')?\[([^\[\]()]+?)\s+\(([^()\[\]]+)\)\]\s+(.+)', body)
+    if match:
+        compact = (match[1] or '') + '[' + match[3] + '] ' + match[4]
+        if len(compact.encode()) < len(body.encode()):
+            body = compact
+            yield body
+    shorter = re.sub('^' + event, '', body).strip()
+    if shorter and shorter != body:
+        body = shorter
+        yield body
+    # Remove a trailing work annotation only with an exact tag/alias match.
+    match = re.fullmatch(r'(.+?)\s+\(([^()]+)\)', body)
+    if match:
+        annotation = unicodedata.normalize('NFKC',match[2]).casefold()
+        if any(unicodedata.normalize('NFKC',v).casefold()==annotation
+               for tag in parodies for v in [tag]+alias_map.get('parody', {}).get(tag, [])):
+            yield match[1]
+
+
 def title_first_name(name,title,suffix,parent,opts,gid,category,total,reserve,meta=None,details=None):
     if not opts['name_truncate'] or opts['name_truncate_mode']!='keep-id':
         return fit_name(name,parent,opts,gid,reserve=reserve,protected=suffix)
     byte_limit=min(opts['dir_name_max_utf8_bytes'],opts['file_name_max_utf8_bytes']-8)
     unit_limit=opts['path_max_utf16_units']-units(str(Path(parent).absolute()))-1-reserve
     fits=lambda value:len(value.encode('utf-8'))<=byte_limit and units(value)<=unit_limit
-    if fits(name):return name
+    if fits(name) and not opts.get('_omit_extras'):return name
     meta=meta or {};tags=tag_lists(meta);alias_map=aliases(opts['name_aliases_file'])
     raw=safe_component(meta.get('title') or title,legacy=True)
-    credits=[];core=raw
-    prefix=re.match(r'^\s*\[([^\]]+)\]\s*',raw)
-    if prefix and any(_represented(prefix.group(1),ns,v,alias_map) for ns in ('group','artist') for v in tags.get(ns,[])):
-        credits.append(prefix.group(1));core=raw[prefix.end():].strip() or raw
-    extra=title[:-len(raw)].strip() if raw and title.endswith(raw) else ''
-    if extra.startswith('[') and extra.endswith(']'):
-        credits.extend(extra[1:-1].split(opts['name_list_separator']))
-    credits=list(dict.fromkeys(credits))
+    # Reconstruct only the supplemental credits. Keep the native prefix
+    # inside the original title, even if its alias is known.
+    credits = []
+    if title != raw and title.endswith(raw):
+        for ns in ('group', 'artist'):
+            for value in tags.get(ns, []):
+                if not _represented(raw, ns, value, alias_map):
+                    clean = safe_component(value, legacy=True)
+                    if clean and clean not in credits:
+                        credits.append(clean)
     languages=tags.get('language',[])
     codes=[{'chinese':'zh','japanese':'ja','english':'en','korean':'ko'}.get(v,v) for v in languages if v not in ('translated','rewrite')]
-    language=opts['name_list_separator'].join(codes)
+    language=safe_component(opts['name_list_separator'].join(codes),legacy=True)
     if 'translated' in languages:language+=('-tr' if language else 'tr')
     if 'rewrite' in languages:language+=('-rewrite' if language else 'rewrite')
+    if not codes and re.search(r'\[(?:中国翻[訳译]|中國翻[譯訳])\]',raw):
+        language='zh-tr'
+        languages=['chinese','translated']
     def represented(value):
         if not language:return True
         known=[v for v in languages if v not in ('translated','rewrite')]
@@ -276,49 +320,79 @@ def title_first_name(name,title,suffix,parent,opts,gid,category,total,reserve,me
     def compose(body,credit='',parody='',force_language=False):
         lang=language if force_language or not represented(body) else ''
         return (('['+credit+'] ') if credit else '')+body+' '+' '.join('['+str(v)+']' for v in (gid,category,lang,parody,str(total)+'p') if v)
-    # Reserve known identity/category/language/pages before accepting long credits.
-    if not fits(compose('…',force_language=True)):
-        raise ValueError('name budget cannot preserve gallery identity/category/language/pages')
-    minimum_credit=''
-    for count in range(1,len(credits)+1):
-        value=opts['name_list_separator'].join(credits[:count])+(' +%d'%(len(credits)-count) if count<len(credits) else '')
-        if len(value.encode('utf-8'))<=48 and units(value)<=24:minimum_credit=value
-        else:break
-    if credits and not minimum_credit:
-        minimum_credit=_prefix(credits[0],34,18)+'…'+(' +%d'%(len(credits)-1) if len(credits)>1 else '')
-    if not fits(compose('…',minimum_credit,force_language=True)):minimum_credit=''
-    if not fits(compose(core,minimum_credit)):
-        suffix_bytes=len(compose('',minimum_credit,force_language=True).encode('utf-8'))
-        suffix_units=units(compose('',minimum_credit,force_language=True))
-        core=_prefix(core,byte_limit-suffix_bytes-len('…'.encode('utf-8')),unit_limit-suffix_units-1)+'…'
-        if core=='…':raise ValueError('name budget leaves no title text')
+
+    originals = tags.get('parody', [])
+    core = raw
+    for core in _title_variants(raw, languages, originals, alias_map):
+        if fits(compose(core)):
+            break
+    else:
+        tail = compose('', force_language=True)
+        core = _prefix(core, byte_limit-len(tail.encode())-3, unit_limit-units(tail)-1)
+        if not core:
+            raise ValueError('name budget cannot preserve title, identity, category, language and pages')
+        core += '…'
+
     def pack(values,render):
-        maximum=opts['name_max_values'] or len(values);accepted=''
-        for count in range(1,min(maximum,len(values))+1):
-            candidate=opts['name_list_separator'].join(values[:count])
-            if count<len(values):candidate+=' +%d'%(len(values)-count)
-            if fits(render(candidate)):accepted=candidate
-            else:break
-        if not accepted and values:
-            tail=(' +%d'%(len(values)-1)) if len(values)>1 else ''
-            for length in range(len(values[0])-1,0,-1):
-                candidate=values[0][:length].rstrip()+'…'+tail
-                if fits(render(candidate)):accepted=candidate;break
-        return accepted
+        if opts.get('_omit_extras'):
+            return ''
+        best = ''
+        for count in range(1, min(opts['name_max_values'] or len(values),len(values))+1):
+            candidate = safe_component(opts['name_list_separator'].join(values[:count]), legacy=True)
+            if count<len(values):
+                candidate+=' +%d'%(len(values)-count)
+            if fits(render(candidate)):
+                best=candidate
+        return best
+
+    # Add back whole fields in priority order, so a shorter credit list can
+    # free space for a previously omitted parody. Never clip a single tag.
     credit=pack(credits,lambda value:compose(core,value))
-    parodies=[safe_component('orig' if v=='original' else v,legacy=True) for v in tags.get('parody',[]) if not _represented(core,'parody',v,alias_map)]
+    parodies=[v for v in originals if v!='original' and not _represented(core,'parody',v,alias_map)]
     parody=pack(parodies,lambda value:compose(core,credit,value))
+    if 'original' in originals and not opts.get('_omit_extras') and not _represented(core,'parody','original',alias_map):
+        with_orig=pack(['orig' if v=='original' else v for v in originals
+                        if not _represented(core,'parody',v,alias_map)],lambda value:compose(core,credit,value))
+        if with_orig and (not parodies or not re.search(r' \+\d+$',with_orig)):
+            parody=with_orig
     result=compose(core,credit,parody)
     if not fits(result):raise ValueError('structured gallery name exceeded budget')
     if details is not None:
-        details.update(policy='field-budget-v2',utf8_bytes=len(result.encode('utf-8')),utf16_units=units(result),byte_budget=byte_limit,unit_budget=unit_limit,
+        details.update(policy='field-budget-v3',utf8_bytes=len(result.encode('utf-8')),utf16_units=units(result),byte_budget=byte_limit,unit_budget=unit_limit,
             displayed=dict(title=core,credits=credit,language='' if represented(core) else language,parody=parody),
-            complete=dict(title=raw,credits=credits,language=languages,parody=tags.get('parody',[])))
+            complete=dict(title=raw,credits=credits,language=languages,parody=originals))
     return result
 
 
-def gallery_path(root, meta, options=None, collision=False):
+@lru_cache(maxsize=32)
+def _remote_drive(drive):
+    if os.name != 'nt':
+        return False
+    import ctypes
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + '\\') == 4
+
+
+def is_smb_path(path):
+    drive = PureWindowsPath(path).drive
+    if drive.startswith('\\\\?\\'):
+        drive = drive[4:]
+        if drive.upper().startswith('UNC\\'):
+            return True
+    return drive.startswith('\\\\') or (bool(drive) and _remote_drive(drive.upper()))
+
+
+def smb_limit(root, opts):
+    limit = opts.get('smb_dir_name_max_utf8_bytes')
+    return limit if limit is not None and is_smb_path(root) else None
+
+
+
+def gallery_path(root, meta, options=None, collision=False, *, omit_extras=False):
     opts=settings(options); fields, unresolved=values(meta,opts)
+    limit = smb_limit(root, opts)
+    if limit is not None:
+        opts['dir_name_max_utf8_bytes'] = min(opts['dir_name_max_utf8_bytes'],limit)
+    opts['_omit_extras'] = omit_extras
     rule=opts['gallery_name']
     def optional(match):
         content=match.group(1);names=re.findall(r'\{([a-z_]+)\}',content)
@@ -351,6 +425,50 @@ def gallery_path(root, meta, options=None, collision=False):
     decision=dict(template=opts['gallery_name'],full_relative='/'.join(full),relative=str(parent.relative_to(Path(root).resolve())),
         truncated='/'.join(full)!=parent.relative_to(Path(root).resolve()).as_posix(),unresolved_credit_tags=unresolved,field_budget=fitting)
     return parent,decision
+
+
+def retry_paths(root, meta, options, initial):
+    """Only propose names here. The foreground owns all mkdir operations."""
+    opts = settings(options)
+    if not opts['name_truncate'] or not opts['directory_name_auto_retry']:
+        return
+    seen = {Path(initial)}
+    maximum = min(opts['dir_name_max_utf8_bytes'], smb_limit(root, opts) or opts['dir_name_max_utf8_bytes'])
+    for limit in dict.fromkeys([maximum] + [v for v in (200,180,150) if v < maximum]):
+        try:
+            path, decision = gallery_path(root, meta, dict(options, dir_name_max_utf8_bytes=limit),
+                                          omit_extras=True)
+        except ValueError:
+            continue
+        if path not in seen:
+            seen.add(path)
+            yield path, decision
+
+    # Do not reuse arbitrary title text in the last candidate. Retain the
+    # original folder grouping and protect the gallery ID from clipping.
+    gid = str(meta['gid'])
+    if not gid.isascii() or not gid.isdigit():
+        return
+    category = CATEGORIES.get(meta.get('category','').lower(), '')
+    tags = tag_lists(meta)
+    languages = tags.get('language', [])
+    lang = [{'chinese':'zh','japanese':'ja','english':'en','korean':'ko'}.get(v,v)
+            for v in languages if v not in ('translated','rewrite')]
+    lang = safe_component('-'.join(lang))
+    if not lang and re.search(r'\[(?:中国翻[訳译]|中國翻[譯訳])\]',meta.get('title','')):
+        lang = 'zh'
+        languages = ['chinese','translated']
+    if 'translated' in languages:
+        lang += '-tr' if lang else 'tr'
+    if 'rewrite' in languages:
+        lang += '-rewrite' if lang else 'rewrite'
+    ending = ' '.join('['+value+']' for value in (gid,category,lang,str(int(meta['total']))+'p') if value)
+    short = Path(initial).with_name('Gallery '+ending)
+    if (short not in seen and len(short.name.encode()) <= min(maximum,opts['file_name_max_utf8_bytes']-8)
+            and units(str(short))+64 <= opts['path_max_utf16_units']):
+        yield short, dict(template=opts['gallery_name'],truncated=True,policy='safe-name',
+                          relative=str(short.relative_to(Path(root).resolve())))
+
 
 
 def gallery_directories(root):

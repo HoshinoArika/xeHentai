@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from .integrity import MANIFEST,atomic_json
-from .naming import gallery_path,invalidate_index
+from .naming import gallery_path,invalidate_index,retry_paths,smb_limit
 from .filesystem_progress import stage
 
 def maybe_relocate(task,data,good,session):
@@ -11,8 +11,18 @@ def maybe_relocate(task,data,good,session):
     if not options.get('name_truncate') or '{title_enriched}' not in rule or '{compact_meta}' not in rule:return source
     if session.options['level']!='full' or len(good)!=data['total']:return source
     if (source/'.xeh-name-migration.json').exists():return source
-    target,decision=gallery_path(options['dir'],dict(task.meta,gid=task.gid),options)
+    # A creation limit must not force a migration of an accessible long directory.
+    cap = smb_limit(options['dir'],options)
+    if cap is not None and len(source.name.encode()) > cap:
+        return source
+    if getattr(task,'_naming_decision',{}).get('fallback'):
+        return source
+    meta = dict(task.meta,gid=task.gid)
+    target,decision=gallery_path(options['dir'],meta,options)
     if target==source:return source
+    # Reconstruct candidates from metadata instead of persisting path history.
+    if any(path==source for path,_ in retry_paths(options['dir'],meta,options,target)):
+        return source
     root=Path(options['dir']).resolve()
     if not source.resolve().is_relative_to(root) or source.resolve()==root or not target.resolve().is_relative_to(root):raise ValueError('gallery rename escaped root')
     if os.path.lexists(target):

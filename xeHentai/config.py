@@ -46,6 +46,8 @@ CONFIG = {
     'name_limits': {'name_truncate': False,
      'name_truncate_mode': 'prefix',
      'dir_name_max_utf8_bytes': 240,
+     'smb_dir_name_max_utf8_bytes': None,
+     'directory_name_auto_retry': True,
      'file_name_max_utf8_bytes': 240,
      'path_max_utf16_units': 240},
 
