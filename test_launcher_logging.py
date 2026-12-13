@@ -12,7 +12,7 @@ REPO=Path(__file__).parent
 
 @unittest.skipUnless(os.name=='nt','Windows full launcher acceptance')
 class FullLauncherLoggingTests(unittest.TestCase):
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -35,6 +35,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
                     unique=bytes((value+n*3+int(gid))%256 for value in data)
                     Image.frombytes('RGB',(96,96),unique).save(target,format='JPEG',quality=90)
                     pages[str(n)]=dict(integrity.inspect_image(target),file=target.name,conversion=dict(target='original',quality=95))
+                    if quality and (gid,n)!=('1',1):pages[str(n)]['source_quality']={'s':'o','e':'endpoint'}
                     expected[(gid,n)]=hashlib.sha256(target.read_bytes()).hexdigest()
                 saved=dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6)
                 if startup_legacy:(folder/manifest_store.LEGACY).write_text(json.dumps(saved),encoding='utf-8')
@@ -73,10 +74,19 @@ def request(self,method,url,**kw):
         r._content=html.encode();return r
     if re.fullmatch(r'https://exhentai.org/s/[a-f0-9]{10}/0-6(?:\\?nl=token)?',url):
         binary=Path(IMAGE).read_bytes();img='https://images.example.test/'+'a'*40+'-%d-96-96-jpg.jpg'%len(binary)
+        if QUALITY_MODE:
+            endpoint='/fullimg.php?gid=0&amp;page=6&amp;key=mock'
+            r._content=('<img src="'+img+'" style=""><a></a></div><div>'+img.split('/')[-1]+' ::a::b</div><a onclick="return nl('+chr(39)+'token'+chr(39)+')"></a><a href="'+endpoint+'">Download original 96 x 96 1.5 KB source</a>').encode()
+            return r
         r._content=('<img src="'+img+'" style=""><a></a></div><div>source.jpg ::a::b</div><a onclick="return nl('+chr(39)+'token'+chr(39)+')">').encode();return r
-    if url.startswith('https://images.example.test/'):
+    if QUALITY_MODE and '/s/' in url and url.endswith('/1-1'):
+        event('quality_html','1')
+        r._content=('<img src="https://images.example.test/keystamp/xres=1280/1" style=""><a></a></div><div>000001.jpg ::a::b</div><a onclick="return nl('+chr(39)+'token'+chr(39)+')"></a><a href="/fullimg.php?gid=1&amp;page=1&amp;key=test">Download original 96 x 96 1.5 KB source</a>').encode()
+        return r
+    if url.startswith('https://images.example.test/') or (QUALITY_MODE and url.startswith('https://exhentai.org/fullimg.php?')):
         count+=1
         with Path(TRACE).open('a',encoding='utf-8') as stream:stream.write(str(count)+'\\n')
+        if count==1 and QUALITY_MODE:time.sleep(.7)
         if count==1:r.status_code=404;r._content=b'bad';return r
         class Slow(io.BytesIO):
             def read(self,amount=-1):
@@ -148,7 +158,7 @@ if CLEANUP_WARNING:
         return result
     gallery_cleanup.clean=clean
 AUDIT_HTTP_BLOCKED=True
-'''.replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
+'''.replace('QUALITY_MODE',repr(quality)).replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
@@ -163,6 +173,9 @@ AUDIT_HTTP_BLOCKED=True
                 cleanup=dict(cleanup_temp_after_success=True),
                 launcher=dict(batch_reuse=reuse),
                 advanced=dict(runtime_enabled=True,sequential_galleries=True,auto_update='off'))
+            if quality:
+                profile['quality']=dict(download_quality='prefer-original',existing_image_upgrade='smart',
+                                        quality_metadata_check=True,background_quality_check=True)
             custom_primary=local/'custom logs'/'native.log';custom_mirror=local/'custom logs'/'user mirror.log';custom_background=local/'custom logs'/'background.log'
             if custom_config:
                 custom_primary.parent.mkdir()
@@ -271,6 +284,14 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertNotIn('后台读取画廊信息',full)
             else:self.assertFalse(background_path.exists())
             view=full if native_tty else console
+            if quality:
+                self.assertIn('画质统计',full)
+                self.assertIn('本轮画质',full)
+                self.assertNotIn('后台画质检查',full)
+                if reuse and not cancel:
+                    self.assertIn('后台画质检查：取得 1 页',background_path.read_text(encoding='utf-8'))
+                    self.assertEqual(sum(row['kind']=='quality_html' for row in events),1)
+                self.assertEqual(read_manifest_json(root/'fixture0'/integrity.MANIFEST)['pages']['6']['source_quality']['s'],'o')
             if slow_download:
                 # More than one monitor interval, including one failed attempt.
                 self.assertRegex(full, r'队列 \d+R/5D, [1-9][\d.]* [KM]?B/s \(近5秒接收\) \| 进度 5/6 \| 平均 ')
@@ -336,6 +357,12 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
+
+    def test_full_batch_quality_original_retry(self):
+        with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='quality_retry',quality=True)
+
+    def test_full_batch_quality_cancel_resume(self):
+        with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='quality_cancel',quality=True,cancel=True)
 
     def test_full_batch_download_speed_snapshot(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='download_speed',slow_download=True)
