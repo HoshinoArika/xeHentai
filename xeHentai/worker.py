@@ -137,7 +137,7 @@ class HttpReq(object):
                 
                 r.encoding = "utf-8"
                 # r._text_bytes = r.text.encode("utf-8")
-                r._real_url = url_history[-1]
+                r._real_url = url_history[0] if stream_cb else url_history[-1]
 
                 r.iter_content_cb = stream_cb
                 r._xeh_debug_path=getattr(self,"debug_path","debug.htm")
@@ -471,7 +471,8 @@ class Monitor(Thread):
             self.task.state = TASK_STATE_FINISHED
         if self.task.meta['finished'] != self.task.meta['total'] and not self._exit('mon'):
             self.task.state = TASK_STATE_FAILED
-            self.task.log_error('Task incomplete; rerun to resume missing pages')
+            if not getattr(self.task, '_duplicate_failed', False):
+                self.task.log_error('Task incomplete; rerun to resume missing pages')
         self.task.cleanup()
 
 if __name__ == '__main__':

@@ -186,6 +186,8 @@ class xeHentai(object):
         if hasattr(t, '_verifier'):
             t._verifier.close()
             del t._verifier
+        if t.state in (TASK_STATE_PAUSED, TASK_STATE_FAILED):
+            t.reset_pending_images()
         t.state = max(t.state, TASK_STATE_WAITING)
 
         self.tasks.put(guid)
@@ -363,24 +365,40 @@ class xeHentai(object):
                     # _._exit = lambda t: t._finish_queue()
                     self._all_threads[TASK_STATE_SCAN_IMG].append(_)
                     _.start()
-                task.state = TASK_STATE_DOWNLOAD - 1
+                # A scan worker may already have committed the last local
+                # duplicate or reported a disk failure before downloads start.
+                with task._f_lock:
+                    if task.state != TASK_STATE_SCAN_IMG:
+                        break
+                    task.state = TASK_STATE_DOWNLOAD
+                continue
             elif task.state == TASK_STATE_SCAN_ARCHIVE:
                 task.state = TASK_STATE_DOWNLOAD - 1
             elif task.state == TASK_STATE_DOWNLOAD:
+                def received(result, tid):
+                    chunks, requested, final = result
+                    link = task.image_request_url(requested, final)
+                    if task.save_file(requested, final, chunks):
+                        page, name = task.get_fname(task.get_imghash(link))
+                        getattr(task.logger, 'debug_detail', task.logger.debug)(
+                            i18n.XEH_FILE_DOWNLOADED.format(tid, page, name))
+                        mon.vote(tid, 0)
+
+                def retry(result, tid):
+                    code, requested, final = result
+                    link = task.image_request_url(requested, final)
+                    task.logger.warning(i18n.XEH_DOWNLOAD_HAS_ERROR % (
+                        tid, task.get_imgfid(link), i18n.c(code)))
+                    task.put_page_queue_retry(link)
+                    mon.vote(tid, code)
+
                 # spawn thread to download all urls
                 for i in range(task.config['download_thread_cnt']):
                     tid = 'down-%d' % (i + 1)
                     _ = self._get_httpworker(tid, task.img_q,
                         filters.download_file_wrapper(task.config['dir']),
-                        lambda x, tid = tid: (task.save_file(x[1], x[2], x[0]) and \
-                            (getattr(task.logger,'debug_detail',task.logger.debug)(i18n.XEH_FILE_DOWNLOADED.format(tid, *task.get_fname(task.get_imghash(x[2])))),
-                                mon.vote(tid, 0))),
-                        lambda x, tid = tid: (
-                            task.logger.warning(i18n.XEH_DOWNLOAD_HAS_ERROR % (
-                                tid, task.get_imgfid(x[2]), i18n.c(x[0]),
-                            )),
-                            task.put_page_queue_retry(x[2]),
-                            mon.vote(tid, x[0])),
+                        lambda x, tid=tid: received(x, tid),
+                        lambda x, tid=tid: retry(x, tid),
                         mon.wrk_keepalive,
                         util.get_proxy_policy(task.config),
                         task.config['download_timeout'],
@@ -562,10 +580,16 @@ class xeHentai(object):
                     for _ in j['tasks'].values():
                         _t = Task("", {}, self.logger).from_dict(_)
                         _t.logger=self.logger.bind_task(_t)
-                        if _t.config.get('verify_images', True) and 0 < _t.state < TASK_STATE_FINISHED:
-                            _t.state = TASK_STATE_WAITING
-                            _t.page_q = None
-                            _t.img_q = None
+                        # Older normal-image queues used short keys that cannot
+                        # safely identify a specific rendition after upgrading.
+                        legacy_keys = (not _t.config.get('download_ori') and
+                                       any(len(key) == 10 for key in _t.reload_map))
+                        if (TASK_STATE_PAUSED <= _t.state < TASK_STATE_FINISHED and
+                                (_t.config.get('verify_images', True) or legacy_keys or
+                                 _t.state in (TASK_STATE_PAUSED, TASK_STATE_WAITING))):
+                            if _t.state != TASK_STATE_PAUSED:
+                                _t.state = TASK_STATE_WAITING
+                            _t.reset_pending_images()
                         elif 'filelist' in _t.meta:
                             _t.scan_downloaded()
                                 #_t.meta['has_ori'] and task.config['download_ori'])

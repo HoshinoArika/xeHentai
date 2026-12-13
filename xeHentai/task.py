@@ -35,7 +35,7 @@ class Task(object):
         self.config = cfgdict
         self.meta = {}
         self.reload_map = {} # {img_hash:reload_url}
-        self.duplicate_map = {} # map fid to duplicate file ids, {id:(id1, id2, )}
+        self.duplicate_map = {}  # source page -> {waiting page: reload URL}
         self.renamed_map = {} # map fid to renamed file name, used in finding a file by id in RPC
         self.img_q = None
         self.page_q = None
@@ -63,6 +63,8 @@ class Task(object):
             self.img_q = None
             self.page_q = None
             self.reload_map = {}
+            self.duplicate_map = {}
+            self._duplicate_failed = False
         
             # if 'filelist' in self.meta:
             #     del self.meta['filelist']
@@ -104,7 +106,7 @@ class Task(object):
         self.logger.error('%s | URL: %s%s',header,self.url,('\n'+rest) if separator else '')
 
     def migrate_exhentai(self):
-        _ = re.findall("(?:https*://[g\.]*e\-hentai\.org)(.+)", self.url)
+        _ = re.findall(r"(?:https*://[g\.]*e\-hentai\.org)(.+)", self.url)
         if not _:
             return False
         self.url = "https://exhentai.org%s" % _[0]
@@ -156,65 +158,104 @@ class Task(object):
     #         self.base_url(), pichash[:10], self.gid, self.meta['filelist'][pichash][0]
     #     )
 
-    def put_img_queue(self, imgurl, reload_url, fname):
-        if self.config['download_ori']:
-            # fullimg.php doesn't have hash in imgurl
-            img_hash = RE_GALLERY.findall(reload_url)[0][0]
-        else:
-            img_hash = self.get_imghash(imgurl)
-        this_fid = int(RE_GALLERY.findall(reload_url)[0][1])
-        if this_fid in self._flist_done:
-            return
-        self.renamed_map[this_fid] = fname
-        # if same file occurs severl times in a gallery
-        while img_hash in self.reload_map:
-            fpath = self.get_fpath()
-            old_fid = self.get_fname(img_hash)[0]
-            old_f = os.path.join(fpath, self.get_fidpad(old_fid))
-            this_f = os.path.join(fpath, self.get_fidpad(this_fid))
-            if self.config.get('verify_images', True):
-                from .verification import raw_path
-                old_f = raw_path(self, old_fid)
-                this_f = raw_path(self, this_fid)
-            self._f_lock.acquire()
-            # if we are equal to ourself, download as usual
-            if this_fid == old_fid:
-                self._f_lock.release()
-                return
-            self.logger.debug("#%s is a duplicate of #%s" % (this_fid, old_fid))
-            if os.path.exists(old_f):
-                # we can just copy old file if already downloaded
-                try:
-                    shutil.copyfile(old_f, this_f)
-                except Exception as ex:
-                    self._f_lock.release()
-                    raise ex
-                else:
-                    self._f_lock.release()
-                    self.set_fid_finished(this_fid)
-                self.logger.debug("#%s is copied from #%s" % (this_fid, old_fid))
-            else:
-                # if not downloaded, we will copy them in save_file
-                if old_fid not in self.duplicate_map:
-                    self.duplicate_map[old_fid] = set()
-                self.duplicate_map[old_fid].add(this_fid)
-                self._f_lock.release()
-                self.logger.debug("#%s is pending copy from #%s" % (this_fid, old_fid))
-            return
+    def reset_pending_images(self):
+        """A fresh page scan must not wait on a previous worker's source."""
+        with self._f_lock:
+            self.reload_map.clear()
+            self.duplicate_map.clear()
+            self.page_q = None
+            self.img_q = None
+            self._duplicate_failed = False
 
-        self.reload_map[img_hash] = [reload_url, fname]
-        self.img_q.put(imgurl)
+    def _copy_duplicate(self, source_id, fid):
+        """Commit an independent page from a finished source, under _f_lock."""
+        if fid in self._flist_done:
+            return
+        try:
+            if self.config.get('verify_images', True):
+                from .verification import stage_duplicate
+                stage_duplicate(self, source_id, fid)
+            else:
+                folder = self.get_fpath()
+                # Legacy scans trust any non-empty numbered file. Never
+                # expose a partial copy under that name, even on disk errors.
+                fd, staged = tempfile.mkstemp(dir=folder, prefix='.xeh-dup-', suffix='.tmp')
+                os.close(fd)
+                try:
+                    shutil.copyfile(os.path.join(folder, self.get_fidpad(source_id)), staged)
+                    os.replace(staged, os.path.join(folder, self.get_fidpad(fid)))
+                finally:
+                    try:
+                        os.unlink(staged)
+                    except FileNotFoundError:
+                        pass
+            self.set_fid_finished(fid)
+        except Exception as exc:
+            if getattr(self, '_verification_cancel_requested', False):
+                return
+            # Do not feed local commit errors to the HTTP retry handler. The
+            # source is already durable and must not be downloaded again.
+            self._duplicate_failed = True
+            self.state = TASK_STATE_FAILED
+            self.log_error('重复页 #%d 从 #%d 本地保存失败，保留已完成页：%s' %
+                           (fid, source_id, exc))
+            return
+        self.logger.info('重复页 #%d 已从本地 #%d 保存', fid, source_id)
+
+    def put_img_queue(self, imgurl, reload_url, fname):
+        page_hash, fid = RE_GALLERY.findall(reload_url)[0]
+        fid = int(fid)
+        img_hash = page_hash if self.config['download_ori'] else self.get_imghash(imgurl)
+        # Scan workers can discover the same image concurrently with each
+        # other, with the source commit, or after its .part has been moved.
+        with self._f_lock:
+            if (fid in self._flist_done or self.state == TASK_STATE_FAILED
+                    or getattr(self, '_verification_cancel_requested', False)):
+                return
+            self.renamed_map[fid] = fname
+            if img_hash in self.reload_map:
+                source_id = self.get_fname(img_hash)[0]
+                if fid == source_id:
+                    return
+                if source_id in self._flist_done:
+                    self._copy_duplicate(source_id, fid)
+                else:
+                    self.duplicate_map.setdefault(source_id, {})[fid] = reload_url
+                    self.logger.debug("#%s is pending copy from #%s" % (fid, source_id))
+                return
+            if self.config.get('verify_images', True) and not self.config['download_ori']:
+                from .verification import local_duplicate
+                try:
+                    source_id = local_duplicate(self, imgurl)
+                except (OSError, ValueError) as exc:
+                    if not getattr(self, '_verification_cancel_requested', False):
+                        self._duplicate_failed = True
+                        self.state = TASK_STATE_FAILED
+                        self.log_error('第 #%d 页本地重复文件检查失败：%s' % (fid, exc))
+                    return
+                if source_id is not None:
+                    self._copy_duplicate(source_id, fid)
+                    if fid in self._flist_done:
+                        self.reload_map[img_hash] = [reload_url, fname]
+                    return
+            self.reload_map[img_hash] = [reload_url, fname]
+            self.img_q.put(imgurl)
 
     def put_page_queue_retry(self, redirect_url):
         if not redirect_url:
             return
-        if "redirect=" in redirect_url:
-           page_url = re.findall("redirect=(.+)", redirect_url)[0]
-           img_hash = RE_GALLERY.findall(page_url)[0][0]
-        else:
+        with self._f_lock:
+            if getattr(self, '_verification_cancel_requested', False):
+                return
             img_hash = self.get_imghash(redirect_url)
-        url = self.reload_map.pop(img_hash)[0]
-        self.page_q.put(url)
+            url = self.reload_map.pop(img_hash)[0]
+            fid = int(RE_GALLERY.findall(url)[0][1])
+            self.page_q.put(url)
+            # A retry can elect another source or return a different image.
+            # Refresh the waiting page URLs too so none wait on an orphan.
+            for other, page_url in self.duplicate_map.pop(fid, {}).items():
+                if other not in self._flist_done:
+                    self.page_q.put(page_url)
 
     def scan_downloaded(self, scaled = True):
         if not self.config.get('verify_images',True):
@@ -275,19 +316,16 @@ class Task(object):
             self.page_q.put(url)
 
     def save_file(self, imgurl, redirect_url, binary_iter):
-        # TODO: Rlock for finished += 1
         fpath = self.get_fpath()
-        self._f_lock.acquire()
-        if not os.path.exists(fpath):
-            os.mkdir(fpath)
-        # use redirect_url, fullimg.php doen't have hash in imgurl
-        img_hash = self.get_imghash(redirect_url)
-        self._f_lock.release()
-        fid, fname = self.get_fname(img_hash)
-        _ = re.findall("/([^/\?]+)(?:\?|$)", redirect_url)
-        if _: # change it if it's a full image
-            fname = _[0]
-            self.reload_map[img_hash][1] = fname
+        with self._f_lock:
+            if not os.path.isdir(fpath):
+                os.makedirs(fpath, exist_ok=True)
+            img_hash = self.get_imghash(self.image_request_url(imgurl, redirect_url))
+            fid, fname = self.get_fname(img_hash)
+            names = re.findall(r"/([^/?]+)(?:\?|$)", redirect_url)
+            if names:
+                fname = names[0]
+                self.reload_map[img_hash][1] = fname
 
         fn = os.path.join(fpath, self.get_fidpad(int(fid)))
         if self.config.get('verify_images', True):
@@ -320,8 +358,7 @@ class Task(object):
             if isinstance(ex, DownloadAbortedException):return
             raise
 
-        self._f_lock.acquire()
-        try:
+        with self._f_lock:
             try:
                 shutil.move(fn_tmp, fn)
             except WindowsError as ex:
@@ -337,23 +374,10 @@ class Task(object):
                     raise ex
             self.renamed_map[fid] = fname
             self.set_fid_finished(fid)
-            if fid in self.duplicate_map:
-                for fid_rep in self.duplicate_map[fid]:
-                    # if a file download is interrupted, it will appear in self.filehash_map as well
-                    if fid_rep == fid:
-                        continue
-                    fn_rep = os.path.join(fpath, self.get_fidpad(fid_rep))
-                    if self.config.get('verify_images', True):
-                        from .verification import raw_path
-                        fn_rep = raw_path(self, fid_rep)
-                    shutil.copyfile(fn, fn_rep)
-                    self.set_fid_finished(fid_rep)
-                self.logger.debug("#%s is copied from #%s in save_file" % (fid_rep, fid))
-                del self.duplicate_map[fid]
-        except Exception as ex:
-            self._f_lock.release()
-            raise ex
-        self._f_lock.release()
+            for other in self.duplicate_map.pop(fid, {}):
+                if self.state == TASK_STATE_FAILED or getattr(self, '_verification_cancel_requested', False):
+                    break
+                self._copy_duplicate(fid, other)
         return True
 
     def set_fid_finished(self, fid):
@@ -372,17 +396,35 @@ class Task(object):
                 unfinished.append(i)
         return unfinished
 
+    @staticmethod
+    def image_request_url(requested, final):
+        # The job is keyed by the queued URL. A CDN redirect may omit the
+        # hash altogether, or contain a different rendition of the image.
+        if requested and (RE_IMGHASH.search(requested) or RE_GALLERY.search(requested)):
+            return requested
+        return final
+
     def get_imghash(self, imgurl_with_hash):
-        # only get first 10 bytes of hash
-        # so we can use same key in both normal image (from imgurl, full hash)
-        # and original image (from gallery url/redirect url, short hash)
-        return RE_IMGHASH.findall(imgurl_with_hash)[0][0][:10]
+        if self.config['download_ori']:
+            page = RE_GALLERY.search(imgurl_with_hash)
+            if page:
+                return page.group(1)
+        matches = RE_IMGHASH.findall(imgurl_with_hash)
+        if not matches:
+            raise ValueError('image URL has no usable hash or page token')
+        # Original redirects are keyed by the short page token. For normal
+        # images distinguish complete hashes, including resized variants.
+        return matches[0][0][:10] if self.config['download_ori'] else matches[-1][0]
 
     def get_imgfid(self, imgurl):
-        if RE_IMGHASH.findall(imgurl):
-            return self.get_fname(self.get_imghash(imgurl))[0]
-        # else is fullimg url
-        return int(re.findall("fullimg/\d+/(\d+)", imgurl)[0])
+        if self.config['download_ori']:
+            page = RE_GALLERY.search(imgurl)
+            if page:
+                return int(page.group(2))
+            full = RE_FULLIMG.search(imgurl) or re.search(r'fullimg/(\d+)/(\d+)', imgurl)
+            if full:
+                return int(full.group(2))
+        return self.get_fname(self.get_imghash(imgurl))[0]
 
     def get_fname(self, img_hash):
         pageurl, fname = self.reload_map[img_hash]
@@ -437,7 +479,7 @@ class Task(object):
                 if os.path.exists(fname_ori):
                     while os.path.exists(fname_to):
                         _base, _ext = os.path.splitext(fname_to)
-                        _ = re.findall("\((\d+)\)$", _base)
+                        _ = re.findall(r"\((\d+)\)$", _base)
                         if self.config['rename_ori'] and fname_to not in done_list:
                             # if our auto numbering conflicts with original naming
                             # we move it into a temporary folder
@@ -527,6 +569,8 @@ class Task(object):
         if _:
             self.gid, self.sethash = _[0]
         self.renamed_map = {int(k): v for k, v in self.renamed_map.items()}
+        self.duplicate_map = {int(k): {int(n): url for n, url in group.items()}
+                              for k, group in self.duplicate_map.items() if isinstance(group, dict)}
         return self
 
 

@@ -203,6 +203,13 @@ def scan(task):
         task._verification['image_naming'] = migrate(folder,data,good,task.config,session,task.logger)
         for key,item in good.items():
             task.renamed_map[int(key)] = item['file']
+    # Only the verified pages present before downloading can be restart
+    # candidates. Do not hash every page again or persist a new index.
+    task._duplicate_sizes = {}
+    if not task.config.get('download_ori') and len(task._flist_done) < data['total']:
+        for key, item in good.items():
+            if item.get('conversion', {}).get('target', 'original') == 'original' and item.get('bytes'):
+                task._duplicate_sizes.setdefault(item['bytes'], []).append(int(key))
     task.meta['finished'] = len(task._flist_done)
     atomic_json(path, data)
     task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
@@ -210,6 +217,54 @@ def scan(task):
     if task.meta['finished'] == data['total']:
         finish(task)
         task.state = TASK_STATE_FINISHED
+
+
+def local_duplicate(task, imgurl):
+    """Match the actual image URL, never a filename or a short page token."""
+    import hashlib
+    from .const import RE_IMGHASH
+    matches = RE_IMGHASH.findall(imgurl)
+    if not matches:
+        return None
+    digest, size = matches[-1][:2]
+    for fid in getattr(task, '_duplicate_sizes', {}).get(int(size), ()):
+        item = task._verification['pages'][str(fid)]
+        path = local_path(Path(task.get_fpath()), item['file'])
+        sha1 = hashlib.sha1(usedforsecurity=False)
+        with path.open('rb') as stream:
+            while block := stream.read(1024 * 1024):
+                if getattr(task, '_verification_cancel_requested', False):
+                    raise InterruptedError('duplicate check cancelled')
+                sha1.update(block)
+        if sha1.hexdigest() == digest:
+            return fid
+    return None
+
+
+def stage_duplicate(task, source_id, fid):
+    """Duplicate the verified original bytes before the ordinary page commit."""
+    from .gallery_cleanup import _private
+    folder = Path(task.get_fpath())
+    item = task._verification['pages'][str(source_id)]
+    if item.get('conversion', {}).get('target', 'original') == 'original':
+        source = local_path(folder, item['file'])
+        expected = item['sha256']
+    else:
+        source = local_path(folder, item['original'])
+        expected = item['original_sha256']
+    target = _private(folder, '.partials/%06d.part' % fid)
+    target.parent.mkdir(exist_ok=True)
+    session = get_session(task)
+    if session._cancel.is_set():
+        raise InterruptedError('duplicate page cancelled')
+    # Replace stale scratch files without following a link or writing through
+    # a hardlink. Every target still passes the configured image checks.
+    target.unlink(missing_ok=True)
+    session.retire_path(target)
+    with source.open('rb') as src, target.open('xb') as dst:
+        shutil.copyfileobj(src, dst)
+    if session.inspect(target)['sha256'] != expected:
+        raise ValueError('duplicate source changed since verification')
 
 
 def record(task, fid):
