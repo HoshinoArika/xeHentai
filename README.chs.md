@@ -1,4 +1,4 @@
-﻿# 绅♂士♂站♂小♂爬♂虫
+# 绅♂士♂站♂小♂爬♂虫
 
 [![Build Status](https://travis-ci.org/fffonion/xeHentai.svg?branch=master)](https://travis-ci.org/fffonion/xeHentai)
 
@@ -15,6 +15,8 @@
 默认保留原版目录命名，公开配置模板提供可选的原标题补缺/紧凑后缀、ID+补零页码+原名、后台检查等组合。项目默认、模板和你的本机配置是不同层级；具体行为、限制及最新回归范围见 [完整改动记录](CHANGE_RECORD.zh.md)。
 
 ## 快速入门
+
+下载质量默认沿用普通模式。要优先获取站点原图、按证据升级旧图并限制每轮流量，请阅读[画质配置与升级规则](UNIFIED_CONFIG.zh.md#图片来源质量和已有图片升级)。
 
 本分支需要 Python 3.10+ 与 Pillow 12+。在本仓库源码目录建立虚拟环境、安装 `requirements.txt`，首次将 `config.example.py` 复制为根目录 `config.py`，填写自己的 Cookie、URL文件和下载目录后，运行完整版 `download.bat`。原 `xeH.py` / 安装后的 `xeH` 入口继续可用；交互模式为 `xeH.py -i`。
 

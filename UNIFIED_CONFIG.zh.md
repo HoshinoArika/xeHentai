@@ -16,6 +16,7 @@
 | images / archive | 原编码或转换、质量、可选 ZIP |
 | verification | full/hash/quick、串行/并行、逻辑核心、读取线程、RAM预算、进度/检查点间隔、自动资源上限 |
 | background_precheck | 后台预检查开关、窗口、独立日志、元数据有效期与网络预算 |
+| quality | 图片来源、智能升级、查询与流量限制 |
 | logging | 终端详细度、历史回放、最近保留轮数 |
 | cleanup | 成功后清理、原图保留策略、成功后是否留校验缓存 |
 | launcher / advanced | 原逐 URL 后备模式、顺序处理、自动更新、原会话/RPC等兼容功能 |
@@ -37,6 +38,37 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 项目默认仍为原标题 `{title}`、已有名称检查关闭、串行full、后台和成功清理关闭。两套设置区别详见 [使用说明](SAFE_DOWNLOAD.zh.md)。需要更大 RAM 输入预算可自行设 `verification.verify_prefetch_mib=2048`，无需在BAT里补参数。
 
 预算按需使用，约束压缩图片输入 RAM，不是磁盘缓存，也不包含解码后像素、进程池或系统缓存。转换/接收阶段原有暂存文件是另一用途。自己的 UNC、核心数和凭据只写本机配置。
+
+## 图片来源质量和已有图片升级
+
+保持使用原入口。根目录 `config.py` 的 `quality` 分组控制网站源文件选择。`images.image_format='original'` 保留接收文件的实际编码。选择 JPG 等输出格式会按原有规则转换，不能提升原始画质。要保留多帧源文件请使用原编码。
+
+| 配置项 | 项目默认 | 作用 |
+|---|---|---|
+| download_quality | standard | 普通浏览图。prefer-original 优先原图，original-only 要求确认原图来源 |
+| existing_image_upgrade | off | 已有有效页只复用。smart 按证据升级，force 主动尝试未确认的原图 |
+| quality_metadata_check | False | 允许为已有图片查询图片页 HTML |
+| quality_metadata_threads | 2 | 前后台画质网页请求的共享并发上限，同时受图片下载并发限制 |
+| quality_recheck_days | 30 | 暂未确认的静态判断复查周期，0 表示每轮允许复查 |
+| background_quality_check | False | 在后台预检查已开启时，提前取得后续已有画廊的图片页信息 |
+| allow_preview_fallback | True | 仅在优先原图模式下，缺失或损坏页可回退普通版本 |
+| original_quota_policy | pause-upgrade | 配额不足时暂停已有页升级。stop 还会停止后续画质请求 |
+| keep_previous_image | False | 成功后清理被替换版本。True 将旧文件留在画廊的 .previous 下 |
+| max_upgrade_images_per_run | 100 | 每轮网络升级尝试页数上限，失败尝试也占用名额 |
+| max_upgrade_mib_per_run | 2048 | 每轮升级请求的图片正文预算，单位 MiB |
+
+已下载画廊推荐先设置 `download_quality='prefer-original'`、`existing_image_upgrade='smart'`、`quality_metadata_check=True`。若只想先检查已有页，将升级页数设为 0。预算仅约束已有有效图片的网络升级，缺页与损坏页仍按下载要求处理。两项上限以先到者为准。配置中可填 None 表示不限。预算按响应声明长度预留，失败重试也可能占用，未知长度不升级。网页、重定向、协议开销和站点自身配额另计。批处理和旧逐链接模式在一轮内共用计数。
+
+直接运行 `xeH.py` 可用 `--download-quality prefer-original --existing-image-upgrade smart --quality-metadata-check true`。其他新参数同样将下划线换成连字符。旧的 `-o`、`--download-ori` 和 `download.download_ori=True` 兼容映射到优先模式，同一层级矛盾的设置会报错。请保留 `verify_images=True` 和 `verify_level='full'`，严格模式要求启用校验。关闭校验会走旧版兼容下载逻辑，不能执行智能升级。
+
+### 怎样判断画质
+
+- 基于绑定画廊和页码的站点原图端点、实际响应和可用的尺寸、长度及内容标识，或者标明原始版本且完整哈希匹配的文件确认来源。这里的原图指站点提供的源文件。不能据此断言作者上传前从未压缩。
+- 历史 `download_ori` 只说明请求意图。旧记录没有充分证据时为未确认。文件后缀、1280 像素宽、近似 MB 大小、尺寸相同、没有原图按钮均不能单独证明原图。smart 保留证据不足的旧文件，force 也拒绝降低已有尺寸或帧数。
+- 页面探测只取必要网页，不通过下载整张原图来比对。确认过的原图仍执行本地完整性检查。缺页优先处理，分批探测和接收。只有完整原图哈希可支持跨页复用，重复页仍是独立可读文件。
+- 同一画廊在 .partials 暂存，验证并记录替换事务后移动文件，写入压缩 Manifest 后清理。取消后继续运行原入口即可恢复。不要手动删除未完成事务、原图备份或暂存文件。
+- 质量记录沿用精简 Manifest，使用短字段保留必要证据。每次尝试和失败细节只进入近期报告。可读性和画质分别统计，普通图回退或升级未解决显示为警告，严格模式未满足或缺页会产生失败。具体页码和原因见本轮 check_report.json、outcome_summary.json 及日志。
+- 整轮升级预算会在下一次启动批次时重置。首次启用可能产生较多网页请求。若不希望主动探测已有页面，关闭 quality_metadata_check 或使用 off。
 
 ## 实时下载状态和速度
 
