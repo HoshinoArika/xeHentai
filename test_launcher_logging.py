@@ -107,7 +107,8 @@ real_init=xeHentai.__init__
 def init(self,*a,**kw):
     global CORE
     real_init(self,*a,**kw);CORE=self
-    keys=('manifest_auto_compact','manifest_compression_level','manifest_max_decoded_mib','log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update')
+    keys=('manifest_auto_compact','manifest_compression_level','manifest_max_decoded_mib','log_path','log_mirror','background_precheck_log','verify_cores','verify_prefetch_mib','download_timeout','download_thread_cnt','image_format','make_archive','image_quality','background_precheck_enabled','urls_file','cookie_file','batch_progress','auto_update',
+          'max_upgrade_images_per_run','max_upgrade_mib_per_run','max_quality_checks_per_run','reencoded_image_policy')
     with Path(OBSERVED).open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(values={key:self.cfg.get(key) for key in keys},sources={key:self.cfg.get('_config_origins',{}).get(key) for key in keys}))+chr(10))
 xeHentai.__init__=init
 from xeHentai import precheck,verification,check_engine
@@ -175,7 +176,9 @@ AUDIT_HTTP_BLOCKED=True
                 advanced=dict(runtime_enabled=True,sequential_galleries=True,auto_update='off'))
             if quality:
                 profile['quality']=dict(download_quality='prefer-original',existing_image_upgrade='smart',
-                                        quality_metadata_check=True,background_quality_check=True)
+                                        quality_metadata_check=True,background_quality_check=True,
+                                        max_upgrade_images_per_run=None,max_upgrade_mib_per_run=None,
+                                        max_quality_checks_per_run=None,reencoded_image_policy='prefer-original')
             custom_primary=local/'custom logs'/'native.log';custom_mirror=local/'custom logs'/'user mirror.log';custom_background=local/'custom logs'/'background.log'
             if custom_config:
                 custom_primary.parent.mkdir()
@@ -285,6 +288,13 @@ AUDIT_HTTP_BLOCKED=True
             else:self.assertFalse(background_path.exists())
             view=full if native_tty else console
             if quality:
+                observed = (local/'observed_configuration.jsonl').read_text(encoding='utf-8').splitlines()
+                self.assertTrue(observed)
+                for line in observed:
+                    values=json.loads(line)['values']
+                    for key in ('max_upgrade_images_per_run','max_upgrade_mib_per_run','max_quality_checks_per_run'):
+                        self.assertIsNone(values[key])
+                    self.assertEqual(values['reencoded_image_policy'],'prefer-original')
                 self.assertIn('画质统计',full)
                 self.assertIn('本轮画质',full)
                 self.assertNotIn('后台画质检查',full)
