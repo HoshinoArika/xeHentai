@@ -362,11 +362,20 @@ def parse_opt():
                         help = i18n.XEH_OPT_URLS)
     parser.add_argument('-d', '--dir', default = os.path.abspath(_def['dir']),
                         help = i18n.XEH_OPT_d)
-    parser.add_argument('--download-quality', choices=('standard','prefer-original','original-only'))
+    from .quality_policy import MODES, POLICIES, LIMITS
+    parser.add_argument('--download-quality', choices=MODES)
+    for key in ('resampled-image-policy','reencoded-image-policy'):
+        parser.add_argument('--'+key, choices=POLICIES)
+    for key in LIMITS:
+        parser.add_argument('--'+key.replace('_','-'), type=lambda s: None if s.lower() in ('none','unlimited') else int(s))
+    parser.add_argument('--quality-request-interval', type=float)
     parser.add_argument('--existing-image-upgrade', choices=('off','smart','force'))
-    for key in ('quality-metadata-check','background-quality-check','allow-preview-fallback','keep-previous-image'):
+    for key in ('quality-metadata-check','background-quality-check','allow-preview-fallback','keep-previous-image',
+                'continue-quality-check-after-budget','request-rate-limit-enabled',
+                'share-request-rate-limit','auto-resume-after-site-limit'):
         parser.add_argument('--'+key, type=_parse_bool)
-    for key in ('quality-metadata-threads','quality-recheck-days','max-upgrade-images-per-run','max-upgrade-mib-per-run'):
+    for key in ('quality-metadata-threads','quality-recheck-days','quality-check-lookahead',
+                'site-limit-extra-wait-seconds','site-limit-default-wait-seconds','site-limit-max-resume-attempts'):
         parser.add_argument('--'+key, type=int)
     parser.add_argument('--original-quota-policy', choices=('pause-upgrade','stop'))
     parser.add_argument('-o', '--download-ori',

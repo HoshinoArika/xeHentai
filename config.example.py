@@ -47,15 +47,45 @@ CONFIG = {
 
     # 07 图片处理：original保存下载编码，不转换。
     # 下载质量。保持 images.image_format='original' 可避免二次编码。
+    'request_control': {
+        # 网站暂时限制时停止发新请求。间隔只约束画质网页，图片仍按原线程数传输。
+        'request_rate_limit_enabled': True,
+        # 两次画质网页请求开始时间的最小间隔（秒），包含重试和后台查询。
+        'quality_request_interval': 1.5,
+        # 前后台共用限速时间线。关闭后仍共享站点强制等待。
+        'share_request_rate_limit': True,
+        # 收到临时限制后等待再单次探测。关闭则本次停止，不绕过限制。
+        'auto_resume_after_site_limit': True,
+        # 在网站要求的等待时间上追加的秒数。
+        'site_limit_extra_wait_seconds': 30,
+        # 网站没有明确等待时间时的初始等待秒数。
+        'site_limit_default_wait_seconds': 600,
+        # 本轮最多自动恢复次数，0 表示不自动恢复。
+        'site_limit_max_resume_attempts': 3,
+    },
+
     'quality': {
-        # 新页使用 standard（普通图）、prefer-original（优先原图）或 original-only（必须确认原图）。
+        # 缩放版、同尺寸转码版分别选择。inherit 跟随全局，prefer-original 优先原件，
+        # accept-standard 接受展示图，prefer-smaller / prefer-larger 按体积选小 / 大，
+        # keep-existing 保留有效旧图，缺页遵循全局。严格原图不允许降低要求。
+        'resampled_image_policy': 'inherit',
+        'reencoded_image_policy': 'inherit',
+        # 每轮历史页额外详情查询上限，None 不限，0 不探测。缺页不计入。
+        'max_quality_checks_per_run': 300,
+        # 升级预算耗尽后是否继续探测历史页。升级预算为 0 时保留只探测模式。
+        'continue_quality_check_after_budget': False,
+        # 后台预查和临近预算上限时的额外候选页数，0 禁止超额预查。
+        'quality_check_lookahead': 16,
+        # 可选的离线画质证据文件，仅 full 通过且身份匹配时导入。None 禁用。
+        'quality_evidence_file': None,
+        # 全局 standard 普通图，prefer-original 优先原图，original-only 严格原图，prefer-smaller / prefer-larger 按体积选小 / 大。
         'download_quality': 'standard',
         # 已有有效页使用 off（只复用）、smart（有升级证据才请求）或 force（主动尝试未确认页）。
         'existing_image_upgrade': 'off',
         # 允许为已有图片读取必要的网页信息。关闭时仅使用已有证据，不为升级额外请求网页。
         'quality_metadata_check': False,
         # 画质页面的并发上限，前后台共享，实际并发不超过图片下载线程总数。
-        'quality_metadata_threads': 2,
+        'quality_metadata_threads': 1,
         # 未确认结果的复查间隔（天）。0 表示每轮都可复查。临时网络错误不缓存。
         'quality_recheck_days': 30,
         # 允许后台预检查已有画廊的画质信息。后台不下载或替换图片。

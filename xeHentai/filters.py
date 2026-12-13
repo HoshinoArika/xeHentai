@@ -208,12 +208,9 @@ def flt_imgurl_wrapper(ori):
             if not _:
                 break
             index = _[0]
-            fullurl = re.findall('class="mr".+<a href="(.+)"\s*>Download original', r.text)
-            fullsize = re.findall('Download\soriginal\s[0-9]+\sx\s[0-9]+\s(.*)\ssource', r.text)  # like 2.20MB
-            if fullurl:
-                fullurl = util.htmlescape(fullurl[0])
-            else:
-                fullurl = picurl
+            if ori:
+                from .quality_policy import describe
+                fullurl = describe(r.text, r._real_url, picurl, filename, *index).full or picurl
             _ = re.findall("return nl\('([a-zA-Z\d\-]+)'\)", r.text)
             if not _:
                 break

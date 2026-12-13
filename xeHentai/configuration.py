@@ -27,7 +27,7 @@ ALIASES = {
  'launcher': {'batch_reuse':'batch_reuse'},
  'advanced': {'runtime_enabled':'runtime_enabled','sequential_galleries':'sequential_galleries','checkpoint_interval_seconds':'verify_checkpoint_interval_seconds','progress_interval_seconds':'verify_progress_interval_seconds'},
 }
-PATHS={'dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
+PATHS={'quality_evidence_file','dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
 SECRETS={'cookie','key','rpc_secret','password','username'}
 
 
@@ -103,11 +103,12 @@ def validate(values):
     limit = values.get('smb_dir_name_max_utf8_bytes')
     if limit is not None and (type(limit) is not int or limit < 32):
         raise ValueError('smb_dir_name_max_utf8_bytes must be None or an integer >= 32')
-    from .quality_policy import validate as validate_quality
+    from .quality_policy import validate as validate_quality, LIMITS
     validate_quality(values)
     base=defaults()
     for key,default in base.items():
         value=values.get(key,default)
+        if key in LIMITS and value is None:continue
         if isinstance(default,bool) and type(value) is not bool:raise ValueError('%s must be True or False'%key)
         if type(default) is int and type(value) is not int:raise ValueError('%s must be an integer'%key)
     for key in ('log_keep_recent_runs','request_retries','worker_request_retries','background_request_retries','background_timeout_seconds','metadata_timeout_seconds'):
