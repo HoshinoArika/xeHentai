@@ -50,6 +50,9 @@ class SiteGate:
         self.lock = threading.Lock()
         self.until = self.attempts = self.probe = 0
         self.next = {}
+        self.adaptive = opts.get('quality_adaptive_rate', False) and opts['request_rate_limit_enabled']
+        self.interval = opts['quality_request_interval']
+        self.stable = 0
         self.stopped = False
         self.path = self.batch = None
         if opts.get('run_directory'):
@@ -66,7 +69,22 @@ class SiteGate:
                         self.until = 0
                         self.save()
         if self.batch and self.batch.is_file():
-            self.next = json.loads(self.batch.read_text('utf8')).get('next',{})
+            batch = json.loads(self.batch.read_text('utf8'))
+            self.next = batch.get('next',{})
+            if self.adaptive:
+                self.interval = min(opts['quality_request_max_interval'],
+                                    max(opts['quality_request_min_interval'], batch.get('interval',self.interval)))
+                self.stable = batch.get('stable',0)
+        if self.until and self.adaptive:
+            self.interval = max(self.interval, opts['quality_request_interval'])
+            self.stable = 0
+
+    def configure(self):
+        # RPC/CLI updates after engine construction must not drop a site cooldown.
+        with self.lock:
+            self.adaptive = self.opts['quality_adaptive_rate'] and self.opts['request_rate_limit_enabled']
+            self.interval = self.opts['quality_request_interval']
+            self.stable = 0
 
     def save(self):
         if self.path:
@@ -74,9 +92,25 @@ class SiteGate:
 
     def save_batch(self):
         if self.batch:
-            atomic_json(self.batch,dict(attempts=self.attempts,next=self.next))
+            atomic_json(self.batch,dict(attempts=self.attempts,next=self.next,interval=self.interval,stable=self.stable))
+
+    def _adjust(self, failed):
+        if not self.adaptive:
+            return
+        if failed:
+            self.stable = 0
+            self.interval = min(self.opts['quality_request_max_interval'],
+                                max(self.opts['quality_request_interval'], self.interval * 1.5))
+            for key in self.next:
+                self.next[key] = max(self.next[key], self.now() + self.interval)
+        else:
+            self.stable += 1
+            if self.stable >= 60:
+                self.stable = 0
+                self.interval = max(self.opts['quality_request_min_interval'], round(self.interval-.05, 3))
 
     def enter(self, req, paced):
+        req._site_paced = paced
         key = 'background' if getattr(req,'_background',False) and not self.opts['share_request_rate_limit'] else 'main'
         last = None
         while True:
@@ -88,7 +122,7 @@ class SiteGate:
                     raise SiteStopped('网站已限制访问，本轮停止请求')
                 wait = max(0, self.until-now)
                 if self.until:
-                    if not self.opts['auto_resume_after_site_limit'] or self.attempts >= self.opts['site_limit_max_resume_attempts']:
+                    if not self.probe and (not self.opts['auto_resume_after_site_limit'] or self.attempts >= self.opts['site_limit_max_resume_attempts']):
                         self.stopped = True
                         raise SiteStopped('网站限制，已保存恢复时间，本轮停止请求')
                     if self.probe:
@@ -101,7 +135,7 @@ class SiteGate:
                         self.save_batch()
                         self.probe = id(req)
                     if paced and self.opts['request_rate_limit_enabled']:
-                        self.next[key] = now + self.opts['quality_request_interval']
+                        self.next[key] = now + self.interval
                     return
                 if self.until and (last is None or now-last >= 5):
                     last = now
@@ -117,10 +151,16 @@ class SiteGate:
             delay = None if response is None else cooldown(
                 response, self.now(), self.opts['site_limit_default_wait_seconds'] * 2**min(4, self.attempts))
             if delay is not None:
+                self._adjust(True)
                 self.until = max(self.until, self.now()+delay+self.opts['site_limit_extra_wait_seconds'])
                 self.save()
                 req.logger.warning('网站临时限制，暂停新请求 %d 秒', math.ceil(self.until-self.now()))
                 return True
+            if getattr(req,'_site_paced',False) and (not self.until or probe):
+                if response is None or response.status_code in (403, 408) or response.status_code >= 500:
+                    self._adjust(True)
+                elif response.status_code == 200:
+                    self._adjust(False)
             if probe:
                 if response is None or not 200 <= response.status_code < 400:
                     self.stopped = True

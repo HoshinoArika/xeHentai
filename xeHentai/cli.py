@@ -369,6 +369,9 @@ def parse_opt():
     for key in LIMITS:
         parser.add_argument('--'+key.replace('_','-'), type=lambda s: None if s.lower() in ('none','unlimited') else int(s))
     parser.add_argument('--quality-request-interval', type=float)
+    parser.add_argument('--quality-adaptive-rate', type=_parse_bool)
+    parser.add_argument('--quality-request-min-interval', type=float)
+    parser.add_argument('--quality-request-max-interval', type=float)
     parser.add_argument('--existing-image-upgrade', choices=('off','smart','force'))
     for key in ('quality-metadata-check','background-quality-check','allow-preview-fallback','keep-previous-image',
                 'continue-quality-check-after-budget','request-rate-limit-enabled',

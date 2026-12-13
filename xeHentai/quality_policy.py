@@ -43,6 +43,12 @@ def validate(values):
     interval = values.get('quality_request_interval', 1.5)
     if type(interval) not in (float, int) or not 0 < interval < float('inf'):
         raise ValueError('invalid quality_request_interval')
+    low = values.get('quality_request_min_interval', 1.1)
+    high = values.get('quality_request_max_interval', 10.)
+    if any(type(n) not in (int,float) or not 0 < n < float('inf') for n in (low, high)):
+        raise ValueError('invalid quality request interval bounds')
+    if low > high or (values.get('quality_adaptive_rate') and not low <= interval <= high):
+        raise ValueError('quality request intervals require minimum <= initial <= maximum')
 
 
 def state(item):

@@ -67,6 +67,29 @@ class GateTests(unittest.TestCase):
     def new_gate(self):
         return site_gate.SiteGate(self.opts,lambda:self.now,self.sleep)
 
+    def test_adaptive_floor_backoff_and_site_wait(self):
+        self.opts.update(quality_adaptive_rate=True,quality_request_interval=1.2,
+                         quality_request_min_interval=1.1,quality_request_max_interval=2.)
+        gate=self.new_gate()
+        for _ in range(180):
+            gate.enter(self.req,True)
+            gate.complete(self.req,response())
+        self.assertAlmostEqual(gate.interval,1.1)
+        gate.enter(self.req,True)
+        gate.complete(self.req,None)
+        self.assertGreater(gate.interval,1.2)
+        gate.enter(self.req,True)
+        gate.complete(self.req,response(429,retry='100'))
+        self.assertEqual(gate.interval,2.)
+        prior=self.now
+        gate.enter(self.req,False)
+        self.assertGreaterEqual(self.now-prior,130)
+        gate.complete(self.req,response())
+        self.assertFalse(gate.until)
+        for bad in (0,1.3,float('nan'),True):
+            with self.assertRaises(ValueError):
+                configuration.validate(dict(self.opts,quality_request_min_interval=bad))
+
     def test_same_network_ban_then_resume_before_next_html(self):
         bodies = [response(body='Your IP address has been temporarily banned for excessive requests. 4 minutes 12 seconds'),
                   response(body='recovered')]

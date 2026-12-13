@@ -73,7 +73,11 @@ class xeHentai(object):
         from .precheck import settings as precheck_settings
         precheck_settings(dict(self.cfg, **updates))
         config_loader.validate(dict(self.cfg, **updates))
+        changed_rate = any(self.cfg.get(k) != v and (k.startswith('quality_request_') or
+                           k in ('quality_adaptive_rate','request_rate_limit_enabled')) for k,v in updates.items())
         self.cfg.update(updates)
+        if changed_rate:
+            self.site_gate.configure()
         # merge ignored errors list
         if 'ignored_errors' in cfg_dict and cfg_dict['ignored_errors']:
             self.cfg['ignored_errors'] = list(set(self.cfg['ignored_errors'] + cfg_dict['ignored_errors']))

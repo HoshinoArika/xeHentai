@@ -52,6 +52,12 @@ CONFIG = {
         'request_rate_limit_enabled': True,
         # 两次画质网页请求开始时间的最小间隔（秒），包含重试和后台查询。
         'quality_request_interval': 1.5,
+        # 自适应限速，默认关闭以兼容原固定间隔。开启后以上间隔为起始值。
+        'quality_adaptive_rate': False,
+        # 稳定后允许的最短网页请求间隔，单位秒。仅在开启自适应时生效。
+        'quality_request_min_interval': 1.1,
+        # 常规退避的最长间隔，单位秒。网站要求的等待时间始终优先。
+        'quality_request_max_interval': 10.0,
         # 前后台共用限速时间线。关闭后仍共享站点强制等待。
         'share_request_rate_limit': True,
         # 收到临时限制后等待再单次探测。关闭则本次停止，不绕过限制。
@@ -135,7 +141,7 @@ CONFIG = {
      'original_backup_policy': 'converted-only',
      'keep_check_cache_after_success': False},
 
-    # 12 归档：False保留文件夹、不打包。
+    # 12 归档。False 只识别普通画廊文件夹，不读取、恢复或删除已有 ZIP。
     'archive': {'make_archive': False},
 
     # 13 启动：batch_reuse=True复用进程；False保留原逐URL模式。
