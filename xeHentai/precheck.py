@@ -62,7 +62,7 @@ def inspect_local(folder, meta, options, session, log):
     from .configuration import resolve
     options=resolve(options)
     data,stamp=read_manifest(folder,meta,options)
-    if any((folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json')):
+    if any((folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json','.xeh-quality-commit.json')):
         return dict(status='pending-rename-recovery',manifest=stamp,valid=0,errors={})
     good,errors=verify_manifest(folder,data,session)
     if session.options['originals']:
@@ -95,6 +95,8 @@ class Job:
     checked_at: float = 0.
     metadata_at: float = 0.
     local_gid: str = ''
+    quality_pages: dict = field(default_factory=dict)
+    listing_html: str = ''
     phase: str = '等待网页信息'
 
 
@@ -171,7 +173,11 @@ class Prechecker:
                     try:
                         for attempt in range(2):
                             if self.stop.is_set():raise InterruptedError('precheck cancelled')
-                            request.request('GET',task.url,filters.flt_metadata,task.update_meta,task.set_fail)
+                            def metadata_response(response,suc,fail):
+                                if response.status_code==200 and job.config.get('background_quality_check'):
+                                    job.listing_html=response.text
+                                return filters.flt_metadata(response,suc,fail)
+                            request.request('GET',task.url,metadata_response,task.update_meta,task.set_fail)
                             if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE) and self.engine.has_login and task.migrate_exhentai():continue
                             break
                     finally:request.session.close()
@@ -242,7 +248,7 @@ class Prechecker:
                 except FileNotFoundError:
                     job.result['status']='missing-directory';self.stats['missing_directory']+=1
                     log.info('本地目录不存在，跳过图片检查 | URL: %s',job.url);continue
-                if any((job.folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json')):
+                if any((job.folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json','.xeh-quality-commit.json')):
                     job.result['status']='pending-rename-recovery';continue
                 session=VerificationSession(job.config,job.folder/'.xeh-check-cache.json',log.info,resume=True,runtime=self.engine._verification_runtime)
                 with self.lock:
@@ -256,6 +262,27 @@ class Prechecker:
                     session._run_validated.update(session.cache)
                 job.phase='核验本地图片及命名'
                 job.result=inspect_local(job.folder,meta,job.config,session,log)
+                if (job.config.get('background_quality_check') and job.result.get('valid')
+                        and not job.promoted and self.engine.has_login):
+                    from .quality import active, Pipeline
+                    from .quality_policy import needs_check
+                    from .verification import selected
+                    if active(job.config):
+                        task.meta=meta
+                        task._local_gallery_html=job.listing_html
+                        data,_=read_manifest(job.folder,meta,job.config)
+                        ids=[int(k) for k,item in data['pages'].items()
+                             if k not in job.result['errors'] and selected(task,int(k))
+                             and needs_check(item,job.config)]
+                        if ids:
+                            job.phase='后台画质检查'
+                            pipeline=Pipeline(self.engine,task,log,lambda:self.stop.is_set() or job.promoted)
+                            try:
+                                for fid,page in pipeline.probe(ids):
+                                    job.quality_pages[fid]=page
+                            except InterruptedError:
+                                if self.stop.is_set():raise
+                            log.info('后台画质检查：取得 %d 页元数据，未请求图片',len(job.quality_pages))
                 with self.lock:
                     self.local_cache[cache_key]=copy.deepcopy(session.cache)
                     while len(self.local_cache)>self.lookahead*2:self.local_cache.popitem(last=False)
@@ -335,7 +362,10 @@ class Prechecker:
             return None
         metadata_fresh=time.monotonic()-job.metadata_at<self.ttl
         if metadata_fresh:
-            if job.metadata:task._prepared_metadata=(job.resolved_url,copy.deepcopy(job.metadata))
+            if job.metadata:
+                task._prepared_metadata=(job.resolved_url,copy.deepcopy(job.metadata))
+                if job.quality_pages:task._quality_pages=job.quality_pages
+                if job.listing_html:task._local_gallery_html=job.listing_html
             elif job.code:task._prepared_failure=(job.resolved_url,job.code)
         elif job.metadata or job.code:
             task.logger.info('后台网页信息已过期，将重新获取；本轮图片校验结果保留并核对文件状态。')

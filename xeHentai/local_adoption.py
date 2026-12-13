@@ -10,7 +10,7 @@ def identities(folder,entries=None):
     ids={m[1] for e in entries if e.is_file(follow_symlinks=False) and Path(e.name).suffix.lower() in EXTENSIONS
          if (m:=re.fullmatch(r'(\d+)_(\d+)_(.+)',e.name))}
     ids.update(re.findall(r'\[(\d+)\]',Path(folder).name))
-    for journal_name in ('.xeh-name-migration.json','.xeh-original-commit.json'):
+    for journal_name in ('.xeh-name-migration.json','.xeh-original-commit.json','.xeh-quality-commit.json'):
         journal=Path(folder)/journal_name
         if journal.is_file() and not journal.is_symlink():
             try:
@@ -81,6 +81,9 @@ def resolve_web_names(task,request,folder,pages,unknown):
             collect(SimpleNamespace(status_code=200,text=cached),None,None)
         else:request.request('GET',task.url.rstrip('/')+'/?p='+str(index),collect,lambda value:None,lambda value:failures.append(value))
         if failures:break
+    if task.config.get('download_quality', 'standard') != 'standard':
+        task._quality_urls={int(url.rsplit('-',1)[1]):url for url in urls
+                            if re.search(r'/s/[a-f0-9]+/'+str(task.gid)+r'-\d+$',url)}
     unresolved_names=set(unknown) if not all(len(names.get(name,set()))==1 for name in unknown) else set()
     if unresolved_names and not failures:
         for url in urls:

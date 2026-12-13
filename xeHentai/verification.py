@@ -127,7 +127,7 @@ def scan(task):
     from .const import TASK_STATE_FINISHED
     folder = ensure_gallery_folder(task)
     path = manifest_store.path(folder)
-    if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json',manifest_store.STATE)):
+    if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json','.xeh-quality-commit.json',manifest_store.STATE)):
         raise ValueError('rename transaction exists but its manifest is missing; refusing image download')
     if not path.exists():
         from .integrity import readable_archives
@@ -182,6 +182,8 @@ def scan(task):
     if created:session.started-=preparation
     from .image_names import recover, migrate
     from .original_commit import recover as recover_original
+    from .quality_upgrade import recover as recover_quality
+    recover_quality(folder,data,session)
     recover_original(folder,data,session)
     recover(folder,data,session,task.logger)
     from .local_adoption import discover
@@ -194,17 +196,19 @@ def scan(task):
         if resolver:data['pages']=resolver(folder,adopted,unknown);unknown=[]
         else:raise ValueError('legacy files need explicit page mapping; refusing to download over local candidates')
     good, errors = verify_manifest(folder, data, inspector=session)
-    if task.config.get('download_ori'):
-        for key, item in list(good.items()):
-            if not item.get('download_ori', False):
+    if task.config.get('download_ori') and not getattr(task,'_quality',None):
+        # Legacy Task-only API keeps the original request-mode cache contract.
+        # It does not attach source evidence or assert a quality result.
+        for key,item in list(good.items()):
+            if not item.get('download_ori',False):
                 del good[key]
-                errors[key] = 'original-resolution download requested; cached preview is insufficient'
+                errors[key]='original-resolution download requested; source unverified'
     # Existing checksum/source evidence can repair a bad mapping from a retained original
     # or an extra local file. Never download before trying these trustworthy candidates.
     from .local_adoption import page_hint
     for key,item in list(data['pages'].items()):
         if key not in errors:continue
-        if task.config.get('download_ori') and not item.get('download_ori',False):continue
+        if task.config.get('download_ori') and not getattr(task,'_quality',None) and not item.get('download_ori',False):continue
         expected=item.get('original_sha256') or item.get('sha256')
         if not expected:continue
         if task.config.get('image_format','original')=='original' and item.get('conversion',{}).get('target') not in (None,'original') and not item.get('original_sha256'):continue
@@ -218,6 +222,8 @@ def scan(task):
                 from .image_names import source_name
                 original_name,origin=source_name(item,task.gid,key)
                 restored=materialize(task,source,int(key),original_name)
+                if item.get('source_quality'):
+                    restored['source_quality']=item['source_quality']
                 restored.update(download_ori=item.get('download_ori',False),source_name=original_name,source_name_origin=origin)
                 good[key]=restored;del errors[key];break
             except InterruptedError:raise
@@ -247,6 +253,8 @@ def scan(task):
                 from .image_names import source_name
                 original_name, origin = source_name(item,task.gid,key)
                 updated = materialize(task, source, fid, original_name)
+                if item.get('source_quality'):
+                    updated['source_quality']=item['source_quality']
                 updated.update(download_ori=item.get('download_ori', False), source_name=original_name, source_name_origin=origin)
                 item = updated
                 data['pages'][key] = item
@@ -275,6 +283,8 @@ def scan(task):
         task.logger.info('完整原标题及元数据已保存至 Manifest')
     task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
                      (len(good), data['total'], data['total'] - task.meta['finished']))
+    if getattr(task, '_quality', None):
+        task._quality.execute(session)
     if task.meta['finished'] == data['total']:
         finish(task)
         task.state = TASK_STATE_FINISHED
@@ -450,6 +460,13 @@ def _finish(task):
                source_errors=source_errors,
                checked_at=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
                verification=session.summary())
+    quality = getattr(task,'_quality_result',None)
+    if quality:
+        row['quality']=quality
+        if quality['issues']:
+            row.update(status='warning', error='已有图片可用，部分页面画质待确认或升级')
+            if quality['strict']:
+                raise ValueError('严格原图要求未满足，已有文件保留')
     if source_errors:
         write_report(task.config['dir'], [row], merge=True,options=task.config)
         raise ValueError('retained originals failed validation: %s' % source_errors)

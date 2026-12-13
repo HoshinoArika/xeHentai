@@ -136,7 +136,11 @@ class xeHentai(object):
             "smb_dir_name_max_utf8_bytes", "directory_name_auto_retry",
             "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
             "verify_io_threads", "verify_prefetch_mib", "verify_pipeline", "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
+        from .config import CONFIG
+        cfg.update({k:self.cfg[k] for k in CONFIG['quality']})
         cfg.update(cfg_dict)
+        if 'download_ori' in cfg_dict and 'download_quality' not in cfg_dict:
+            cfg['download_quality']='prefer-original' if cfg['download_ori'] else 'standard'
         if cfg['download_ori'] and not self.has_login:
             self.logger.warning(i18n.XEH_DOWNLOAD_ORI_NEED_LOGIN)
         t = Task(url, cfg, self.logger)
@@ -198,6 +202,9 @@ class xeHentai(object):
     def _do_task(self, task_guid):
         task = self._all_tasks[task_guid]
         task._verification_runtime=self._verification_runtime
+        from .quality import active, Pipeline
+        if active(task.config):
+            task._quality = Pipeline(self, task, task.logger)
         if task.state == TASK_STATE_WAITING:
             task.state = TASK_STATE_GET_META
         req = self._get_httpreq(util.get_proxy_policy(task.config))
@@ -488,6 +495,9 @@ class xeHentai(object):
                         if self._prechecker:self._prechecker.schedule_after(task)
                         self._do_task(task_guid)
                     except InterruptedError:
+                        if task.state == TASK_STATE_PAUSED:
+                            task.cleanup()
+                            continue
                         if self._exit == XEH_STATE_FULL_EXIT and self._user_cancelled:
                             task.mark_cancelled()
                         else:
@@ -583,6 +593,9 @@ class xeHentai(object):
                     for _ in j['tasks'].values():
                         _t = Task("", {}, self.logger).from_dict(_)
                         _t.logger=self.logger.bind_task(_t)
+                        from .config import CONFIG
+                        _t.config.update({k:self.cfg[k] for k in CONFIG['quality']})
+                        _t.config['download_ori']=self.cfg['download_ori']
                         # Older normal-image queues used short keys that cannot
                         # safely identify a specific rendition after upgrading.
                         legacy_keys = (not _t.config.get('download_ori') and

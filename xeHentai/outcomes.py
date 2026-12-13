@@ -28,6 +28,12 @@ def task_rows(engine,options,interrupted=False):
     return rows
 
 def print_summary(log,rows):
+    quality=[r['quality'] for r in rows if r.get('quality')]
+    if quality:
+        log.info('本轮画质：共 %d 页，确认原图 %d，升级 %d，回退 %d，待处理 %d',
+                 sum(q['total'] for q in quality), sum(q['states'].get('original',0) for q in quality),
+                 sum(q['counts'].get('upgraded',0) for q in quality),sum(q['counts'].get('fallback',0) for q in quality),
+                 sum(len(q['issues']) for q in quality))
     problems=[row for row in rows if row.get('status') not in ('passed','partial')]
     log.info('════════════ 本轮需要处理的链接：%d ════════════',len(problems))
     if not problems:log.info('本轮任务无未解决的失败或警告。');return
@@ -36,6 +42,12 @@ def print_summary(log,rows):
         status=row.get('status','failed');emit=log.error if status=='failed' else log.warning
         emit('[%d/%d %s] GID:%s | %s',index,len(problems),labels.get(status,status),row.get('gid',''),row.get('title') or '未取得作品标题')
         emit('原因：%s',row.get('error') or ('图片已验证，清理/命名有待处理' if status=='warning' else '任务未完成'))
+        if row.get('quality'):
+            by_reason={}
+            for page,reason in row['quality'].get('issues',{}).items():
+                by_reason.setdefault(reason,[]).append(int(page))
+            for reason,pages in by_reason.items():
+                emit('画质：%s（%d 页）%s%s',reason,len(pages),'、'.join(map(str,sorted(pages)[:16])), '…详见报告' if len(pages)>16 else '')
         if row.get('images_complete'):emit('图片已验证完整；剩余步骤仍需恢复。')
         if row.get('valid') is not None and row.get('total') is not None:emit('已验证：%s/%s；未检查不等同于缺失。',row['valid'],row['total'])
         if row.get('errors'):emit('确认有问题的页码：%s','、'.join(sorted(row['errors'],key=lambda key:int(key) if str(key).isdigit() else -1)))

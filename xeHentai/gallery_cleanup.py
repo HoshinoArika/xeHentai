@@ -225,6 +225,8 @@ def cleanup_existing(root, options, log, ids=None, dry_run=False):
             with VerificationSession(options,path.parent/'.xeh-check-cache.json',log.info,resume=True,runtime=runtime) as session:
                 if dry_run:session.cache_path=None
                 from .image_names import recover
+                if (path.parent/'.xeh-quality-commit.json').exists():
+                    rows.append(dict(gid=str(data['gid']),status='deferred',reason='resume quality upgrade first'));continue
                 if (path.parent/'.xeh-name-migration.json').exists():
                     rows.append(dict(gid=str(data['gid']),status='deferred',reason='finish filename migration first'));continue
                 good,errors=verify_manifest(path.parent,data,session)

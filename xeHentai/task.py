@@ -261,6 +261,8 @@ class Task(object):
         if not self.config.get('verify_images',True):
             from pathlib import Path
             from .image_names import JOURNAL
+            if (Path(self.get_fpath())/'.xeh-quality-commit.json').exists():
+                raise ValueError('unfinished quality upgrade; enable --verify-images True to recover safely')
             if (Path(self.get_fpath())/JOURNAL).exists():
                 raise ValueError('unfinished image rename; enable --verify-images True to recover safely')
         if self.config.get('verify_images', True):

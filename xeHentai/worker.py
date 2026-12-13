@@ -90,6 +90,14 @@ class HttpReq(object):
             if getattr(self, '_keepalive', None) and self._keepalive(self): return None
             try:
                 headers = {}
+                if getattr(self, '_quality_request', False):
+                    host = urlparse(url).hostname
+                    if host not in ('exhentai.org','e-hentai.org','g.e-hentai.org'):
+                        if not stream_cb:
+                            return _filter(_FakeResponse(url_history[0]), suc, fail)
+                        for field in list(self.session.headers):
+                            if field.lower() in ('cookie','authorization'):
+                                self.session.headers.pop(field)
                 # if proxy_policy is set and match current url, use proxy
                 if self.proxy and self.proxy_policy and self.proxy_policy.match(url):
                     f, __not_good = self.proxy.proxied_request(self.session)
@@ -102,6 +110,8 @@ class HttpReq(object):
                     stream=stream_cb != None)
             except requests.RequestException as ex:
                 message="%s-%s %s %s: %s" % (i18n.THREAD,self.tname,method,url,ex)
+                if getattr(self, '_quality_request', False):
+                    message='画质请求失败：'+type(ex).__name__
                 compact=getattr(self.logger,'compact_warning',None)
                 if compact:
                     compact(message,console_message='%s-%s %s 请求失败，将重试：%s（完整地址与异常见日志）' %
@@ -115,16 +125,19 @@ class HttpReq(object):
                     r.content_length = len(r.content)
                 else:
                     r.content_length = 0
-                self.logger.verbose("%s-%s %s %s %d %d" % (i18n.THREAD, self.tname, method, url, r.status_code, r.content_length))
+                log_url = '<quality>' if getattr(self, '_quality_request', False) else url
+                self.logger.verbose("%s-%s %s %s %d %d" % (i18n.THREAD, self.tname, method, log_url, r.status_code, r.content_length))
                 # if it's a redirect, 3xx
                 if r.status_code > 300 and r.status_code < 400:
                     _new_url = r.headers.get("location")
                     if _new_url:
                         url_history.append(url)
                         if len(url_history) > DEFAULT_MAX_REDIRECTS:
-                            self.logger.warning("%s-%s %s %s: too many redirects" % (i18n.THREAD, self.tname, method, url))
+                            self.logger.warning("%s-%s %s %s: too many redirects" % (i18n.THREAD, self.tname, method, log_url))
                             return _filter(_FakeResponse(url_history[0]), suc, fail)
                         from urllib.parse import urljoin
+                        if getattr(self, '_quality_request', False) and getattr(r,'raw',None) is not None:
+                            r.close()
                         url = urljoin(url, _new_url)
                         continue
                 # intercept some error to see if we can change IP
@@ -446,6 +459,16 @@ class Monitor(Thread):
         last_change = time.time()
         last_finished = -1
         while len(self.thread_last_seen) > 0:
+            if self._exit('mon'):
+                # Local duplicate processing can be cancelled before core starts
+                # the download workers. Their reserved names can never check out.
+                # Wait only for actual workers. Core still joins every thread.
+                with self.dctlock:
+                    active = any(t.is_alive() for t in self.thread_ref.values())
+                if not active:
+                    break
+                time.sleep(0.1)
+                continue
             intv += 1
             self._check_vote()
             total_speed = 0

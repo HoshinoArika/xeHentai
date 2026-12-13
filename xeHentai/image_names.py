@@ -410,6 +410,8 @@ def migrate_directory(root, options, log):
         _data = None
         try:
             _data = manifests.load(path,options)
+            if (path.parent/'.xeh-quality-commit.json').exists():
+                raise ValueError('resume quality upgrade before offline rename')
             with VerificationSession(options, path.parent/'.xeh-check-cache.json', log.info, resume=True) as session:
                 recover(path.parent, _data, session, log)
                 good, errors = verify_manifest(path.parent, _data, session)
