@@ -45,21 +45,48 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 
 | 配置项 | 项目默认 | 作用 |
 |---|---|---|
-| download_quality | standard | 普通浏览图。prefer-original 优先原图，original-only 要求确认原图来源 |
+| download_quality | standard | 普通浏览图。prefer-original 优先原图，original-only 要求确认原图来源，prefer-smaller / prefer-larger 按体积偏好选择 |
 | existing_image_upgrade | off | 已有有效页只复用。smart 按证据升级，force 主动尝试未确认的原图 |
 | quality_metadata_check | False | 允许为已有图片查询图片页 HTML |
-| quality_metadata_threads | 2 | 前后台画质网页请求的共享并发上限，同时受图片下载并发限制 |
+| quality_metadata_threads | 1 | 前后台画质网页请求的共享并发上限，同时受图片下载并发限制 |
 | quality_recheck_days | 30 | 暂未确认的静态判断复查周期，0 表示每轮允许复查 |
 | background_quality_check | False | 在后台预检查已开启时，提前取得后续已有画廊的图片页信息 |
-| allow_preview_fallback | True | 仅在优先原图模式下，缺失或损坏页可回退普通版本 |
+| allow_preview_fallback | True | 允许非严格模式的缺失或损坏页回退普通版本 |
 | original_quota_policy | pause-upgrade | 配额不足时暂停已有页升级。stop 还会停止后续画质请求 |
 | keep_previous_image | False | 成功后清理被替换版本。True 将旧文件留在画廊的 .previous 下 |
 | max_upgrade_images_per_run | 100 | 每轮网络升级尝试页数上限，失败尝试也占用名额 |
 | max_upgrade_mib_per_run | 2048 | 每轮升级请求的图片正文预算，单位 MiB |
+| max_quality_checks_per_run | 300 | 每轮已有页详情查询上限，不含画廊索引 |
+| continue_quality_check_after_budget | False | 耗尽升级预算后是否继续查询 |
+| quality_check_lookahead | 16 | 后台提前探测和临近预算边界的额外候选页数 |
 
 已下载画廊推荐先设置 `download_quality='prefer-original'`、`existing_image_upgrade='smart'`、`quality_metadata_check=True`。若只想先检查已有页，将升级页数设为 0。预算仅约束已有有效图片的网络升级，缺页与损坏页仍按下载要求处理。两项上限以先到者为准。配置中可填 None 表示不限。预算按响应声明长度预留，失败重试也可能占用，未知长度不升级。网页、重定向、协议开销和站点自身配额另计。批处理和旧逐链接模式在一轮内共用计数。
 
-直接运行 `xeH.py` 可用 `--download-quality prefer-original --existing-image-upgrade smart --quality-metadata-check true`。其他新参数同样将下划线换成连字符。旧的 `-o`、`--download-ori` 和 `download.download_ori=True` 兼容映射到优先模式，同一层级矛盾的设置会报错。请保留 `verify_images=True` 和 `verify_level='full'`，严格模式要求启用校验。关闭校验会走旧版兼容下载逻辑，不能执行智能升级。
+直接运行 `xeH.py` 可用 `--download-quality prefer-original --existing-image-upgrade smart --quality-metadata-check true`。预算、版本偏好和限速参数使用对应的连字符选项。离线证据路径在配置文件中指定。旧的 `-o`、`--download-ori` 和 `download.download_ori=True` 兼容映射到优先模式，同一层级矛盾的设置会报错。请保留 `verify_images=True` 和 `verify_level='full'`，严格模式要求启用校验。关闭校验会走旧版兼容下载逻辑，不能执行智能升级。
+
+### 按网站实际提供的版本选择
+
+`quality.resampled_image_policy` 控制缩放版，`quality.reencoded_image_policy` 控制同尺寸转码版。两项默认 `inherit`，跟随 `download_quality`。不设长边、宽度或像素目标。程序只比较页面实际列出的版本，不为比较大小下载两份图片。
+
+| 选项 | 已有有效图片 | 缺页 |
+|---|---|---|
+| inherit | 按全局偏好决定是否升级 | 使用全局偏好 |
+| prefer-original | 有可靠差异时申请原图 | 优先原图 |
+| accept-standard | 允许保留展示版 | 取展示版 |
+| prefer-smaller / prefer-larger | 原图符合体积偏好时才考虑升级 | 按可比较的大小选择 |
+| keep-existing | 保留已有文件 | 使用全局偏好 |
+
+例如，接受同尺寸压缩、只升级被缩放的页，可设置全局 `prefer-original` 并把 `reencoded_image_policy` 设为 `accept-standard`。CLI 对应 `--reencoded-image-policy accept-standard`。若对两类都希望原始文件，两项保持 `inherit` 就够了。严格原图只接受继承或优先原图。
+
+更大的文件未必更清晰，原图也可能更小。大小不可区分时保留有效文件，缺页按允许的回退策略处理。已有可靠原图不会因改用较小版本而降级。尺寸只用于识别版本、验证响应与防降级。新旧原图地址需匹配站点、画廊和页码。只有同尺寸、扩展名或近似大小不能证明确需替换，还要核对本地与网页展示图的内容身份。
+
+### 查询、复用及网站等待
+
+- 三项预算分别控制升级尝试页数、升级响应体积和历史页详情探测次数。每一项都可写 Python 的 `None`，命令行可传 `none` 或 `unlimited`。只想探测时将任意升级上限设为 0，查询上限用正数或 None。查询上限为 0 时不为已有页额外获取详情。缺页和损坏修复不计入升级预算。
+- `quality_evidence_file` 默认为 None。只接受可信的本地离线核对记录。使用 full 校验，按 GID、页码、SHA-256、尺寸、格式和字节数匹配。正常任务处理到对应画廊后才写入该画廊的 Manifest。已导入的证据可以独立使用，所有画廊迁移后可移除该配置。导入不补造临时地址，实际升级时仍需访问图片详情取得有效地址。
+- 已确认的原图证据继续使用。过时解析器留下的未知结果不沿用复查期限。更改图片偏好后可按本地证据重新判断。临时地址过期会按页刷新一次，不重复扣升级页数。
+- `request_control` 默认开启 `request_rate_limit_enabled` 和 `share_request_rate_limit`。前后台画质网页的请求起始间隔 `quality_request_interval` 默认 1.5 秒。图片传输沿用原并发。关闭主动间隔也会遵守网站明确的等待要求。
+- 临时限制由 `auto_resume_after_site_limit` 控制。默认遵守 Retry-After 或网页等待时长，另加 `site_limit_extra_wait_seconds=30` 秒。没有时长时从 `site_limit_default_wait_seconds=600` 秒开始退避。默认 `site_limit_max_resume_attempts=3`，0 表示停止自动探测。等待时可取消。启用运行目录时在 `site-wait.json` 记录下一次可尝试时间。到期先允许一个请求探测。网站配额、登录和人工验证需另行处理。
 
 ### 怎样判断画质
 
