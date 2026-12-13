@@ -271,12 +271,15 @@ class Prechecker:
                         task.meta=meta
                         task._local_gallery_html=job.listing_html
                         data,_=read_manifest(job.folder,meta,job.config)
+                        pipeline=Pipeline(self.engine,task,log,lambda:self.stop.is_set() or job.promoted)
+                        pipeline.budget.import_verified(data,job.config,log)
                         ids=[int(k) for k,item in data['pages'].items()
                              if k not in job.result['errors'] and selected(task,int(k))
                              and needs_check(item,job.config)]
+                        window=pipeline.budget.check_window(job.config,background=True)
+                        ids=ids[:window]
                         if ids:
                             job.phase='后台画质检查'
-                            pipeline=Pipeline(self.engine,task,log,lambda:self.stop.is_set() or job.promoted)
                             try:
                                 for fid,page in pipeline.probe(ids):
                                     job.quality_pages[fid]=page
