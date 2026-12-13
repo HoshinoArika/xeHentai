@@ -81,6 +81,7 @@ CONFIG = {
     'logging': {'log_path': 'eh.log',
      'log_mirror': None,
      'log_console_details': False,
+     'live_download_status': True,
      'log_verbose': 2,
      'log_keep_recent_runs': 10,
      'replay_diagnostics': False},

@@ -67,7 +67,8 @@ CONFIG = {
     # 一次完整 download.bat 的所有URL算1轮，旧逐URL模式也如此；成功/失败/取消都计入。
     # runtime/runs/ 每轮含前台、后台、脚本日志、报告与失败链接；正在运行的轮次额外保留。
     # console_details=False精简终端，完整诊断仍写文件；回放默认关闭以免旧时间混入末尾。
-    'logging': {'log_console_details': False, 'replay_diagnostics': False, 'log_keep_recent_runs': 10},
+    # live_download_status=True 在交互终端原地刷新下载状态；False 恢复每约 5 秒打印一行。日志文件始终保留定时记录。
+    'logging': {'live_download_status': True, 'log_console_details': False, 'replay_diagnostics': False, 'log_keep_recent_runs': 10},
 
     # 11 清理：cleanup_temp_after_success=True，在页面通过full后清理确认归属的暂存/重复副本。
     # .partials是接收暂存，.originals是保留原图；失败/取消时需要恢复的内容不会按垃圾删除。

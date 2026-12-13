@@ -438,6 +438,8 @@ def parse_opt():
         help='In-flight compressed image RAM budget in MiB (1..4096); default 512; not total process memory')
     parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def['verify_pipeline'])
     parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
+    parser.add_argument('--live-download-status',dest='live_download_status',type=_parse_bool,
+                        help='Refresh one download status line in an interactive terminal (true/false)')
     parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def['log_console_details'])
     parser.add_argument('--background-precheck-enabled',type=_parse_bool,default=_def['background_precheck_enabled'])
     parser.add_argument('--background-precheck-lookahead',type=int,default=_def['background_precheck_lookahead'])

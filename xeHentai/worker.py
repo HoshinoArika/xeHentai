@@ -5,6 +5,7 @@
 
 import re
 import math
+from collections import deque
 import time
 import random
 import requests
@@ -147,6 +148,39 @@ class HttpReq(object):
         return _filter(_FakeResponse(url_history[0]), suc, fail)
 
 # speed statistics with ring buffer
+class TransferMeter:
+    """Per-gallery payload bytes. Keep at most ~51 short buckets across workers."""
+    def __init__(self):
+        self.lock = RLock()
+        self.started = time.monotonic()
+        self.last = None
+        self.total = 0
+        self.buckets = deque()
+
+    def _expire(self, now):
+        while self.buckets and self.buckets[0][0] <= now - 5:
+            self.buckets.popleft()
+
+    def add(self, size):
+        if not size:
+            return
+        with self.lock:
+            now = self.last = time.monotonic()
+            self.total += size
+            self._expire(now)
+            if not self.buckets or now - self.buckets[-1][0] >= 0.1:
+                self.buckets.append([now, 0])
+            self.buckets[-1][1] += size
+
+    def sample(self):
+        with self.lock:
+            now = time.monotonic()
+            self._expire(now)
+            elapsed = max(now - self.started, 0.001)
+            recent = sum(size for _, size in self.buckets) / min(5, elapsed)
+            return recent, self.total / elapsed, None if self.last is None else now - self.last
+
+
 class speed_checker(object):
     def __init__(self, cnt=5):
         self.cnt = cnt
@@ -214,6 +248,7 @@ class HttpWorker(Thread, HttpReq):
         self.f_fail = fail
         self.stream_mode = stream_mode
         self.stream_speed = None
+        self.on_bytes = None
         self.lowspeed_threshold = lowspeed_threshold
         # if we don't checkin in this zombie_threshold time, monitor will regard us as zombie
         self.zombie_threshold = timeout * (retry + 1) * 2 + 10
@@ -229,6 +264,8 @@ class HttpWorker(Thread, HttpReq):
         if self.stream_mode:
             self.stream_speed = speed_checker()
             def f(d):
+                if self.on_bytes:
+                    self.on_bytes(len(d))
                 self.stream_speed.check(len(d))
                 if self.lowspeed_threshold:
                     speed = self.stream_speed.calc(full=True)
@@ -326,13 +363,14 @@ class Monitor(Thread):
         self._exit = exit_check if exit_check else lambda x: False
         self._cleaning_up = False
         self.download_speed = 0
+        self.transfer = TransferMeter()
         if os.name == "nt":
             self.set_title = lambda s:os.system("TITLE %s" % (
                 s if PY3K else s.encode(CODEPAGE, 'replace')))
         elif os.name == 'posix':
             import sys
             self.set_title = lambda s:sys.stdout.write("\033]2;%s\007" % (
-                s if PY3K else s.encode(CODEPAGE, 'replace')))
+                s if PY3K else s.encode(CODEPAGE, 'replace'))) if sys.stdout.isatty() else None
 
     def set_vote_ns(self, tnames):
         t = time.time()
@@ -400,7 +438,7 @@ class Monitor(Thread):
             self.task.log_error(i18n.TASK_STOP_QUOTA_EXCEEDED % self.task.guid)
             self.task.state = TASK_STATE_FAILED
 
-    def run(self):
+    def _monitor_download(self):
         CHECK_INTERVAL = 10
         STUCK_INTERVAL = 90
         intv = 0
@@ -423,7 +461,17 @@ class Monitor(Thread):
                 # if thread is not a zombie, add to speed sum
                 elif k in self.thread_ref and self.thread_ref[k].stream_speed:
                     total_speed += self.thread_ref[k].stream_speed.calc()
-            self.download_speed = total_speed
+            # Keep the legacy per-thread estimate for the stall guard only.
+            self.download_speed, average, idle = self.transfer.sample()
+            progress = '%d/%d' % (self.task.meta['finished'], self.task.meta['total'])
+            speed = util.human_size(self.download_speed) + '/s'
+            wait = ('尚未收到图片数据' if idle is None else
+                    '已%d秒未收数据' % idle if idle >= 2 else '')
+            status = '[GID:%s] 进度 %s | 近5秒 %s' % (self.task.gid, progress, speed)
+            if wait:
+                status += ' | ' + wait
+            status += ' | 平均 %s/s | 待取 %d' % (util.human_size(average), self.task.img_q.qsize())
+            live = self.logger.show_download(self, status)
             if intv == CHECK_INTERVAL:
                 _ = "%s %dR/%dZ, %s %dR/%dD, %s/s" % (
                     i18n.THREAD,
@@ -431,8 +479,11 @@ class Monitor(Thread):
                     i18n.QUEUE,
                     self.task.img_q.qsize(),
                     self.task.meta['finished'],
-                    util.human_size(total_speed))
-                self.logger.info(_)
+                    util.human_size(self.download_speed))
+                # Only the terminal line is volatile. Keep the timed records in all logs.
+                self.logger.info('%s (近5秒接收) | 进度 %s | 平均 %s/s%s', _, progress,
+                                 util.human_size(average), ' | ' + wait if wait else '',
+                                 _console=not live)
                 self.set_title(_)
                 intv = 0
                 # if not downloading any new images in 1.5 min, exit
@@ -449,6 +500,13 @@ class Monitor(Thread):
                         self.logger.warning(i18n.TASK_STUCK % self.task.guid)
                         break
             time.sleep(0.5)
+
+    def run(self):
+        try:
+            self._monitor_download()
+        finally:
+            self.logger.clear_download(self)
+            self.download_speed = 0
         if self._exit('mon') and getattr(self.task,'_cancelled_by_user',False):
             self.task.mark_cancelled();self.task.cleanup();return
         if self.task.meta['finished'] == self.task.meta['total']:

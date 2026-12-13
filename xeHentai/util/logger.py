@@ -7,6 +7,8 @@ import os
 import sys
 import datetime
 import locale
+import shutil
+import unicodedata
 import logging
 import re
 from threading import RLock
@@ -52,6 +54,9 @@ class Logger(object):
         # self.level = self.__class__.INFO
         self._level=0
         self.console_details=False
+        self.live_download = True
+        self._download_owner = None
+        self._download_width = 0
         self.logf = None
         self.mirrorf = None
         self.additional_files = []
@@ -92,8 +97,55 @@ class Logger(object):
     def getLogger(cls, *args, **kwargs):
         return cls(*args, **kwargs)
 
+    def _erase_download(self, columns=None):
+        if self._download_width:
+            width = self._download_width
+            self._download_owner = None
+            self._download_width = 0
+            if columns is None:
+                columns = shutil.get_terminal_size().columns
+            self.__write('\r' + ' ' * min(width, max(0, columns - 1)) + '\r')
+
+    def clear_download(self, owner):
+        with self._write_lock:
+            if self._download_owner is owner:
+                try:
+                    self._erase_download()
+                    sys.stdout.flush()
+                except (OSError, ValueError):
+                    pass
+
+    def show_download(self, owner, text):
+        """One transient line, serialized with regular console logs, never mirrored."""
+        if not (self.isatty and self.console_enabled and self.live_download and self._level <= self.INFO):
+            return False
+        with self._write_lock:
+            try:
+                columns = shutil.get_terminal_size().columns
+                self._erase_download(columns)
+                if columns < 40:
+                    sys.stdout.flush()
+                    return False
+                width = 0
+                chars = []
+                for char in text:
+                    size = 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
+                    if width + size >= columns:
+                        break
+                    chars.append(char)
+                    width += size
+                self.__write('\r' + ''.join(chars))
+                self._download_owner = owner
+                self._download_width = width
+                sys.stdout.flush()
+                return True
+            except (OSError, ValueError):
+                return False
+
     def cleanup(self):
         with self._write_lock:
+            if self._download_owner is not None:
+                self.clear_download(self._download_owner)
             if self.logf:
                 handle, self.logf = self.logf, None
                 handle.flush()
@@ -164,6 +216,7 @@ class Logger(object):
         text=text.replace('\r\n','\n')
         if console and self.console_enabled:
             try:
+                self._erase_download()
                 self.__write(text if console_text is None else console_text)
                 sys.stdout.flush()
             except IOError:

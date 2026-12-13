@@ -86,6 +86,59 @@ class RunHistoryTests(unittest.TestCase):
             rh.finish_launcher(options,directory,1);self.assertFalse((directory/'work').exists())
             self.assertEqual(json.loads((directory/'run.json').read_text(encoding='utf-8'))['status'],'failed')
 
+    def test_cli_joins_and_finishes_pre_upgrade_snapshot(self):
+        # A BAT can keep running across an upgrade. Its last Python process sees new defaults.
+        with tempfile.TemporaryDirectory() as value:
+            root = Path(value)
+            profile = root / 'config.py'
+            profile.write_text("CONFIG={'paths':{'runtime_dir':'records','urls_file':'urls','cookie_file':'cookie'},"
+                               "'logging':{'log_console_details':True,'live_download_status':False}}", encoding='utf-8')
+
+            def cli(*args):
+                return subprocess.run([sys.executable, str(REPO/'xeH.py'), *map(str,args)], cwd=root,
+                                      env=dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8'),
+                                      capture_output=True, text=True, encoding='utf-8', timeout=15)
+
+            prepared = cli('--config', profile, '--prepare-launcher', root/'bridge.env')
+            self.assertEqual(prepared.returncode, 0, prepared.stderr)
+            directory, = (root/'records'/'runs').glob('run-*')
+            path = directory/'work'/'effective_config.json'
+            snap = json.loads(path.read_text(encoding='utf-8'))
+            self.assertIs(rh.load_snapshot(directory)[0]['live_download_status'], False)
+            snap['values'].pop('live_download_status')
+            snap['origins'].pop('live_download_status')
+            integrity.atomic_json(path, snap)
+            before = path.read_bytes()
+            profile.write_text("raise AssertionError('must not reload a changed profile')", encoding='utf-8')
+            joined = cli('--run-directory', directory, '--show-config')
+            self.assertEqual(joined.returncode, 0, joined.stderr[-250:])
+            effective = json.loads(joined.stdout)
+            self.assertIs(effective['config']['logging']['live_download_status'], True)
+            self.assertIs(effective['config']['logging']['log_console_details'], True)
+            self.assertEqual(effective['sources']['live_download_status'], 'project-default')
+            self.assertEqual(path.read_bytes(), before)
+            integrity.atomic_json(directory/'check_report.json', [dict(status='failed', gid='42', error='offline fixture')])
+            finished = cli('--finish-launcher', directory, '--run-exit-code', '1')
+            self.assertEqual(finished.returncode, 0, finished.stderr[-250:])
+            self.assertNotIn('usage:', finished.stderr)
+            self.assertFalse(path.parent.exists())
+            self.assertEqual(json.loads((directory/'run.json').read_text(encoding='utf-8'))['status'], 'failed')
+            result = json.loads((directory/'outcome_summary.json').read_text(encoding='utf-8'))
+            self.assertEqual([row['gid'] for row in result['problems']], ['42'])
+
+    def test_explicit_invalid_snapshot_switch_is_still_rejected(self):
+        with tempfile.TemporaryDirectory() as value:
+            root = Path(value)
+            options = dict(self.options(root), urls_file=str(root/'urls'), cookie_file=str(root/'cookie'))
+            directory = rh.prepare_launcher(options, root/'bridge.env')
+            path = directory/'work'/'effective_config.json'
+            snap = json.loads(path.read_text(encoding='utf-8'))
+            for bad in (None, 'False', 1):
+                snap['values']['live_download_status'] = bad
+                integrity.atomic_json(path, snap)
+                with self.assertRaisesRegex(ValueError, 'live_download_status must be True or False'):
+                    rh.load_snapshot(directory)
+
     def test_stale_owner_releases_temporary_work(self):
         with tempfile.TemporaryDirectory() as value:
             root=Path(value);options=self.options(root);run=rh.Run(dict(options));run.finish()

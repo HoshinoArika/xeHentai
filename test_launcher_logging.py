@@ -12,7 +12,7 @@ REPO=Path(__file__).parent
 
 @unittest.skipUnless(os.name=='nt','Windows full launcher acceptance')
 class FullLauncherLoggingTests(unittest.TestCase):
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -21,6 +21,11 @@ class FullLauncherLoggingTests(unittest.TestCase):
             source=local/'response.jpg'
             data=bytes((i*17+(i//37)*13)%256 for i in range(96*96*3))
             Image.frombytes('RGB',(96,96),data).save(source,format='JPEG',quality=90)
+            if slow_download:
+                # Sustained transfer above the normal low-speed retry threshold.
+                pixels=bytes((i*17+(i//37)*13)%256 for i in range(384*384*3))
+                Image.frombytes('RGB',(384,384),pixels).save(source,format='JPEG',quality=90)
+                self.assertGreater(source.stat().st_size,100000)
             self.assertGreater(source.stat().st_size,1024)
             expected={}
             for gid,total in (('0',5),('1',6)):
@@ -80,6 +85,9 @@ def request(self,method,url,**kw):
                     while not (CORE._user_cancelled and CORE._exit>=2):
                         if time.monotonic()>deadline:raise RuntimeError('CLI did not cancel')
                         time.sleep(.01)
+                if SLOW_DOWNLOAD:
+                    time.sleep(.65)
+                    return super().read(amount)
                 time.sleep(.1);return super().read(amount)
         binary=Path(IMAGE).read_bytes();r.raw=Slow(binary);r.headers.update({'content-length':str(len(binary)),'content-type':'image/jpeg'});return r
     raise RuntimeError('Forbidden real HTTP: '+url)
@@ -140,7 +148,7 @@ if CLEANUP_WARNING:
         return result
     gallery_cleanup.clean=clean
 AUDIT_HTTP_BLOCKED=True
-'''.replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
+'''.replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
@@ -263,6 +271,15 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertNotIn('后台读取画廊信息',full)
             else:self.assertFalse(background_path.exists())
             view=full if native_tty else console
+            if slow_download:
+                # More than one monitor interval, including one failed attempt.
+                self.assertRegex(full, r'队列 \d+R/5D, [1-9][\d.]* [KM]?B/s \(近5秒接收\) \| 进度 5/6 \| 平均 ')
+                self.assertNotIn('\r',full)
+                self.assertNotIn('\x1b',full)
+                self.assertNotIn(' | 近5秒 ',full)
+                if not native_tty:
+                    self.assertIn('(近5秒接收)',console)
+                    self.assertNotIn(' | 近5秒 ',console)
             for title in ('fixture0','fixture1'):self.assertEqual(view.count('作品：'+title),1,'each foreground gallery needs one visible title even without a download')
             summary=view[view.rfind('本轮需要处理的链接：'):]
             self.assertIn('URL：invalid-gallery-url',summary)
@@ -319,6 +336,9 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
+
+    def test_full_batch_download_speed_snapshot(self):
+        with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='download_speed',slow_download=True)
 
     def test_full_batch_compact_ordered_retry_and_summary(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='local_compact')

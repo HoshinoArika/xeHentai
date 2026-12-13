@@ -236,8 +236,11 @@ class ImageNameTests(unittest.TestCase):
 
     def test_preview_reads_no_images_and_migration_explicit_original_entry(self):
         folder,data=self.fixture()
+        # Never let a child CLI rotate the user's runtime/runs or load their profile.
+        profile=self.root/'isolated.py'
+        profile.write_text("CONFIG={'advanced':{'runtime_enabled':False}}",encoding='utf-8')
         def invoke(*extra):
-            return subprocess.run([sys.executable,str(REPO/'xeH.py'),'-d',str(self.root),'--image-name-mode','id-index-original',
+            return subprocess.run([sys.executable,str(REPO/'xeH.py'),'--config',str(profile),'-d',str(self.root),'--image-name-mode','id-index-original',
                 '--auto-update','off','--cookie-file',str(self.root/'MISSING_COOKIE'),'--urls-file',str(self.root/'MISSING_URLS'),
                 '--path-max-utf16-units','1000',*extra],capture_output=True,text=True,encoding='utf-8',cwd=self.root,
                 env=dict(os.environ,PYTHONPATH=str(REPO),PYTHONUTF8='1'),timeout=20)
@@ -301,7 +304,9 @@ assert requests.sessions.Session.request is request
 if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
 '''.replace('ENTRY',repr(str(REPO/'xeH.py')))
         compile(source,'guarded rename entry','exec');wrapper.write_text(source,encoding='utf-8')
-        args=[sys.executable,str(wrapper),'-d',str(self.root),'--auto-update','off','--cookie','ipb_member_id=0; ipb_pass_hash=0; igneous=0','--image-name-mode','id-index-original',
+        profile=self.root/'isolated.py'
+        profile.write_text("CONFIG={'advanced':{'runtime_enabled':False}}",encoding='utf-8')
+        args=[sys.executable,str(wrapper),'--config',str(profile),'-d',str(self.root),'--auto-update','off','--cookie','ipb_member_id=0; ipb_pass_hash=0; igneous=0','--image-name-mode','id-index-original',
               '--check-image-names','True','--path-max-utf16-units','1000','--logpath',str(self.root/'task.log'),
               'https://exhentai.org/g/9000050/abcdef1234/']
         def invoke(cancel):

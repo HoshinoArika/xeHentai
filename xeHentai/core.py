@@ -104,6 +104,7 @@ class xeHentai(object):
         self.logger.set_mirror(self.cfg.get('log_mirror'))
         self.logger.set_additional_files([self.cfg.get('_launcher_capture'),self.cfg.get('_launcher_script_log')])
         self.logger.set_console_details(self.cfg.get('log_console_details',False))
+        self.logger.live_download = self.cfg.get('live_download_status', True)
         return ERR_NO_ERROR, ""
 
     def _get_httpreq(self, proxy_policy):
@@ -406,6 +407,7 @@ class xeHentai(object):
                         True,
                         task.config['low_speed_threshold'] * 1024, task.logger
                         )
+                    _.on_bytes = mon.transfer.add
                     self._all_threads[TASK_STATE_DOWNLOAD].append(_)
                     _.start()
                 # spawn archiver if we need

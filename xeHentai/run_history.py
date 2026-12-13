@@ -246,13 +246,22 @@ def load_snapshot(directory):
     path=Path(directory).resolve()
     if not _owned(path,path.parent):raise ValueError('run snapshot is not owned')
     payload=json.loads((path/'work'/'effective_config.json').read_text(encoding='utf-8'))
+    from .configuration import defaults, validate
     values=payload['values']
-    from .configuration import validate
+    origins=payload['origins']
+    # A running BAT may start its next child with newer code. Preserve all
+    # frozen values (even invalid ones for validation), never reload config.py.
+    if not values.get('runtime_dir'):
+        raise ValueError('run snapshot runtime missing')
+    for key, default in defaults().items():
+        if key not in values:
+            values[key]=default
+            origins[key]='project-default'
     validate(values)
     if _root(values)!=path.parent:raise ValueError('run snapshot runtime mismatch')
     meta=json.loads((path/'run.json').read_text(encoding='utf-8'))
     if meta['status']!='running' or not _alive(meta):raise ValueError('run snapshot is no longer active')
-    return values,payload['origins'],payload['file']
+    return values,origins,payload['file']
 
 
 def apply_launcher_context(options, origins):

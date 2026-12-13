@@ -37,11 +37,15 @@ $env:XEH_TEST_LOG_ARTIFACT_DIR = Join-Path $repo 'runtime\acceptance'
 Remove-Item Env:XEH_LOG_NATIVE_TTY -ErrorAction SilentlyContinue
 $testRun = Join-Path $env:TEMP ('xeh-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRun | Out-Null
+# 单独切换工作目录仍可能加载程序目录的配置和轮换正式运行记录。
+$previousConfig = $env:XEH_CONFIG_FILE
+$env:XEH_CONFIG_FILE = Join-Path $testRun 'isolated.py'
+Set-Content -LiteralPath $env:XEH_CONFIG_FILE -Encoding utf8 -Value "CONFIG={'advanced':{'runtime_enabled':False},'paths':{'runtime_dir':'./runtime'}}"
 Push-Location $testRun
 try {
     py -m unittest discover -s $repo -p 'test_*.py' -v *> (Join-Path $testRun 'tests.log')
     $testExit = $LASTEXITCODE
-} finally { Pop-Location }
+} finally { Pop-Location; $env:XEH_CONFIG_FILE = $previousConfig }
 Get-Content (Join-Path $testRun 'tests.log') -Tail 10
 ```
 
