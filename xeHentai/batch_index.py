@@ -26,6 +26,7 @@ class GalleryIndex:
     def __init__(self, root, log=None, cancelled=lambda:False, options=None):
         self.root=Path(root).resolve()
         self.options=options
+        self.archives=(options or {}).get('make_archive', True)
         self.log=log
         self.cancelled=cancelled
         self.lock=RLock()
@@ -44,7 +45,7 @@ class GalleryIndex:
     def _children(self, folder):
         with os.scandir(folder) as iterator:
             return tuple(sorted(entry.name for entry in iterator if not entry.is_symlink() and
-                ((entry.is_dir(follow_symlinks=False) and not entry.name.startswith(('.', '_', 'xeh-stage-'))) or entry.name.lower().endswith('.zip'))))
+                ((entry.is_dir(follow_symlinks=False) and not entry.name.startswith(('.', '_', 'xeh-stage-'))) or (self.archives and entry.name.lower().endswith('.zip')))))
 
     def _build(self):
         self._check()
@@ -79,7 +80,7 @@ class GalleryIndex:
                 if entry.is_dir(follow_symlinks=False):
                     if not manifest and not entry.name.startswith(('.', '_', 'xeh-stage-')):
                         stack.append(Path(entry.path))
-                elif entry.name.lower().endswith('.zip'):
+                elif self.archives and entry.name.lower().endswith('.zip'):
                     try:
                         with zipfile.ZipFile(entry.path) as archive:
                             if manifests.archive_name(archive):
@@ -130,6 +131,10 @@ class GalleryIndex:
 
     def locate(self, meta, options=None):
         with self.lock:
+            if options is not None and options.get('make_archive', self.archives) != self.archives:
+                # RPC can override the batch's mode per task. Do not mix indexes.
+                from .integrity import find_gallery
+                return find_gallery(self.root,meta,options)
             self._ensure();gid=str(meta['gid'])
             # NTFS/SMB directory timestamps can be delayed/coarse. Before a negative
             # lookup, compare only grouping-directory entries, never image contents.
@@ -166,12 +171,12 @@ class GalleryIndex:
                 try:
                     if is_directory(path) and not path.is_symlink() and not manifests.exists(path):return path
                 except PermissionError:raise
-                if exists(self.root/(title+'.zip')):raise ValueError('legacy title ZIP requires page mapping; no image download')
+                if self.archives and exists(self.root/(title+'.zip')):raise ValueError('legacy title ZIP requires page mapping; no image download')
             target,_=naming.gallery_path(self.root,meta,options)
-            if exists(target) or exists(Path(str(target)+'.zip')):
+            if exists(target) or (self.archives and exists(Path(str(target)+'.zip'))):
                 if naming.settings(options)['gallery_name_conflict']=='error':raise ValueError('gallery name conflict; choose a different template or suffix-id')
                 target,_=naming.gallery_path(self.root,meta,options,collision=True)
-                if exists(target) or exists(Path(str(target)+'.zip')):raise ValueError('gallery ID suffix also conflicts; resolve manually')
+                if exists(target) or (self.archives and exists(Path(str(target)+'.zip'))):raise ValueError('gallery ID suffix also conflicts; resolve manually')
             return target
 
     def readable_archives(self, gid):

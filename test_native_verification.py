@@ -107,13 +107,41 @@ class NativeTests(unittest.TestCase):
             file.writestr(integrity.MANIFEST,json.dumps({'total':0,'pages':{}}))
         with self.assertRaises(ValueError):integrity.check_zip(archive)
 
+    def test_folder_mode_ignores_zip_in_index_scan_check_and_delete(self):
+        from xeHentai.batch_index import GalleryIndex
+        import zipfile
+        task = self.task(total=1, make_archive=True)
+        self.record(task, 1)
+        archive = Path(task.make_archive(remove=True))
+        before = archive.read_bytes()
+        with zipfile.ZipFile(self.root/'legacy.zip','w') as old:
+            old.comment=task.url.encode()
+        (self.root/'broken.zip').write_bytes(b'broken')
+        opts=dict(task.config,make_archive=False)
+        meta=dict(task.meta,gid=str(task.gid))
+        with patch.object(zipfile,'ZipFile',side_effect=AssertionError('opened ZIP')) as opened:
+            index=GalleryIndex(self.root, options=opts)
+            path=index.locate(meta,opts)
+            self.assertEqual(path,integrity.find_gallery(self.root,meta,opts))
+            self.assertFalse(index.zips or index.legacy_zips)
+            fresh=self.task(total=1,make_archive=False,delete_task_files=True)
+            self.assertEqual(fresh.meta['finished'],0)
+            self.assertEqual(Path(fresh.get_fpath()),path)
+            self.record(fresh,1)
+            fresh.rename_fname()
+            self.assertEqual(self.task(total=1,make_archive=False).meta['finished'],1)
+            verification.check_directory(self.root,opts)
+            fresh.cleanup(before_delete=True)
+            opened.assert_not_called()
+        self.assertEqual(archive.read_bytes(),before)
+
     def test_zip_roundtrip_no_network(self):
         task=self.task(total=1)
         self.record(task,1)
         archive=task.make_archive(remove=True)
         self.assertFalse(Path(task.get_fpath()).exists())
         self.assertEqual(integrity.check_zip(Path(archive))['status'],'passed')
-        restored=self.task(total=1)
+        restored=self.task(total=1,make_archive=True)
         self.assertEqual(restored.meta['finished'],1)
 
     def test_bad_files_rejected(self):

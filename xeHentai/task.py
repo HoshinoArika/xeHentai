@@ -57,7 +57,7 @@ class Task(object):
                 if os.path.exists(fpath):
                     shutil.rmtree(fpath)
                 zippath = "%s.zip" % fpath
-                if os.path.exists(zippath):
+                if self.config.get('make_archive') and os.path.exists(zippath):
                     os.remove(zippath)
         elif self.state in (TASK_STATE_FINISHED, TASK_STATE_FAILED):
             self.img_q = None
@@ -269,11 +269,12 @@ class Task(object):
             from .verification import scan
             return scan(self)
         fpath = self.get_fpath()
-        if not os.path.exists(fpath) and not os.path.exists("%s.zip" % fpath):
+        archived = self.config.get("make_archive") and os.path.exists("%s.zip" % fpath)
+        if not os.path.exists(fpath) and not archived:
             from .verification import ensure_gallery_folder
             fpath = str(ensure_gallery_folder(self))
         donefile = False
-        if os.path.exists(os.path.join(fpath, ".xehdone")) or os.path.exists("%s.zip" % fpath):
+        if os.path.exists(os.path.join(fpath, ".xehdone")) or archived:
             donefile = True
         _range_idx = 0
         for fid in range(1, self.meta['total'] + 1):

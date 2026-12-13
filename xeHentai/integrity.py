@@ -309,7 +309,8 @@ def find_gallery(root, meta, options=None, index=None):
     if len(orphans)>1:raise ValueError('multiple directories for gallery ID; resolve manually')
     if orphans:return orphans[0]
     archived = []
-    for archive_path, archive in readable_archives(root):
+    archives = (options or {}).get('make_archive', True)
+    for archive_path, archive in (readable_archives(root) if archives else ()):
         with archive:
             if manifests.archive_name(archive):
                 data = manifests.load_archive(archive)
@@ -327,14 +328,14 @@ def find_gallery(root, meta, options=None, index=None):
         if not title or title in ('.','..'): continue
         legacy = root / title
         if legacy.is_dir() and not legacy.is_symlink() and not manifests.exists(legacy): return legacy
-        if (root / (title+'.zip')).exists():
+        if archives and (root / (title+'.zip')).exists():
             raise ValueError('legacy title ZIP requires page mapping; no image download')
     target, decision = gallery_path(root,meta,options)
-    if target.exists() or Path(str(target)+'.zip').exists():
+    if target.exists() or (archives and Path(str(target)+'.zip').exists()):
         if settings(options)['gallery_name_conflict'] == 'error':
             raise ValueError('gallery name conflict; choose a different template or suffix-id')
         target, decision = gallery_path(root,meta,options,collision=True)
-        if target.exists() or Path(str(target)+'.zip').exists():
+        if target.exists() or (archives and Path(str(target)+'.zip').exists()):
             raise ValueError('gallery ID suffix also conflicts; resolve manually')
     return target
 

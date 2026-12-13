@@ -230,7 +230,7 @@ class NamingTests(unittest.TestCase):
         task.renamed_map[1]='source.png';task.set_fid_finished(1);task.rename_fname()
         archive=Path(task.make_archive(remove=True));self.assertTrue(archive.exists())
         self.assertFalse(Path(task.get_fpath()).exists())
-        resumed=self.make_task(meta=self.meta(total=1),gallery_name='{id}');resumed.scan_downloaded()
+        resumed=self.make_task(meta=self.meta(total=1),gallery_name='{id}',make_archive=True);resumed.scan_downloaded()
         self.assertEqual(resumed.get_fid_unfinished(),[])
 
 

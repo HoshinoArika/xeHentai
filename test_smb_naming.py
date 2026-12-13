@@ -116,6 +116,7 @@ class DirectoryBudgetTests(TestCase):
     def test_existing_folder_and_archive_never_overwritten_on_retry(self):
         for archive in (True, False):
             t = self.task()
+            t.config['make_archive'] = archive
             first = Path(t.get_fpath())
             fallback, _ = next(naming.retry_paths(self.root, t.meta,t.config,first))
             existing = Path(str(fallback)+'.zip') if archive else fallback

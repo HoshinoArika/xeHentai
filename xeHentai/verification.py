@@ -37,7 +37,7 @@ def folder_for(task):
         if getattr(task,'_background_manager',None):task._background_manager.reserve_folder(task._verified_path,task)
         try:
             proposed, decision = gallery_path(root,meta,task.config)
-            decision.update(actual_path=task._verified_path, reused=Path(task._verified_path).exists() or Path(task._verified_path+'.zip').exists())
+            decision.update(actual_path=task._verified_path, reused=Path(task._verified_path).exists() or (task.config.get('make_archive') and Path(task._verified_path+'.zip').exists()))
         except ValueError as exc:
             decision = dict(template=task.config.get('gallery_name','{title}'),actual_path=task._verified_path,
                             reused=True, proposal_error=str(exc))
@@ -78,7 +78,7 @@ def ensure_gallery_folder(task):
                 task._background_manager.reserve_folder(candidate,task)
             # A stale index or a second writer must never cause adoption by name.
             from .batch_index import exists
-            if exists(Path(str(candidate)+'.zip')):
+            if task.config.get('make_archive') and exists(Path(str(candidate)+'.zip')):
                 raise FileExistsError('fallback conflicts with ZIP: '+str(candidate))
             if getattr(task, '_verification_cancel_requested', False):
                 raise InterruptedError('gallery creation cancelled')
@@ -129,9 +129,9 @@ def scan(task):
     path = manifest_store.path(folder)
     if not path.exists() and any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json','.xeh-quality-commit.json',manifest_store.STATE)):
         raise ValueError('rename transaction exists but its manifest is missing; refusing image download')
-    if not path.exists():
+    if not path.exists() and task.config.get('make_archive'):
         from .integrity import readable_archives
-        archive_sources=(task._gallery_index.readable_archives(task.gid) if getattr(task,'_gallery_index',None) else readable_archives(Path(task.config['dir'])))
+        archive_sources=(task._gallery_index.readable_archives(task.gid) if getattr(getattr(task,'_gallery_index',None),'archives',False) else readable_archives(Path(task.config['dir'])))
         for archive_path, archive in archive_sources:
             with archive:
                 if not manifest_store.archive_name(archive):
@@ -632,7 +632,7 @@ def check_directory(root, options=None, progress=None):
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
         for folder in gallery_directories(root):
             if folder in mapped: continue
-            files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in EXTENSIONS]
+            files = [p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.is_file()]
             if not files: continue
             session.check_many([(file, None) for file in files])
             errors = {}
@@ -640,7 +640,7 @@ def check_directory(root, options=None, progress=None):
                 try: session.inspect(file)
                 except Exception as exc: errors[file.name] = str(exc)
             results.append(dict(path=str(folder), status='failed' if errors else 'unmapped', checked=len(files), errors=errors))
-        archive_paths = [p for folder in [root]+list(gallery_directories(root)) for p in folder.glob('*.zip')]
+        archive_paths = (p for folder in [root]+list(gallery_directories(root)) for p in folder.glob('*.zip')) if (options or {}).get('make_archive',True) else ()
         for path in archive_paths:
             try: results.append(_zip_result(path, session))
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))

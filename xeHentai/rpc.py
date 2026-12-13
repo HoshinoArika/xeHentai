@@ -211,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
                 path, f, mime = self.xeH._get_image_path(guid, fid)
                 if not f or not os.path.exists(os.path.join(path, f)):
                     zipf = "%s.zip" % path
-                    if not os.path.exists(zipf):
+                    if not path or not self.xeH._all_tasks[guid].config.get('make_archive') or not os.path.exists(zipf):
                         self.xeH.logger.warning("RPC: can't find %s" % f)
                         code = 404
                         break
