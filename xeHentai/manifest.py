@@ -15,10 +15,10 @@ MIGRATION='.xeh-manifest-migration.json'
 STATE='.xeh-manifest-state.json.xz'
 _lock=RLock()
 INFO_FIELDS=('format','size','frames','bytes','sha256','validation')
-PAGE_FIELDS=set(INFO_FIELDS)|{'file','source_name','source_name_origin','identity_origin','conversion','download_ori','original','original_sha256','original_info','original_retention'}
+PAGE_FIELDS=set(INFO_FIELDS)|{'source_quality','file','source_name','source_name_origin','identity_origin','conversion','download_ori','original','original_sha256','original_info','original_retention'}
 META_FIELDS={'gid','url','total','title_main','title_jpn','title_selected','tags','tags_raw','category','posted','uploader'}
 TOP_FIELDS={'gid','url','title','total','metadata','pages','known_files','complete','selected_complete','download_range','errors','source_errors','image_naming','naming','last_verification','cleanup','pending_original_commits'}
-COLUMNS={'file':'f','sha256':'h','bytes':'b','size':'s','format':'e','frames':'a','source_name':'n','source_name_origin':'k','download_ori':'q'}
+COLUMNS={'source_quality':'z','file':'f','sha256':'h','bytes':'b','size':'s','format':'e','frames':'a','source_name':'n','source_name_origin':'k','download_ori':'q'}
 
 class Record(dict):
     """Configuration is process-local, never serialized as library metadata."""
@@ -105,7 +105,7 @@ def pack(data):
             row['o']=source
         out['p'][str(key)]=row
     defaults={}
-    for short in ('e','a','k','q','c','o'):
+    for short in ('e','a','k','q','c','o','z'):
         rows=list(out['p'].values())
         if rows and short in rows[0] and all(short in row and row[short]==rows[0][short] for row in rows):
             defaults[short]=rows[0][short]
@@ -310,7 +310,7 @@ def _compact_tree(root,options,dry_run,ids,folders=None,skip_current=False,progr
             if not exists(folder):continue
             file=path(folder);data=load(folder,options)
             if ids and str(data['gid']) not in ids:continue
-            if data.get('pending_original_commits') or data.get('cleanup',{}).get('pending') or any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json',STATE)):
+            if data.get('pending_original_commits') or data.get('cleanup',{}).get('pending') or any((folder/name).exists() for name in ('.xeh-name-migration.json','.xeh-original-commit.json','.xeh-quality-commit.json',STATE)):
                 rows.append(dict(gid=data['gid'],status='deferred',reason='unfinished gallery transaction'));continue
             if skip_current and file.name==NAME and getattr(data,'stored_compact',False):
                 if (folder/MIGRATION).exists():

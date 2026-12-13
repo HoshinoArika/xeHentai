@@ -46,6 +46,32 @@ CONFIG = {
      'path_max_utf16_units': 240},
 
     # 07 图片处理：original保存下载编码，不转换。
+    # 下载质量。保持 images.image_format='original' 可避免二次编码。
+    'quality': {
+        # 新页使用 standard（普通图）、prefer-original（优先原图）或 original-only（必须确认原图）。
+        'download_quality': 'standard',
+        # 已有有效页使用 off（只复用）、smart（有升级证据才请求）或 force（主动尝试未确认页）。
+        'existing_image_upgrade': 'off',
+        # 允许为已有图片读取必要的网页信息。关闭时仅使用已有证据，不为升级额外请求网页。
+        'quality_metadata_check': False,
+        # 画质页面的并发上限，前后台共享，实际并发不超过图片下载线程总数。
+        'quality_metadata_threads': 2,
+        # 未确认结果的复查间隔（天）。0 表示每轮都可复查。临时网络错误不缓存。
+        'quality_recheck_days': 30,
+        # 允许后台预检查已有画廊的画质信息。后台不下载或替换图片。
+        'background_quality_check': False,
+        # 仅优先模式可在缺页无法取得原图时回退普通图。已有有效页绝不降级。
+        'allow_preview_fallback': True,
+        # 配额耗尽后 pause-upgrade 停止升级，stop 停止本批后续画质请求。
+        'original_quota_policy': 'pause-upgrade',
+        # True 在 .previous 中保留被替换的旧文件。False 仅在新图提交成功后清理旧版本。
+        'keep_previous_image': False,
+        # 每轮最多尝试升级的已有页数。0 只探测，None 不限。缺损补图不计入。
+        'max_upgrade_images_per_run': 100,
+        # 每轮已有页升级的图片流量上限（MiB）。0 只探测，None 不限。未知长度不冒险下载。
+        'max_upgrade_mib_per_run': 2048,
+    },
+
     'images': {'image_format': 'original'},
 
     # 08 内容校验：full完整解码各帧+结构与hash检查，不因优化降低校验强度。

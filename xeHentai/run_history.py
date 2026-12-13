@@ -253,6 +253,9 @@ def load_snapshot(directory):
     # frozen values (even invalid ones for validation), never reload config.py.
     if not values.get('runtime_dir'):
         raise ValueError('run snapshot runtime missing')
+    if 'download_quality' not in values and values.get('download_ori') is True:
+        values['download_quality']='prefer-original'
+        origins['download_quality']=origins.get('download_ori','project-default')
     for key, default in defaults().items():
         if key not in values:
             values[key]=default

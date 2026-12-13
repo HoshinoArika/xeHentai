@@ -52,6 +52,20 @@ CONFIG = {
      'path_max_utf16_units': 240},
 
     # 07 图片处理
+    'quality': {
+        'download_quality': 'standard',
+        'existing_image_upgrade': 'off',
+        'quality_metadata_check': False,
+        'quality_metadata_threads': 2,
+        'quality_recheck_days': 30,
+        'background_quality_check': False,
+        'allow_preview_fallback': True,
+        'original_quota_policy': 'pause-upgrade',
+        'keep_previous_image': False,
+        'max_upgrade_images_per_run': 100,
+        'max_upgrade_mib_per_run': 2048,
+    },
+
     'images': {'image_format': 'original', 'image_quality': 95},
 
     # 08 内容校验与资源

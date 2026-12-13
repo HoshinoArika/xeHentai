@@ -216,6 +216,7 @@ def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
             images_complete=bool(getattr(t,'_current_images_complete',False)),
             valid=getattr(t,'_last_verified_count',None),total=t.meta.get('total',getattr(t,'_verification',{}).get('total')),
             phase='not-started' if user_cancel and not t.meta and t.state!=TASK_STATE_FAILED else getattr(t,'_last_log_phase',None),
+            quality=getattr(t,'_quality_result',None),
             errors=getattr(t,'_verification',{}).get('errors',{}),
             source_errors=getattr(t,'_verification',{}).get('source_errors',{})) for t in failed]
         if rows:write_report(opt.dir,rows,merge=True,options=vars(opt))
@@ -361,6 +362,13 @@ def parse_opt():
                         help = i18n.XEH_OPT_URLS)
     parser.add_argument('-d', '--dir', default = os.path.abspath(_def['dir']),
                         help = i18n.XEH_OPT_d)
+    parser.add_argument('--download-quality', choices=('standard','prefer-original','original-only'))
+    parser.add_argument('--existing-image-upgrade', choices=('off','smart','force'))
+    for key in ('quality-metadata-check','background-quality-check','allow-preview-fallback','keep-previous-image'):
+        parser.add_argument('--'+key, type=_parse_bool)
+    for key in ('quality-metadata-threads','quality-recheck-days','max-upgrade-images-per-run','max-upgrade-mib-per-run'):
+        parser.add_argument('--'+key, type=int)
+    parser.add_argument('--original-quota-policy', choices=('pause-upgrade','stop'))
     parser.add_argument('-o', '--download-ori',
                         action = 'store_true', default = _def['download_ori'],
                         help = i18n.XEH_OPT_o)
@@ -492,6 +500,16 @@ def parse_opt():
     args.dir=os.path.abspath(args.dir)
     for action in parser._actions:
         if any(arg.split('=',1)[0] in action.option_strings for arg in sys.argv[1:]):origins[action.dest]='command-line'
+    old_flag = origins.get('download_ori') == 'command-line'
+    new_flag = origins.get('download_quality') == 'command-line'
+    if old_flag and new_flag and args.download_quality == 'standard':
+        parser.error('conflicting --download-ori and --download-quality standard')
+    if old_flag and not new_flag:
+        args.download_quality = 'prefer-original'
+        origins['download_quality'] = 'command-line'
+    args.download_ori = args.download_quality != 'standard'
+    if new_flag:
+        origins['download_ori'] = 'command-line'
     if args.replay_log:
         return args  # Historical display must not read Cookie/URL files or validate download settings.
     if (args.dry_run or args.gallery_id) and not args.cleanup_existing and not args.compact_manifests:

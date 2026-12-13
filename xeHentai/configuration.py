@@ -78,6 +78,15 @@ def load(path=None, *, discover=True):
                 if key.startswith('_') or isinstance(value,types.ModuleType):continue
                 if key not in values:raise ValueError('unknown legacy configuration field: '+key)
                 provided[key]=value
+        if 'download_ori' in provided:
+            legacy = provided['download_ori']
+            if type(legacy) is not bool:
+                raise ValueError('download_ori must be True or False')
+            if 'download_quality' in provided and legacy != (provided['download_quality'] != 'standard'):
+                raise ValueError('conflicting download_ori and download_quality')
+            provided.setdefault('download_quality', 'prefer-original' if legacy else 'standard')
+        if 'download_quality' in provided:
+            provided['download_ori'] = provided['download_quality'] != 'standard'
         for key,value in provided.items():
             values[key]=value;origins[key]=str(source)
             if key in PATHS and value is not None:values[key]=_expand(value,source.parent,program)
@@ -94,6 +103,8 @@ def validate(values):
     limit = values.get('smb_dir_name_max_utf8_bytes')
     if limit is not None and (type(limit) is not int or limit < 32):
         raise ValueError('smb_dir_name_max_utf8_bytes must be None or an integer >= 32')
+    from .quality_policy import validate as validate_quality
+    validate_quality(values)
     base=defaults()
     for key,default in base.items():
         value=values.get(key,default)
