@@ -96,6 +96,7 @@ class Job:
     metadata_at: float = 0.
     local_gid: str = ''
     quality_pages: dict = field(default_factory=dict)
+    evidence: dict = field(default_factory=dict)
     listing_html: str = ''
     phase: str = '等待网页信息'
 
@@ -270,11 +271,15 @@ class Prechecker:
                     if active(job.config):
                         task.meta=meta
                         task._local_gallery_html=job.listing_html
-                        data,_=read_manifest(job.folder,meta,job.config)
+                        data,stamp=read_manifest(job.folder,meta,job.config)
+                        if stamp != job.result['manifest']:
+                            raise ValueError('manifest changed after local verification')
                         pipeline=Pipeline(self.engine,task,log,lambda:self.stop.is_set() or job.promoted)
+                        pipeline.data, pipeline.folder, pipeline.plans = data, job.folder, {}
                         ids=[int(k) for k,item in data['pages'].items()
                              if k not in job.result['errors'] and selected(task,int(k))
-                             and needs_check(item,job.config)]
+                             and needs_check(item,job.config)
+                             and not (item.get('source_quality') or {}).get('d')]
                         window=pipeline.budget.check_window(job.config,background=True)
                         ids=ids[:window]
                         if ids:
@@ -282,6 +287,17 @@ class Prechecker:
                             try:
                                 for fid,page in pipeline.probe(ids):
                                     job.quality_pages[fid]=page
+                                    # Only the foreground coordinator may update a gallery.
+                                    if stamp:
+                                        item=data['pages'][str(fid)]
+                                        before=item.get('source_quality')
+                                        pipeline.plan(fid,page)
+                                        proof=item.get('source_quality')
+                                        if proof and proof != before and (proof.get('e') or proof.get('t') or proof.get('d')):
+                                            path=local_path(job.folder,item['file'])
+                                            cached=session.cache.get(session._key(path))
+                                            if cached and cached[1].get('sha256')==item.get('sha256'):
+                                                job.evidence[str(fid)]=(cached[0],proof)
                             except InterruptedError:
                                 if self.stop.is_set():raise
                             log.info('后台画质检查：取得 %d 页元数据，未请求图片',len(job.quality_pages))
@@ -362,6 +378,7 @@ class Prechecker:
             if job.session:job.session.close()
             task.logger.info('后台准备结果配置或认证变化，按原流程重新确认。')
             return None
+        self._checkpoint_quality(job)
         metadata_fresh=time.monotonic()-job.metadata_at<self.ttl
         if metadata_fresh:
             if job.metadata:
@@ -383,6 +400,37 @@ class Prechecker:
                          job.result.get('status','暂未确定'),job.result.get('valid',0),job.result.get('pending_names',0))
         return job
 
+    def _checkpoint_quality(self,job):
+        """At handoff or after joining workers, merge verified facts only."""
+        if not job.evidence or not job.folder or job.auth!=self._auth():
+            return
+        folder=job.folder
+        try:
+            if (folder.is_symlink() or not folder.resolve().is_relative_to(self.index.root)
+                    or any((folder/name).exists() for name in (image_names.JOURNAL, manifests.STATE,
+                        manifests.MIGRATION,'.xeh-original-commit.json','.xeh-quality-commit.json'))):
+                return
+            raw=manifests.path(folder).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=job.result['manifest']:
+                return
+            data=manifests.decode(raw,job.config)
+            saved=0
+            for key,(expected,proof) in job.evidence.items():
+                item=data['pages'][key]
+                path=local_path(folder,item['file'])
+                try:
+                    if path.is_symlink() or signature(path)!=expected:
+                        continue
+                except FileNotFoundError:
+                    continue
+                item['source_quality']=proof
+                saved+=1
+            if saved and manifests.path(folder).read_bytes()==raw:
+                manifests.save(folder,data,job.config)
+                self.log.info('后台画质证据已合并 [GID:%s] %d 页',data['gid'],saved)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.log.warning('后台证据暂未保存，下次复核 [GID:%s] %s',job.local_gid,type(exc).__name__)
+
     def cancel(self):
         self.stop.set()
         with self.lock:
@@ -393,6 +441,7 @@ class Prechecker:
         self.cancel()
         for thread in self.threads:thread.join()
         for job in list(self.jobs.values()):
+            self._checkpoint_quality(job)
             if job.session:job.session.close()
         self.jobs.clear()
         self.log.info('后台预检查结束：%s',self.stats)

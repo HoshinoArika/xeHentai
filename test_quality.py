@@ -136,6 +136,54 @@ class QualityTests(unittest.TestCase):
     def pages(self):
         return manifest.load(self.folder/integrity.MANIFEST)['pages']
 
+    def test_concurrent_scratch_paths_created_before_validation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier=Barrier(5)
+        original=upgrade._private
+        def check(folder,relative):
+            self.assertTrue((folder/'.partials').is_dir())
+            return original(folder,relative)
+        def create(fid):
+            barrier.wait(timeout=5)
+            return upgrade.scratch(self.folder,fid)
+        with patch.object(upgrade,'_private',side_effect=check), ThreadPoolExecutor(5) as pool:
+            paths=list(pool.map(create,range(1,6)))
+        self.assertEqual(len(set(paths)),5)
+
+    def test_cancel_preserves_journal_page_but_releases_other_inflight_files(self):
+        from xeHentai.quality import Pipeline
+        pipeline=object.__new__(Pipeline)
+        pipeline.folder,pipeline.touched,pipeline.opts=self.folder,{1,2},self.opts
+        for n in (1,2,3):
+            upgrade.scratch(self.folder,n).write_bytes(bytes([n]))
+        (self.folder/upgrade.JOURNAL).write_text('{"page":1}')
+        pipeline.clear_scratch()
+        self.assertEqual(upgrade.scratch(self.folder,1).read_bytes(),b'\x01')
+        self.assertFalse(upgrade.scratch(self.folder,2).exists())
+        self.assertEqual(upgrade.scratch(self.folder,3).read_bytes(),b'\x03')
+
+    def test_download_overlaps_next_query_without_batch_barrier(self):
+        from threading import Event
+        self.opts.update(download_thread_cnt=2,request_rate_limit_enabled=False)
+        self.seed((1,2))
+        started,second=Event(),Event()
+        respond=self.respond
+        def delayed(method,url,**kwargs):
+            if '/s/' in url and url.endswith('-2'):
+                second.set()
+                if not started.wait(4):raise AssertionError('still waiting for the batch')
+            if '/fullimg.php?' in url and 'page=1' in url:
+                started.set()
+                if not second.wait(4):raise AssertionError('blocked metadata')
+            return respond(method,url,**kwargs)
+        self.respond=delayed
+        result=self.execute()
+        self.assertEqual(result['counts']['upgraded'],2)
+        self.assertTrue(started.is_set() and second.is_set())
+        for key,item in self.pages().items():
+            self.assertEqual((self.folder/item['file']).read_bytes(),self.full[int(key)])
+
     def test_upgrade_add_and_repeat_no_page_fetch(self):
         self.seed()
         result=self.execute()

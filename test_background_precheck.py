@@ -81,6 +81,29 @@ class BackgroundTests(unittest.TestCase):
         self.assertTrue(manager.jobs[guid].ready.wait(10),'background job did not complete')
         return manager.jobs[guid]
 
+    def test_cancel_flushes_only_unchanged_evidence_and_never_temporary_urls(self):
+        from xeHentai import quality, quality_policy, manifest
+        folder,data=self.fixture(2)
+        engine,tasks=self.engine(gids=('1','2'),quality_metadata_check=True,
+            background_quality_check=True,existing_image_upgrade='smart',download_quality='prefer-original')
+        manager,calls=self.attach(engine)
+        def probe(pipeline,ids):
+            for i in ids:
+                yield i,quality_policy.Page('preview','a.png',full='temporary-secret',dimensions=(64,64))
+        with patch.object(quality.Pipeline,'probe',probe):
+            manager.take(tasks[0])
+            manager.schedule_after(tasks[0])
+            job=self.wait(manager,tasks[1].guid)
+        self.assertEqual(len(job.evidence),3,job.error)
+        self.assertNotIn('source_quality',manifest.load(folder)['pages']['1'])
+        (folder/'000002.png').write_bytes(b'changed')
+        manager.close()
+        engine._prechecker=None
+        saved=manifest.load(folder)
+        self.assertEqual(saved['pages']['1']['source_quality']['s'],'r')
+        self.assertNotIn('source_quality',saved['pages']['2'])
+        self.assertNotIn('temporary-secret',repr(saved))
+
     def test_real_full_readonly_while_foreground_active_then_reuse_and_changed_file_recheck(self):
         folder,data=self.fixture(2,animated=True)
         before={p.name:p.read_bytes() for p in folder.iterdir()}

@@ -12,9 +12,10 @@ SUFFIX = {'JPEG':'.jpg', 'PNG':'.png', 'GIF':'.gif', 'WEBP':'.webp',
 
 
 def scratch(folder, fid, suffix='part'):
-    path = _private(folder, '.partials/quality-%06d.%s' % (fid, suffix))
-    path.parent.mkdir(exist_ok=True)
-    return path
+    # Windows may resolve a missing parent differently once a peer creates
+    # it. Establish the fixed directory before validating the full path.
+    (folder/'.partials').mkdir(exist_ok=True)
+    return _private(folder, '.partials/quality-%06d.%s' % (fid, suffix))
 
 
 def verified(path, digest, session):

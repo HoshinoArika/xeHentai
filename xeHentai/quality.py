@@ -4,19 +4,23 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import contextmanager
 from html import unescape
 from pathlib import Path
-from threading import Lock, BoundedSemaphore
+from threading import Lock, BoundedSemaphore, Condition
 from urllib.parse import urljoin, urlsplit
 import hashlib
 import json
 import re
-import shutil
 import time
 
 from .site_gate import SiteStopped
 from . import filters, util, quality_policy as policy, quality_upgrade as upgrade
-from .const import ERR_QUOTA_EXCEEDED, RE_IMGHASH, XEH_STATE_FULL_EXIT, TASK_STATE_PAUSED
+from .const import ERR_QUOTA_EXCEEDED, RE_IMGHASH, XEH_STATE_FULL_EXIT, TASK_STATE_PAUSED, TASK_STATE_WAITING
 from .integrity import MANIFEST, atomic_json, local_path
 from .worker import TransferMeter, speed_checker
+
+
+def duration(seconds):
+    hours, rest = divmod(max(0, int(seconds)), 3600)
+    return '%02d:%02d:%02d' % (hours, rest//60, rest%60)
 
 
 class Unavailable(Exception):
@@ -36,7 +40,10 @@ class Budget:
     def __init__(self, options):
         self.lock = Lock()
         self.slots = BoundedSemaphore(max(1, options['download_thread_cnt']))
-        self.metadata = BoundedSemaphore(options['quality_metadata_threads'])
+        self.admission = Condition()
+        self.free_metadata = options['quality_metadata_threads']
+        self.foreground_waiters = 0
+        self.durations = []
         self.path = None
         self.count = self.used = self.checks = 0
         self.check_cap = options['max_quality_checks_per_run']
@@ -56,6 +63,27 @@ class Budget:
         if self.path:
             self.path.parent.mkdir(exist_ok=True)
             atomic_json(self.path, dict(count=self.count, bytes=self.used, quota=self.quota, checks=self.checks))
+
+    @contextmanager
+    def metadata(self, pipeline):
+        """Yield spare capacity to prechecks without displacing a foreground waiter."""
+        foreground = pipeline.stop is None
+        with self.admission:
+            self.foreground_waiters += int(foreground)
+            try:
+                while not self.free_metadata or (not foreground and self.foreground_waiters):
+                    pipeline.check()
+                    self.admission.wait(.2)
+                pipeline.check()
+                self.free_metadata -= 1
+            finally:
+                self.foreground_waiters -= int(foreground)
+        try:
+            yield
+        finally:
+            with self.admission:
+                self.free_metadata += 1
+                self.admission.notify_all()
 
     def exhausted(self):
         with self.lock:
@@ -147,10 +175,17 @@ class Pipeline:
         self.count = Counter()
         self.sources = {}
         self.cache_hits = 0
+        self.transfers = {}
+        self.copies = []
+        self.inflight = set()
+        self.started_jobs = self.finished_jobs = 0
+        self.queue_limit = self.opts['download_thread_cnt'] + min(32, self.opts['quality_check_lookahead'])
+        self.clock_start = time.monotonic()
+        self.aborting = False
         self.strict = self.opts['download_quality']=='original-only'
 
     def cancelled(self):
-        return (self.engine._exit >= XEH_STATE_FULL_EXIT or self.task.state == TASK_STATE_PAUSED or
+        return (self.aborting or self.engine._exit >= XEH_STATE_FULL_EXIT or self.task.state == TASK_STATE_PAUSED or
                 getattr(self.task, '_verification_cancel_requested', False) or
                 (self.stop is not None and self.stop()))
 
@@ -220,7 +255,7 @@ class Pipeline:
             self.check()
             url = task.mpv_url() if mpv else task.url.rstrip('/')+'/?p='+str(number)
             try:
-                with self.budget.metadata, self.request() as req:
+                with self.budget.metadata(self), self.request() as req:
                     req.request('GET', url, receive, None, self.failed)
             except Unavailable as exc:
                 self.log.warning('读取画质索引失败：%s', exc)
@@ -258,7 +293,7 @@ class Pipeline:
                 fail(code)
             filters.flt_imgurl_wrapper(False)(response, ready, invalid)
 
-        with self.budget.metadata, self.request() as req:
+        with self.budget.metadata(self), self.request() as req:
             req.request('GET', url, receive, None, self.failed)
         if not found:
             self.check()
@@ -272,16 +307,57 @@ class Pipeline:
             return
         self.last_draw = now
         recent, avg, idle = self.meter.sample()
-        text = '[GID:%s] %s %d/%d' % (self.task.gid, phase, self.done, self.total)
-        if phase == '原图下载与升级':
-            text += ' | 近5秒 %s/s | 平均 %s/s' % (util.human_size(recent), util.human_size(avg))
-            if idle is not None and idle >= 2:
+        completed = self.done + getattr(self, 'offset', 0)
+        total = getattr(self, 'pending_total', self.total)
+        text = '[GID:%s] 画质检查 %d/%d' % (self.task.gid, completed, total)
+        if phase != '画质检查':
+            text += ' | ' + phase
+        if self.started_jobs:
+            text += ' | 下载处理 %d/%d | 近5秒 %s/s | 平均 %s/s' % (
+                self.finished_jobs, self.started_jobs, util.human_size(recent), util.human_size(avg))
+            if self.transfers and idle is not None and idle >= 2:
                 text += ' | 已%d秒未收数据' % idle
-        else:
-            if hasattr(self, 'pending_total'):
-                text = '[GID:%s] %s %d/%d' % (self.task.gid, phase, self.offset+self.done, self.pending_total)
-            text += ' | 待升级 %d | 待确认 %d' % (self.count['planned'], len(self.issues))
-        live = self.stop is None and getattr(self.log, 'show_download', lambda *a:False)(self, text)
+        elapsed = max(.001, now-self.clock_start)
+        gate = self.engine.site_gate
+        text += ' | 已升级 %d | 已复用 %d | 异常 %d' % (
+            self.count['upgraded'], self.cache_hits + self.count['confirmed_reused'], len(self.issues))
+        if self.opts['request_rate_limit_enabled']:
+            text += ' | 间隔 %.2fs' % gate.interval
+        if gate.until:
+            text += ' | 站点等待 %d秒' % max(0, gate.until-gate.now())
+        elif completed >= 3 and elapsed >= 2:
+            text += ' | %.2f 页/s' % (completed / elapsed)
+            if completed < total:
+                text += ' | 本画廊查询预计剩余 %s' % duration(elapsed*(total-completed)/completed)
+        elif completed < total:
+            text += ' | 耗时估算中'
+        remaining = None
+        if completed >= 3 and elapsed >= 2 and not gate.until:
+            remaining = max(elapsed*(total-completed)/completed,
+                            elapsed*len(self.transfers)/max(1,self.finished_jobs))
+        live_text = '[GID:%s] 检查 %d/%d | 下载 %d/%d | %s/s' % (
+            self.task.gid, completed, total, self.finished_jobs, self.started_jobs, util.human_size(recent))
+        if gate.until:
+            live_text += ' | 等待 %d秒' % max(0,gate.until-gate.now())
+        elif elapsed >= 2 and completed:
+            live_text += ' | %.2f页/s' % (completed/elapsed)
+            if remaining is not None:
+                live_text += ' | 约剩 ' + duration(remaining)
+        if self.opts['request_rate_limit_enabled']:
+            live_text += ' | 间隔 %.2fs' % gate.interval
+        if self.stop is None:
+            manager = getattr(self.engine,'_prechecker',None)
+            if manager:
+                with manager.lock:
+                    live_text += ' | 后台 %d/%d' % (len(manager.jobs),manager.lookahead)
+            samples = self.budget.durations
+            if remaining is not None and len(samples) >= 3 and self.engine.cfg.get('sequential_galleries'):
+                later = sum(t.state==TASK_STATE_WAITING for t in list(self.engine._all_tasks.values()))
+                if later:
+                    eta = duration(remaining + later*sum(samples)/len(samples))
+                    live_text += ' | 全批约剩 ' + eta
+                    text += ' | 按最近 %d 个画廊估算全批剩余 %s' % (len(samples),eta)
+        live = self.stop is None and getattr(self.log, 'show_download', lambda *a:False)(self, live_text)
         if force or now-self.last_log >= 5:
             self.last_log = now
             self.log.info(text.split('] ',1)[1], _console=not live)
@@ -303,7 +379,8 @@ class Pipeline:
                     pending[pool.submit(work, fid)] = fid
                 if not pending:
                     break
-                ready, _ = wait(pending, timeout=.5, return_when=FIRST_COMPLETED)
+                ready, _ = wait(pending, timeout=.25 if self.transfers else .5, return_when=FIRST_COMPLETED)
+                self._drain()
                 for future in ready:
                     fid = pending.pop(future)
                     self.done += 1
@@ -333,6 +410,7 @@ class Pipeline:
                 future = pool.submit(self.listing, [fid for fid in ids if fid not in self.cache])
                 while not wait([future], timeout=.5)[0]:
                     self.check()
+                    self._drain()
                     self.total=len(ids)
                     self.done=0
                     self.progress('画质索引')
@@ -343,7 +421,6 @@ class Pipeline:
     def transfer(self, fid, page, url, existing):
         self.check()
         raw = upgrade.scratch(self.folder, fid)
-        self.touched.add(fid)
         slow = speed_checker()
         sha1 = hashlib.sha1(usedforsecurity=False)
         received = 0
@@ -360,6 +437,7 @@ class Pipeline:
 
         def save(result):
             with raw.open('xb') as stream:
+                self.touched.add(fid)
                 for chunk in result[0]():
                     stream.write(chunk)
 
@@ -453,7 +531,9 @@ class Pipeline:
                 except Exception as exc:
                     reason = str(exc) if isinstance(exc, Unavailable) else type(exc).__name__
                     self.log.warning('下载图片 #%d 第%d次请求出错：%s', fid, attempt+1, reason)
-                    upgrade.scratch(self.folder, fid).unlink(missing_ok=True)
+                    if fid in self.touched:
+                        upgrade.scratch(self.folder, fid).unlink(missing_ok=True)
+                        self.touched.discard(fid)
         raise Unavailable(reason)
 
     def plan(self, fid, page):
@@ -518,6 +598,7 @@ class Pipeline:
             self.issue(fid, '校验未通过：%s' % exc)
             return
         changed = upgrade.commit(self.task, fid, page.name, evidence, self.session)
+        self.touched.discard(fid)
         saved = self.data['pages'][str(fid)]
         self.task.renamed_map[fid] = saved['file']
         self.task._flist_done.add(fid)
@@ -540,12 +621,15 @@ class Pipeline:
         self.plans = {}
         self.task.log_stage('download','3/4 画质检查与图片补齐')
         ids = [i for i in range(1, self.data['total']+1) if selected(self.task, i)]
+        self.pool = ThreadPoolExecutor(max_workers=self.opts['download_thread_cnt'], thread_name_prefix='quality-download')
         self.log.info('下载质量 %s | 已有图片 %s | 缩放版 %s | 同尺寸版 %s', self.opts['download_quality'],
                       self.opts['existing_image_upgrade'], self.opts['resampled_image_policy'], self.opts['reencoded_image_policy'])
         try:
             pending = []
             for fid in ids:
                 item = self.data['pages'].get(str(fid))
+                if item and policy.confirmed(item):
+                    self.count['confirmed_reused'] += 1
                 if item and policy.state(item)=='original':
                     h = item['source_quality'].get('h')
                     if h:
@@ -564,11 +648,11 @@ class Pipeline:
                 return {'resampled':1, 'reencoded':2}.get(policy.source_state(item),3)
             pending.sort(key=priority)
             self.meter = TransferMeter()
+            self.clock_start = time.monotonic()
             self.pending_total = len(pending)
             self.offset = 0
             while self.offset < len(pending):
                 self.check()
-                self.plans.clear()
                 part = pending[self.offset:self.offset+32]
                 missing = [n for n in part if str(n) not in self.data['pages']]
                 if missing:
@@ -591,13 +675,20 @@ class Pipeline:
                     part = admitted
                 self.batch(part)
                 self.offset += len(part)
+                self.done = 0
+                # Do not accumulate duplicate-page references or queue another
+                # window before a finite upgrade budget has been consumed.
+                if self.copies or self.budget.maximum is not None or self.budget.cap is not None:
+                    self.finish_transfers()
+            self.finish_transfers()
+            if self.started_jobs:
+                self.progress('原图下载与升级', True)
         finally:
+            self.aborting = True
+            self.pool.shutdown(wait=True, cancel_futures=True)
+            self.aborting = False
             self.log.clear_download(self)
-            if not (self.folder/upgrade.JOURNAL).exists():
-                for fid in self.touched:
-                    upgrade.scratch(self.folder, fid).unlink(missing_ok=True)
-                    if self.opts['image_format'] != 'original':
-                        upgrade.scratch(self.folder, fid, 'final').unlink(missing_ok=True)
+            self.clear_scratch()
             self.task._quality_pages = {}
             self.task._quality = None
             self.task._local_gallery_html = ''
@@ -606,36 +697,96 @@ class Pipeline:
             self.plans.clear()
             self.report(ids)
         self.check()
+        if hasattr(self.task, '_foreground_started') and not self.task._quality_result['missing']:
+            self.budget.durations.append(time.perf_counter()-self.task._foreground_started)
+            del self.budget.durations[:-8]
         self.task._last_verified_count = len(self.data['pages'])
         if self.task._quality_result['missing']:
             raise ValueError('未完成页 %s；已保存有效图片' % self.task._quality_result['missing'])
+
+    def clear_scratch(self):
+        # Only one page can own a promotion journal. Keep its source, but
+        # release other workers' uncommitted files so a retry can use 'xb'.
+        marker = self.folder/upgrade.JOURNAL
+        protected = None
+        if marker.exists():
+            try:
+                protected = json.loads(marker.read_text('utf8'))['page']
+                if type(protected) is not int:
+                    return
+            except (OSError, KeyError, ValueError, TypeError):
+                return
+        for fid in self.touched:
+            if fid == protected:
+                continue
+            upgrade.scratch(self.folder, fid).unlink(missing_ok=True)
+            if self.opts['image_format'] != 'original':
+                upgrade.scratch(self.folder, fid, 'final').unlink(missing_ok=True)
+
+    def _drain(self, block=False):
+        """Only this coordinator validates files, changes mappings and commits."""
+        if not self.transfers:
+            return
+        ready, _ = wait(self.transfers, timeout=.5 if block else 0, return_when=FIRST_COMPLETED)
+        for future in ready:
+            self.check()
+            fid = self.transfers.pop(future)
+            page = self.plans[fid]
+            self.finished_jobs += 1
+            try:
+                evidence = future.result()
+            except (InterruptedError, SiteStopped):
+                raise
+            except Exception as exc:
+                self.issue(fid, str(exc) if isinstance(exc, Unavailable) else type(exc).__name__)
+            else:
+                self.accept(fid, evidence)
+            if page.digest:
+                self.inflight.discard(page.digest)
+            del self.plans[fid]
+        if block:
+            self.progress('原图下载与升级')
+
+    def _schedule(self, fid):
+        page = self.plans[fid]
+        if page.digest and (page.digest in self.sources or page.digest in self.inflight):
+            self.copies.append(fid)
+            return
+        if page.digest and self.opts['image_format']=='original':
+            self.inflight.add(page.digest)
+        self.transfers[self.pool.submit(self.download, fid)] = fid
+        self.started_jobs += 1
 
     def batch(self, pending):
         last = time.monotonic()
         dirty = False
         try:
             for fid, page in self.probe(pending):
+                old = self.data['pages'].get(str(fid))
+                before = old.get('source_quality') if old else None
                 self.plan(fid, page)
-                dirty = True
-                if time.monotonic()-last > 5:
+                if old and old.get('source_quality') != before:
+                    dirty = True
+                if fid in self.plans:
+                    self._schedule(fid)
+                self._drain()
+                while len(self.transfers) >= self.queue_limit:
+                    self.check()
+                    self._drain(True)
+                if dirty and time.monotonic()-last > 5:
                     atomic_json(self.folder/MANIFEST, self.data)
                     dirty = False
                     last = time.monotonic()
         finally:
-            if dirty:
+            # A promotion journal owns recovery until the transaction is complete.
+            if dirty and not (self.folder/upgrade.JOURNAL).exists():
                 atomic_json(self.folder/MANIFEST, self.data)
-        jobs, copies, seen = [], [], set(self.sources)
-        for fid in sorted(self.plans):
-            page = self.plans[fid]
-            if page.digest and page.digest in seen:
-                copies.append(fid)
-            else:
-                jobs.append(fid)
-                if page.digest and self.opts['image_format']=='original':
-                    seen.add(page.digest)
-        for fid, evidence in self.parallel(jobs, self.download, self.opts['download_thread_cnt'], '原图下载与升级'):
-            self.accept(fid, evidence)
-        for fid in copies:
+
+    def finish_transfers(self):
+        while self.transfers:
+            self.check()
+            self._drain(True)
+        for fid in self.copies:
             self.check()
             page = self.plans[fid]
             source = self.sources.get(page.digest)
@@ -644,12 +795,19 @@ class Pipeline:
                 continue
             path = local_path(self.folder, source['file'])
             upgrade.verified(path, source['sha256'], self.session)
-            self.touched.add(fid)
+            sha1 = hashlib.sha1(usedforsecurity=False)
             with path.open('rb') as src, upgrade.scratch(self.folder, fid).open('xb') as dst:
-                shutil.copyfileobj(src, dst)
-            if digest(upgrade.scratch(self.folder, fid), self.check) != page.digest:
+                self.touched.add(fid)
+                for block in iter(lambda: src.read(1048576), b''):
+                    self.check()
+                    sha1.update(block)
+                    dst.write(block)
+            if sha1.hexdigest() != page.digest:
                 raise ValueError('重复页原图内容不匹配')
             self.accept(fid, page.evidence('o','hash'))
+        for fid in self.copies:
+            self.plans.pop(fid, None)
+        self.copies.clear()
 
     def report(self, ids):
         states = Counter()
@@ -664,12 +822,17 @@ class Pipeline:
                 self.count['accepted'] += 1
             elif not policy.confirmed(item):
                 self.issues.setdefault(str(fid), '未确认原图，已保留现有文件')
+        self.log.info('已确认原图免查询 %d，复用缓存 %d，下载任务已处理 %d/%d',
+                      self.count['confirmed_reused'],self.cache_hits,self.finished_jobs,self.started_jobs)
         self.log.info('同尺寸转码 %d，满足版本偏好 %d，查询 %d，复用证据 %d，延后 %d',
                       states['reencoded'], self.count['accepted'], self.count['queried'],
                       self.cache_hits, self.count['deferred'])
         result = dict(states=states, missing=missing, issues=self.issues, counts=self.count,
                       metadata_reused=self.cache_hits, mode=self.opts['download_quality'],
                       total=len(ids), strict=self.strict, reused=len(ids)-len(missing)-self.count['added']-self.count['upgraded'])
+        if self.cancelled():
+            self.log.info('画质检查中断：已确认原图 %d，已升级 %d，新增 %d，尚缺 %d。下次按清单恢复。',
+                          states['original'], self.count['upgraded'], self.count['added'], len(missing))
         self.task._quality_result = result
         self.log.info('画质统计：原图 %d，缩放 %d，未确认 %d，转换 %d，升级 %d，新增 %d，复用 %d',
                       states['original'], states['resampled'], states['unknown'], states['converted'],
