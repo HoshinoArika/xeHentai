@@ -32,7 +32,7 @@ from unittest.mock import Mock, patch
 
 import requests
 import test_quality as fixture
-from xeHentai import quality_evidence, site_gate
+from xeHentai import integrity, manifest, site_gate
 from xeHentai.worker import HttpReq
 
 
@@ -184,25 +184,44 @@ class Renditions(unittest.TestCase):
         self.assertFalse(any('xres=1280' in u for u in f.calls))
         self.assertTrue(any('/fullimg/' in u for u in f.calls))
 
-    def test_inventory_is_bound_and_saved_only_after_full(self):
-        f=self.f
+    def test_existing_manifest_is_sufficient_after_moving_gallery(self):
+        f = self.f
         f.seed()
-        item=f.pages()['1']
-        q={'s':'e','v':2,'d':[32,32],'a':1000,'u':5,'f':'PNG'}
-        rec=[item['sha256'],item['size'],item['format'],item['bytes'],q]
-        inv={'42':{'1':rec}}
-        data=dict(gid='42',pages={'1':item})
-        self.assertFalse(quality_evidence.apply(data,dict(f.opts,verify_level='hash'),inv))
-        wrong={'42':{'1':['0'*64,*rec[1:]]}}
-        self.assertFalse(quality_evidence.apply(data,f.opts,wrong))
-        f.opts.update(quality_evidence_file='offline',reencoded_image_policy='accept-standard')
-        with patch.object(quality_evidence,'load',return_value=inv):
-            self.assertEqual(f.execute()['counts']['imported'],1)
-        self.assertEqual(len(f.calls),1)
-        self.assertEqual(f.pages()['1']['source_quality'],q)
-        f.opts['quality_evidence_file']=None
-        f.execute()
-        self.assertEqual(len(f.calls),1)
+        proof = {'s':'e', 'v':2, 'd':[32,32], 'a':1000, 'u':5, 'f':'PNG'}
+        data = manifest.load(f.folder)
+        data['pages']['1']['source_quality'] = proof
+        manifest.save(f.folder, data)
+        moved = f.root / 'moved'
+        moved.mkdir()
+        f.folder = f.folder.rename(moved / f.folder.name)
+        f.opts.update(dir=str(moved), reencoded_image_policy='accept-standard')
+        for _ in range(2):
+            result = f.execute()
+            self.assertEqual(result['metadata_reused'], 1)
+            self.assertEqual(result['states']['reencoded'], 1)
+            self.assertEqual(len(f.calls), 1)
+            self.assertEqual(f.pages()['1']['source_quality'], proof)
+        f.opts['reencoded_image_policy'] = 'prefer-original'
+        f.full[1] = fixture.image(1,32)
+        self.assertEqual(f.execute()['counts']['upgraded'], 1)
+        self.assertTrue(policy.confirmed(f.pages()['1']))
+        self.assertEqual(integrity.inspect_image(f.folder/f.pages()['1']['file'])['sha256'],
+                         hashlib.sha256(f.full[1]).hexdigest())
+
+    def test_manifest_original_still_requires_intact_local_file(self):
+        f = self.f
+        f.seed()
+        data = manifest.load(f.folder)
+        page = data['pages']['1']
+        page['source_quality'] = {'s':'o', 'v':2, 'e':'hash',
+                                  'h': hashlib.sha1(self.preview).hexdigest()}
+        manifest.save(f.folder, data)
+        self.assertEqual(f.execute()['states']['original'], 1)
+        self.assertEqual(len(f.calls), 1)
+        (f.folder/page['file']).write_bytes(b'')
+        self.size = 64
+        self.assertEqual(f.execute()['counts']['added'], 1)
+        self.assertEqual((f.folder/f.pages()['1']['file']).read_bytes(), f.full[1])
 
     def test_budget_only_caps_existing(self):
         f=self.f

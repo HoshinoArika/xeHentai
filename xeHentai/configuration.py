@@ -27,7 +27,7 @@ ALIASES = {
  'launcher': {'batch_reuse':'batch_reuse'},
  'advanced': {'runtime_enabled':'runtime_enabled','sequential_galleries':'sequential_galleries','checkpoint_interval_seconds':'verify_checkpoint_interval_seconds','progress_interval_seconds':'verify_progress_interval_seconds'},
 }
-PATHS={'quality_evidence_file','dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
+PATHS={'dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
 SECRETS={'cookie','key','rpc_secret','password','username'}
 
 

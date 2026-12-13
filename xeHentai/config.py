@@ -81,8 +81,6 @@ CONFIG = {
         'continue_quality_check_after_budget': False,
         # 后台预查和临近预算上限时的额外候选页数，0 禁止超额预查。
         'quality_check_lookahead': 16,
-        # 可选的离线画质证据文件，仅 full 通过且身份匹配时导入。None 禁用。
-        'quality_evidence_file': None,
         'download_quality': 'standard',
         'existing_image_upgrade': 'off',
         'quality_metadata_check': False,

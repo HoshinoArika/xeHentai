@@ -83,7 +83,7 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 ### 查询、复用及网站等待
 
 - 三项预算分别控制升级尝试页数、升级响应体积和历史页详情探测次数。每一项都可写 Python 的 `None`，命令行可传 `none` 或 `unlimited`。只想探测时将任意升级上限设为 0，查询上限用正数或 None。查询上限为 0 时不为已有页额外获取详情。缺页和损坏修复不计入升级预算。
-- `quality_evidence_file` 默认为 None。只接受可信的本地离线核对记录。使用 full 校验，按 GID、页码、SHA-256、尺寸、格式和字节数匹配。正常任务处理到对应画廊后才写入该画廊的 Manifest。已导入的证据可以独立使用，所有画廊迁移后可移除该配置。导入不补造临时地址，实际升级时仍需访问图片详情取得有效地址。
+- 画质信息直接保存在每个画廊的压缩 Manifest 中。移动画廊时需一起保留它。已有信息足以判断版本偏好时，可直接在本地判断，文件仍按所选级别校验。实际升级需要查询有效的临时下载地址。没有可靠来源信息的页保持未确认，不能仅凭文件名推断画质。
 - 已确认的原图证据继续使用。过时解析器留下的未知结果不沿用复查期限。更改图片偏好后可按本地证据重新判断。临时地址过期会按页刷新一次，不重复扣升级页数。
 - `request_control` 默认开启 `request_rate_limit_enabled` 和 `share_request_rate_limit`。前后台画质网页的请求起始间隔 `quality_request_interval` 默认 1.5 秒。图片传输沿用原并发。关闭主动间隔也会遵守网站明确的等待要求。
 - 临时限制由 `auto_resume_after_site_limit` 控制。默认遵守 Retry-After 或网页等待时长，另加 `site_limit_extra_wait_seconds=30` 秒。没有时长时从 `site_limit_default_wait_seconds=600` 秒开始退避。默认 `site_limit_max_resume_attempts=3`，0 表示停止自动探测。等待时可取消。启用运行目录时在 `site-wait.json` 记录下一次可尝试时间。到期先允许一个请求探测。网站配额、登录和人工验证需另行处理。

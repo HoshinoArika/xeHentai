@@ -34,11 +34,11 @@ def print_summary(log,rows):
                  sum(q['total'] for q in quality), sum(q['states'].get('original',0) for q in quality),
                  sum(q['counts'].get('upgraded',0) for q in quality),sum(q['counts'].get('fallback',0) for q in quality),
                  sum(len(q['issues']) for q in quality))
-        log.info('版本明细：缩放 %d，同尺寸转码 %d，已满足偏好 %d，复用离线记录 %d，延后 %d',
+        log.info('版本明细：缩放 %d，同尺寸转码 %d，已满足偏好 %d，复用画质信息 %d，延后 %d',
                  sum(q['states'].get('resampled',0) for q in quality),
                  sum(q['states'].get('reencoded',0) for q in quality),
                  sum(q['counts'].get('accepted',0) for q in quality),
-                 sum(q['counts'].get('imported',0) for q in quality),
+                 sum(q.get('metadata_reused',0) for q in quality),
                  sum(q['counts'].get('deferred',0) for q in quality))
     problems=[row for row in rows if row.get('status') not in ('passed','partial')]
     log.info('════════════ 本轮需要处理的链接：%d ════════════',len(problems))

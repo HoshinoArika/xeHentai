@@ -272,7 +272,6 @@ class Prechecker:
                         task._local_gallery_html=job.listing_html
                         data,_=read_manifest(job.folder,meta,job.config)
                         pipeline=Pipeline(self.engine,task,log,lambda:self.stop.is_set() or job.promoted)
-                        pipeline.budget.import_verified(data,job.config,log)
                         ids=[int(k) for k,item in data['pages'].items()
                              if k not in job.result['errors'] and selected(task,int(k))
                              and needs_check(item,job.config)]

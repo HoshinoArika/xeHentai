@@ -8,12 +8,10 @@ from threading import Lock, BoundedSemaphore
 from urllib.parse import urljoin, urlsplit
 import hashlib
 import json
-import lzma
 import re
 import shutil
 import time
 
-from . import quality_evidence
 from .site_gate import SiteStopped
 from . import filters, util, quality_policy as policy, quality_upgrade as upgrade
 from .const import ERR_QUOTA_EXCEEDED, RE_IMGHASH, XEH_STATE_FULL_EXIT, TASK_STATE_PAUSED
@@ -42,7 +40,6 @@ class Budget:
         self.path = None
         self.count = self.used = self.checks = 0
         self.check_cap = options['max_quality_checks_per_run']
-        self.inventory = None
         self.bad_pages = 0
         self.quota = False
         self.maximum = options['max_upgrade_images_per_run']
@@ -70,18 +67,6 @@ class Budget:
             self.bad_pages = 0 if ok else self.bad_pages + 1
             if self.bad_pages >= 3:
                 raise SiteStopped('连续无法识别图片页，暂停画质查询，请检查登录或网站提示')
-
-    def import_verified(self, data, options, log):
-        if not options.get('quality_evidence_file'):
-            return 0
-        with self.lock:
-            if self.inventory is None:
-                try:
-                    self.inventory = quality_evidence.load(options['quality_evidence_file'])
-                except (OSError, ValueError, TypeError, KeyError, EOFError, lzma.LZMAError) as exc:
-                    self.inventory = {}
-                    log.warning('离线画质记录不可用，保留已有清单：%s', type(exc).__name__)
-            return quality_evidence.apply(data, options, self.inventory)
 
     def remaining(self):
         if self.quota:
@@ -558,11 +543,6 @@ class Pipeline:
         self.log.info('下载质量 %s | 已有图片 %s | 缩放版 %s | 同尺寸版 %s', self.opts['download_quality'],
                       self.opts['existing_image_upgrade'], self.opts['resampled_image_policy'], self.opts['reencoded_image_policy'])
         try:
-            imported = self.budget.import_verified(self.data, self.opts, self.log)
-            if imported:
-                self.count['imported'] = imported
-                atomic_json(self.folder/MANIFEST, self.data)
-                self.log.info('复用经 full 校验的离线画质记录 %d 页', imported)
             pending = []
             for fid in ids:
                 item = self.data['pages'].get(str(fid))
@@ -686,7 +666,7 @@ class Pipeline:
                 self.issues.setdefault(str(fid), '未确认原图，已保留现有文件')
         self.log.info('同尺寸转码 %d，满足版本偏好 %d，查询 %d，复用证据 %d，延后 %d',
                       states['reencoded'], self.count['accepted'], self.count['queried'],
-                      self.cache_hits + self.count['imported'], self.count['deferred'])
+                      self.cache_hits, self.count['deferred'])
         result = dict(states=states, missing=missing, issues=self.issues, counts=self.count,
                       metadata_reused=self.cache_hits, mode=self.opts['download_quality'],
                       total=len(ids), strict=self.strict, reused=len(ids)-len(missing)-self.count['added']-self.count['upgraded'])

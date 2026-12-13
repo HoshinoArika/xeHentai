@@ -76,8 +76,6 @@ CONFIG = {
         'continue_quality_check_after_budget': False,
         # 后台预查和临近预算上限时的额外候选页数，0 禁止超额预查。
         'quality_check_lookahead': 16,
-        # 可选的离线画质证据文件，仅 full 通过且身份匹配时导入。None 禁用。
-        'quality_evidence_file': None,
         # 全局 standard 普通图，prefer-original 优先原图，original-only 严格原图，prefer-smaller / prefer-larger 按体积选小 / 大。
         'download_quality': 'standard',
         # 已有有效页使用 off（只复用）、smart（有升级证据才请求）或 force（主动尝试未确认页）。
