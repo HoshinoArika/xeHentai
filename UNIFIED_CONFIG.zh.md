@@ -32,7 +32,7 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 
 ## 公开模板与项目默认
 
-`config.example.py` 供首次复制；已有 `config.py` 不被模板覆盖。模板启用原标题补缺/紧凑后缀、240字节和全路径限制、ID保留、6位图片前缀、已有名称检查及迁移、full并行、后台窗口3和成功清理，保存原编码且不打包。它使用临时下载目录及虚构别名，核心数自动、读取线程8、预读取预算512 MiB，不包含使用者的机器或图库信息。
+`config.example.py` 供首次复制；已有 `config.py` 不被模板覆盖。模板启用原标题补缺/紧凑后缀、通用单名 240 字节、SMB 目录 210 字节、完整路径 240 个 UTF-16 编码单元、ID保留、6位图片前缀、已有名称检查及迁移、full并行、后台窗口3和成功清理，保存原编码且不打包。它使用临时下载目录及虚构别名，核心数自动、读取线程8、预读取预算512 MiB，不包含使用者的机器或图库信息。
 
 项目默认仍为原标题 `{title}`、已有名称检查关闭、串行full、后台和成功清理关闭。两套设置区别详见 [使用说明](SAFE_DOWNLOAD.zh.md)。需要更大 RAM 输入预算可自行设 `verification.verify_prefetch_mib=2048`，无需在BAT里补参数。
 
@@ -117,3 +117,16 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 配置新增manifest分组，compression_level/manifest_compression_level默认6，max_decoded_mib/manifest_max_decoded_mib默认64。公开模板和本机配置有中文注释；完整版BAT不新增覆盖值。字段清单、独立读取、旧格式原子迁移及原入口纯元数据维护见 [Manifest格式说明](MANIFEST_FORMAT.zh.md)。
 
 启动自动精简由 `manifest.manifest_auto_compact` 控制，项目默认与公开模板均为 `True`，短别名 `auto_compact` 也可用。直接运行原入口会检查下载目录的已有清单，旧格式迁移、已精简跳过、活动事务延期；只处理元数据。关闭该项不影响正常保存时使用压缩格式。完整版BAT整轮只执行一次，不追加覆盖参数。
+
+## SMB 目录名称
+
+在现有配置文件的 `name_limits` 组内设置。完整版启动脚本沿用同一配置。命令行显式传入的参数优先于配置文件。
+
+| 配置项 | 项目默认 | 示例配置 | 原入口参数 |
+|---|---|---|---|
+| `smb_dir_name_max_utf8_bytes` | `None` | `210` | `--smb-dir-name-max-utf8-bytes 210` |
+| `directory_name_auto_retry` | `True` | `True` | `--directory-name-auto-retry True` |
+
+前者可设为至少 32 的整数或 `None`。UNC 路径和 Windows 映射网络驱动器适用。普通挂载路径未必可识别，可直接调整通用的 `dir_name_max_utf8_bytes`。传 `--smb-dir-name-max-utf8-bytes None` 可让本次运行继承普通目录限制。
+
+名称还要满足普通目录上限、同名 ZIP 临时后缀的 8 字节预留和完整路径限制。图片文件名沿用 `file_name_max_utf8_bytes`。设置 `name_truncate=False` 时超长会报错，程序不擅自截短。开启截短并单独关闭自动重试，仍会执行首次长度控制。详见[命名和恢复](IMAGE_NAMING.zh.md)。

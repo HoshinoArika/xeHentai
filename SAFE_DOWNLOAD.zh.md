@@ -24,7 +24,7 @@ if (-not (Test-Path .\config.py)) { Copy-Item .\config.example.py .\config.py }
 |---|---|---|
 | 下载目录 | 当前目录 | `temp_downloads` |
 | 目录规则 | `{title}`，沿用原版 | `{title_enriched} {compact_meta}` |
-| 长度截断 | 关闭 | 开启，保留 ID；单名/路径限制均为 240 |
+| 长度截断 | 关闭 | 开启，保留 ID，通用限制 240，SMB 单级目录 210 字节 |
 | 图片规则 | 未指定新模式，沿用旧 `-r` 行为 | `id-index-original`，最少 6 位页码 |
 | 已有名称检查 / 允许迁移 | False / True | True / True |
 | 编码 / ZIP | original / False | original / False |
@@ -64,7 +64,7 @@ Manifest 长期保留在每个画廊目录。没有下载器运行历史时仍�
 - `images.image_format='original'` 保留收到的编码，所以 JPG/WEBP/PNG 混合正常；统一转换可选 jpg/png/webp。动画转换有独立保护，不能静默丢帧。
 - `archive.make_archive=False` 不打包；它与原图分辨率、转换编码、文件名是独立设置。
 
-自定义目录以原标题为主，缺少字段才补齐；分类/已知语言/ID/页数优先保留，多作者和 parody 受剩余空间约束，完整内容留在 Manifest。240 是可配置预算，不保证任意根路径或介质都支持；完整路径上限可能进一步缩短名称。详见 [命名和恢复](IMAGE_NAMING.zh.md)。
+自定义目录以原标题为主，缺少字段才补齐；分类/已知语言/ID/页数优先保留，多作者和 parody 受剩余空间约束，完整内容留在 Manifest。示例将 SMB 单级目录限制为 210 个 UTF-8 字节。介质和完整路径可能进一步限制名称。详见 [命名和恢复](IMAGE_NAMING.zh.md)。
 
 ## 校验资源与后台检查
 
