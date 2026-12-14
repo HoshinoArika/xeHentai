@@ -92,10 +92,11 @@ class GateTests(unittest.TestCase):
 
     def test_same_network_ban_then_resume_before_next_html(self):
         bodies = [response(body='Your IP address has been temporarily banned for excessive requests. 4 minutes 12 seconds'),
-                  response(body='recovered')]
+                  response(body="""<img src="fixture" style=""><a></a></div><div>source.jpg ::a::b</div><a onclick="return nl('token')">recovered""")]
         with patch.object(self.req.session,'request',side_effect=bodies) as get:
             result = self.req.request('GET',bodies[0].url,lambda r,*a:r.text,None,None)
-        self.assertEqual(result,'recovered')
+        self.assertEqual(result,bodies[1].text)
+        self.assertTrue(result.endswith('recovered'))
         self.assertEqual(get.call_count,2)
         self.assertEqual(self.now,100282)
         self.assertEqual(self.new_gate().until,0)

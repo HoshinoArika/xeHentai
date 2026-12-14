@@ -48,7 +48,7 @@ CONFIG = {
     # 07 图片处理：original保存下载编码，不转换。
     # 下载质量。保持 images.image_format='original' 可避免二次编码。
     'request_control': {
-        # 网站暂时限制时停止发新请求。间隔只约束画质网页，图片仍按原线程数传输。
+        # 网站暂时限制时停止发新请求。统一调度画廊、画质及图片请求，传输仍可并发。
         'request_rate_limit_enabled': True,
         # 两次画质网页请求开始时间的最小间隔（秒），包含重试和后台查询。
         'quality_request_interval': 1.5,
@@ -68,6 +68,21 @@ CONFIG = {
         'site_limit_default_wait_seconds': 600,
         # 本轮最多自动恢复次数，0 表示不自动恢复。
         'site_limit_max_resume_attempts': 3,
+        # 识别内容异常及重复短文本。关闭启发式判断不会关闭明确的站点等待和文件完整校验。
+        'site_response_validation': True,
+        'site_anomaly_detection': True,       # 统计连续异常，包括服务器故障和连接失败
+        'site_pause_unknown_response': True,  # 未知异常达到阈值时暂停全批
+        'site_anomaly_threshold': 3,          # 触发保护所需异常次数
+        'site_anomaly_window_seconds': 30,    # 累计异常的时间窗口（秒）
+        'site_short_response_bytes': 1024,    # 小型文本辅助判断阈值，不按大小拒绝图片
+        'site_response_fingerprint': True,    # 比对文本特征，不保存原始响应
+        'metadata_request_interval': None,    # 画廊信息请求间隔（秒），None 继承统一间隔
+        'image_request_interval': None,       # 图片请求启动间隔（秒），None 继承，传输仍可并发
+        'background_request_priority': 'low', # low 让前台优先取得许可，normal 按到达顺序
+        'site_wait_persist': True,            # 在运行目录保留等待截止时间，跨启动继续等待
+        'site_resume_validation': True,       # 恢复前严格检查页面结构，异常响应不能解除暂停
+        'site_wait_progress_seconds': 5,      # 终端等待倒计时刷新间隔
+        'site_wait_log_interval_seconds': 60, # 等待心跳写入文件的间隔
     },
 
     'quality': {
@@ -128,7 +143,14 @@ CONFIG = {
     # runtime/runs/ 每轮含前台、后台、脚本日志、报告与失败链接；正在运行的轮次额外保留。
     # console_details=False精简终端，完整诊断仍写文件；回放默认关闭以免旧时间混入末尾。
     # live_download_status=True 在交互终端原地刷新下载状态；False 恢复每约 5 秒打印一行。日志文件始终保留定时记录。
-    'logging': {'live_download_status': True, 'log_console_details': False, 'replay_diagnostics': False, 'log_keep_recent_runs': 10},
+    'logging': {
+        'console_show_traceback': False,      # 在终端输出内部异常的脱敏调用栈
+        'diagnostic_log_enabled': True,       # 独立保存异常类型及脱敏调用栈
+        'diagnostic_response_preview': True,  # 仅允许预定义的响应特征和摘要，不记录网页正文
+        'diagnostic_preview_max_bytes': 1024, # 单次安全摘要的字节上限
+        'network_statistics_enabled': True,   # 保存本轮请求分类、间隔、流量和等待次数
+        'merge_repeated_errors': True,        # 合并同一轮连续同类异常提示
+        'live_download_status': True, 'log_console_details': False, 'replay_diagnostics': False, 'log_keep_recent_runs': 10},
 
     # 11 清理：cleanup_temp_after_success=True，在页面通过full后清理确认归属的暂存/重复副本。
     # .partials是接收暂存，.originals是保留原图；失败/取消时需要恢复的内容不会按垃圾删除。

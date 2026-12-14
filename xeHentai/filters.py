@@ -32,6 +32,7 @@ def login_exhentai(r, suc, fail):
 
 
 def flt_metadata(r, suc, fail):
+    from .errors import PageError
     # input index response
     # add gallery meta if suc; return errorcode if fail
     # TODO: catch re exceptions
@@ -47,15 +48,18 @@ def flt_metadata(r, suc, fail):
         fail(ERR_IP_BANNED)
         return re.findall("The ban expires in (.+)", r.text)[0]
     if r.status_code != 200:
-        raise ValueError('Gallery HTTP status %s; check access or verification' % r.status_code)
+        raise PageError('画廊页面不可用，HTTP %s，请检查访问权限' % r.status_code)
     if not re.search(r'id=["\x27]gn["\x27]', r.text):
-        raise ValueError('Gallery title missing; check login, verification or parser changes')
+        raise PageError('页面缺少画廊标题，请检查登录、网站提示或页面结构')
     meta = {}
     # sample_hash = re.findall('<a href="%s/./([a-f0-9]{10})/\d+\-\d+"><img' % RESTR_SITE, r.text)
     # meta['sample_hash'] = sample_hash
     # meta['resampled'] = {}
     meta['gjname'] = util.htmlescape((re.findall('="gj">(.*?)</h1>', r.text, re.S) or [''])[0])
-    meta['gnname']= util.htmlescape(re.findall('="gn">(.*?)</h1>', r.text)[0])
+    title = re.search(r'id=["\x27]gn["\x27][^>]*>(.*?)</h1>',r.text,re.S)
+    if not title or not re.search(r'Length:</td><td class="gdt2">\d+\s+page',r.text) or not re.search(r'Showing \d+ - \d+ of [\d,]+ images',r.text):
+        raise PageError('画廊结构不完整，缺少标题、页数或索引')
+    meta['gnname'] = util.htmlescape(title[1])
     # don't assign title now, select gj/gn based on cfg['jpn_title']
     # meta['title'] = meta['gjname'] if meta['gjname'] else meta['gnname']
     meta['total'] = int(re.findall(r'Length:</td><td class="gdt2">(\d+)\s+page', r.text)[0])
@@ -240,7 +244,7 @@ def download_file_wrapper(dirpath):
         # the first is original and the last is scaled
         # _FakeReponse will be filtered in flt_quota_check
         if not r.content_length or \
-            p and p[-1] and int(p[-1][1]) != r.content_length:
+            p and p[-1] and r.status_code != 206 and int(p[-1][1]) != r.content_length:
             return fail((ERR_IMAGE_BROKEN, r._real_url, r.url))
         if not hasattr(r, 'iter_content_cb'):
             return fail((ERR_STREAM_NOT_IMPLEMENTED, r._real_url, r.url))
@@ -252,6 +256,9 @@ def download_file_wrapper(dirpath):
             try:
                 for _ in _r.iter_content(chunk_size):
                     length_read += len(_)
+                    if getattr(_r,'_stats_gate',None):
+                        with _r._stats_gate.lock:
+                            _r._stats_gate.stats['downloaded_bytes'] += len(_)
                     _r.iter_content_cb(_)
                     yield _
             except ConnectionError: # read timeout
@@ -261,6 +268,7 @@ def download_file_wrapper(dirpath):
                 fail((ERR_IMAGE_BROKEN, r._real_url, r.url))
                 raise DownloadAbortedException()
             
+            _r._payload_complete = True
         suc((_yield, r._real_url, r.url))
 
     return download_file

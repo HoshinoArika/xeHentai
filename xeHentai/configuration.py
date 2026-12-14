@@ -105,6 +105,16 @@ def validate(values):
         raise ValueError('smb_dir_name_max_utf8_bytes must be None or an integer >= 32')
     from .quality_policy import validate as validate_quality, LIMITS
     validate_quality(values)
+    for key in ('site_anomaly_threshold','site_anomaly_window_seconds','site_short_response_bytes',
+                'site_wait_progress_seconds','site_wait_log_interval_seconds','diagnostic_preview_max_bytes'):
+        if type(values[key]) is not int or values[key]<1:
+            raise ValueError(key+' must be a positive integer')
+    for key in ('image_request_interval','metadata_request_interval'):
+        v=values[key]
+        if v is not None and (type(v) not in (float,int) or not 0 < v < float('inf')):
+            raise ValueError(key+' must be positive seconds or None')
+    if values['background_request_priority'] not in ('low','normal'):
+        raise ValueError('invalid background_request_priority')
     base=defaults()
     for key,default in base.items():
         value=values.get(key,default)

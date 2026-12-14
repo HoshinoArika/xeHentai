@@ -39,6 +39,9 @@ dist/
 
 # Per-run URL diagnostics and optional singular URL list
 failed_urls.txt
+pending_urls.txt
+network_summary.json
+site-wait.json
 url.txt
 debug.htm
 

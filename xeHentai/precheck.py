@@ -168,6 +168,7 @@ class Prechecker:
                     request=self.engine._get_httpreq(util.get_proxy_policy(job.config))
                     from .configuration import resolve
                     selected=resolve(job.config)
+                    request._background=True
                     request.logger=log;request.retry=selected["background_request_retries"];request.timeout=min(job.config['download_timeout'],selected["background_timeout_seconds"])
                     request.session.headers=dict(self.engine.headers)
                     request._exit=lambda unused:self.stop.is_set()

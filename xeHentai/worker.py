@@ -13,6 +13,7 @@ from requests.adapters import HTTPAdapter
 import traceback
 from threading import Thread, RLock
 from . import util
+from .errors import request_kind, SiteStopped, transport_error, diagnostic
 from .const import *
 from .i18n import i18n
 from .proxy import PoolException, LowSpeedException
@@ -83,6 +84,18 @@ class HttpReq(object):
         self.tname = tname
 
     def request(self, method, url, _filter, suc, fail, data=None, stream_cb=None):
+        gate = getattr(self,'site_gate',None)
+        self._site_kind = request_kind(url,stream_cb is not None)
+        self._site_invalid = 0
+        self._site_retry = False
+        self._site_category = None
+        try:
+            return self._request(method,url,_filter,suc,fail,data,stream_cb)
+        finally:
+            if gate:
+                gate.release(self)
+
+    def _request(self,method,url,_filter,suc,fail,data,stream_cb):
         retry = 0
         url_history = [url]
         while retry < self.retry:
@@ -105,31 +118,38 @@ class HttpReq(object):
                     f = self.session.request
                 gate = getattr(self, 'site_gate', None)
                 if gate:
-                    gate.enter(self, getattr(self, '_quality_request', False) and not stream_cb)
+                    gate.enter(self,True)
+                    self._site_retry = True
                 try:
                     r = f(method, url, allow_redirects=False, data=data,
                           timeout=self.timeout, stream=stream_cb is not None)
-                except BaseException:
+                except requests.RequestException as exc:
                     if gate:
-                        gate.complete(self)
+                        diagnostic(gate.opts,'transport',exc,kind=self._site_kind)
+                        if gate.complete(self):
+                            continue
                     raise
             except requests.RequestException as ex:
-                message="%s-%s %s %s: %s" % (i18n.THREAD,self.tname,method,url,ex)
-                if getattr(self, '_quality_request', False):
-                    message='画质请求失败：'+type(ex).__name__
+                message='[网络异常] %s 请求 %d/%d：%s' % (method,retry+1,self.retry,transport_error(ex))
+                message += ' ('+type(ex).__name__+')'
+                detail = message
+                if not gate and self._site_kind=='other' and not urlparse(url).query and not urlparse(url).username:
+                    import re
+                    if re.fullmatch(r'[a-zA-Z ]{1,64}',str(ex)):
+                        detail += ' '+url+' '+str(ex)
                 compact=getattr(self.logger,'compact_warning',None)
                 if compact:
-                    compact(message,console_message='%s-%s %s 请求失败，将重试：%s（完整地址与异常见日志）' %
-                        (i18n.THREAD,self.tname,method,type(ex).__name__))
+                    compact(detail,console_message=message)
                 else:self.logger.warning(message)
                 time.sleep(random.random() + 0.618)
             else:
-                if r.headers.get('content-length'):
+                if str(r.headers.get('content-length','')).isdigit():
                     r.content_length = int(r.headers.get('content-length'))
                 elif not stream_cb:
                     r.content_length = len(r.content)
                 else:
                     r.content_length = 0
+                r._real_url = url_history[0] if stream_cb else url_history[-1]
                 if gate:
                     try:
                         limited = gate.complete(self, r)
@@ -138,10 +158,11 @@ class HttpReq(object):
                             r.close()
                         raise
                     if limited:
+                        self._site_invalid += 1
                         if r.raw is not None:
                             r.close()
                         continue
-                log_url = '<quality>' if getattr(self, '_quality_request', False) else url
+                log_url = '<quality>' if getattr(self, '_quality_request', False) else ('<image>' if stream_cb else url)
                 self.logger.verbose("%s-%s %s %s %d %d" % (i18n.THREAD, self.tname, method, log_url, r.status_code, r.content_length))
                 # if it's a redirect, 3xx
                 if r.status_code > 300 and r.status_code < 400:
@@ -159,12 +180,18 @@ class HttpReq(object):
                 # The shared gate handles temporary bans before dispatch to filters.
                 r.encoding = "utf-8"
                 # r._text_bytes = r.text.encode("utf-8")
-                r._real_url = url_history[0] if stream_cb else url_history[-1]
-
                 r.iter_content_cb = stream_cb
+                r._stats_gate = gate
                 r._xeh_debug_path=getattr(self,"debug_path","debug.htm")
 
-                return _filter(r, suc, fail)
+                if stream_cb and r.status_code == 206 and 'Range' not in self.session.headers:
+                    if r.raw is not None:
+                        r.close()
+                    return _filter(_FakeResponse(url_history[0]),suc,fail)
+                result = _filter(r, suc, fail)
+                if gate and stream_cb and self._site_category == 'image':
+                    gate.release(self,verified=getattr(r,'_payload_complete',False))
+                return result
             retry += 1
         return _filter(_FakeResponse(url_history[0]), suc, fail)
 
@@ -306,6 +333,8 @@ class HttpWorker(Thread, HttpReq):
             self.run_once = True
             try:
                 self.request("GET", url, self.flt, self.f_suc, self.f_fail, stream_cb=_stream_cb)
+            except SiteStopped:
+                break
             except PoolException as ex:
                 self.logger.warning("%s-%s %s" % (i18n.THREAD, self.tname, str(ex)))
                 break
@@ -318,7 +347,8 @@ class HttpWorker(Thread, HttpReq):
                 self.flt(_FakeResponse(url), self.f_suc, self.f_fail)
             except Exception as ex:
                 if isinstance(ex,InterruptedError) and self._exit(self): break
-                self.logger.warning(i18n.THREAD_UNCAUGHT_EXCEPTION % (self.tname, traceback.format_exc()))
+                diagnostic(getattr(getattr(self,'site_gate',None),'opts',{}),'worker',ex)
+                self.logger.warning('[请求异常] %s %s',self.tname,transport_error(ex))
                 self.flt(_FakeResponse(url), self.f_suc, self.f_fail)
         # notify monitor the last time
         self.logger.verbose("t-%s exit" % self.name)
@@ -477,6 +507,11 @@ class Monitor(Thread):
                     break
                 time.sleep(0.1)
                 continue
+            gate = getattr(self.task,'_site_gate',None)
+            if gate and gate.until:
+                last_change = time.time()
+                time.sleep(.25)
+                continue
             intv += 1
             self._check_vote()
             total_speed = 0
@@ -548,7 +583,8 @@ class Monitor(Thread):
                     self.task.mark_cancelled()
                 else:
                     self.task.state = TASK_STATE_FAILED
-                    self.task.log_error(traceback.format_exc())
+                    from .errors import report_internal
+                    report_internal(self.task,exc)
                 self.task.cleanup()
                 return
             if _err:
