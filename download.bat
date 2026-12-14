@@ -19,12 +19,12 @@ REM ============================================================
 REM Configuration
 REM ============================================================
 
-REM 日常设置集中在 config.py：下载/命名/校验/后台/日志保留/临时清理均分类注释。
-REM 本脚本保留完整自检、批量/逐URL、日志颜色、失败汇总与结束流程。
-REM 配置导入后的变量用于显示/流程控制，不是第二份用户配置；请勿在此重新set业务参数。
+REM Edit config.py for download, naming, checks, logging and cleanup.
+REM This launcher handles self-tests, batch and single-URL runs, colors and results.
+REM Imported variables are for display and control flow. Do not override user settings here.
 set "CONFIG_FILE=%~dp0config.py"
 
-REM 启动解释器仅用于读取配置；优先项目venv，否则使用py解析现有Python。
+REM Use the project venv or ask py for the installed Python executable.
 set "PYTHON=%~dp0.venv\Scripts\python.exe"
 if not exist "%PYTHON%" for /f "delims=" %%P in ('py -c "import sys; print(sys.executable)" 2^>nul') do set "PYTHON=%%P"
 set "XEH=%~dp0xeH.py"
@@ -39,7 +39,7 @@ if not exist "%XEH%" (
     exit /b 1
 )
 
-REM 由原入口读取配置并为整个URL列表创建一轮运行记录；此处不执行配置生成的命令。
+REM Load one settings snapshot for all URLs. The bridge contains data only.
 set "CONFIG_BRIDGE=%~dp0.xeh-launcher-%RANDOM%-%RANDOM%.env"
 "%PYTHON%" -u "%XEH%" --config "%CONFIG_FILE%" --prepare-launcher "%CONFIG_BRIDGE%"
 if errorlevel 1 (
@@ -442,8 +442,8 @@ if exist "%DEBUG_HTML%" (
 REM ============================================================
 REM Run xeHentai Source
 REM ============================================================
-REM 业务设置只从本轮 config.py 快照读取；这里不再重新传路径、后台开关或日志配置。
-REM 单URL模式由快照配置识别，并在Python侧排除整批URL文件、关闭不支持的后台预检查。
+REM Use this run's config.py snapshot for paths, background checks and logging.
+REM In single-URL mode Python skips the URL list and disables background checks.
 >>"%SCRIPT_LOG%" echo ----- xeHentai Task Log -----
 
 "%PYTHON%" -u "%XEH%" ^
@@ -663,7 +663,7 @@ REM Return failure to callers when any gallery failed.
 set "FINAL_EXIT=0"
 if "%FATAL_ERROR%"=="1" set "FINAL_EXIT=1"
 if not "%FAILED_COUNT%"=="0" set "FINAL_EXIT=1"
-REM 整个URL列表结束后关闭本轮记录并保留最近配置数量的历史，不触碰画廊数据。
+REM Close the run and rotate only program history, leaving galleries untouched.
 if defined RUN_DIR "%PYTHON%" -u "%XEH%" --finish-launcher "%RUN_DIR%" --run-exit-code %FINAL_EXIT%
 echo ============================================================
 echo Press any key to exit.

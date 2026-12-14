@@ -139,11 +139,11 @@ def glype_proxy(addr, trace_proxy):
     g_session = {"s":""}
     def handle(session, g_session = g_session):
         import urllib
-        argname = re.findall('[&\?]([a-zA-Z\._]+)=[^\d]*', addr)[0]
-        bval = re.findall('[&\?]b=(\d*)', addr)
+        argname = re.findall(r'[&\?]([a-zA-Z\._]+)=[^\d]*', addr)[0]
+        bval = re.findall(r'[&\?]b=(\d*)', addr)
         bval = bval[0] if bval else '4'
-        server, inst_loc, script = re.findall('(https*://[^/]+)/(.*?)([^/]+\.php)', addr)[0]
-        urlre = re.compile('/%s%s\?u=([^&"\']+)&[^"\']+' % (inst_loc, script))
+        server, inst_loc, script = re.findall(r'(https*://[^/]+)/(.*?)([^/]+\.php)', addr)[0]
+        urlre = re.compile('/%s%s\\?u=([^&"\']+)&[^"\']+' % (inst_loc, script))
         def mkurl(url):
             return "%s/%s%s?%s=%s&b=%s&f=norefer" % (
                 server, inst_loc, script, argname,
@@ -183,7 +183,7 @@ def glype_proxy(addr, trace_proxy):
             if rt.headers.get('set-cookie'):
                 coo = util.parse_cookie(rt.headers.get('set-cookie').replace(",", ";"))
                 for k in list(coo.keys()):
-                    _ = re.findall('c\[[^]]+\]\[[^]]+\]\[([^]]+)\]', k)
+                    _ = re.findall(r'c\[[^]]+\]\[[^]]+\]\[([^]]+)\]', k)
                     if _:
                         coo[_[0]] = coo[k]
                 rt.headers['set-cookie'] = util.make_cookie(coo)

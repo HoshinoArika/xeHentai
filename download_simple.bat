@@ -1,5 +1,5 @@
 @echo off
-REM 简版参考；主启动脚本仍是完整版 download.bat。所有参数统一在 config.py。
+REM Reference only. Use download.bat for full startup and config.py for settings.
 setlocal
 cd /d "%~dp0"
 chcp 65001 >nul

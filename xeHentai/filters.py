@@ -58,19 +58,19 @@ def flt_metadata(r, suc, fail):
     meta['gnname']= util.htmlescape(re.findall('="gn">(.*?)</h1>', r.text)[0])
     # don't assign title now, select gj/gn based on cfg['jpn_title']
     # meta['title'] = meta['gjname'] if meta['gjname'] else meta['gnname']
-    meta['total'] = int(re.findall('Length:</td><td class="gdt2">(\d+)\s+page', r.text)[0])
+    meta['total'] = int(re.findall(r'Length:</td><td class="gdt2">(\d+)\s+page', r.text)[0])
     meta['finished'] = 0
     from .naming import parse_page_metadata
     meta.update(parse_page_metadata(r.text))
 
     # TODO: parse cookie to calc thumbnail_cnt (tr_2, ts_m)
-    _ = re.findall("Showing (\d+) \- (\d+) of ([\d,]+) images", r.text)[0]
+    _ = re.findall(r"Showing (\d+) \- (\d+) of ([\d,]+) images", r.text)[0]
     meta['thumbnail_cnt'] = int(_[1]) - int(_[0]) + 1
 
     # check multi page viewer status in order to call proper flt_pageurl
     # TODO: remove <img alt="\d+" once e-hentai is updated to align with exhentai
     mpv_urls = re.findall(
-            '<a href="(%s/mpv/(\d+)/[a-f0-9]{10})/#page\d+">(?:<div|<img alt="\d+") title="Page' % RESTR_SITE,
+            r'<a href="(%s/mpv/(\d+)/[a-f0-9]{10})/#page\d+">(?:<div|<img alt="\d+") title="Page' % RESTR_SITE,
             r.text)
     if mpv_urls:
         meta['use_multipage_viewer'] = True
@@ -117,7 +117,7 @@ def flt_pageurl(r, suc, fail):
     # input gallery response
     # add per image urls if suc; finish task if fail
     picpage = re.findall(
-        '<a href="(%s/./[a-f0-9]{10}/\d+\-\d+)">(?:<div>)?(?:<div|<img alt="\d+") title="Page' % RESTR_SITE,
+        r'<a href="(%s/./[a-f0-9]{10}/\d+\-\d+)">(?:<div>)?(?:<div|<img alt="\d+") title="Page' % RESTR_SITE,
         r.text)
     if not picpage:
         try:
@@ -133,7 +133,7 @@ def flt_pageurl_mpv(r, suc, fail):
     # input mpv gallaery response
     # add per image urls if suc; finish task if fail
     # construct single page gallery view
-    imagelist = re.findall("imagelist\s=\s([^;]+)", r.text)
+    imagelist = re.findall(r"imagelist\s=\s([^;]+)", r.text)
     if not imagelist:
         fail(ERR_NO_PAGEURL_FOUND)
     try:
@@ -185,7 +185,7 @@ def flt_imgurl_wrapper(ori):
         while True:
             _ = re.findall('src="([^"]+keystamp[^"]+)"', r.text)
             if not _:
-                _ = re.findall('src="([^"]+)"\s+style="', r.text)
+                _ = re.findall(r'src="([^"]+)"\s+style="', r.text)
             if not _:
                 break
             picurl = util.htmlescape(_[0])
@@ -199,19 +199,19 @@ def flt_imgurl_wrapper(ori):
                 _ = re.findall('n=(.+)', picurl)
                 if _:
                     filename = _[0]
-            _ = re.findall('.*?\.([a-zA-Z]+)', filename)
+            _ = re.findall(r'.*?\.([a-zA-Z]+)', filename)
             if not _:
                 break
             fmt = _[0]
             # http://exhentai.org/fullimg.php?gid=577354&page=2&key=af594b7cf3
-            _ = re.findall('.+/(\d+)-(\d*)', r._real_url)
+            _ = re.findall(r'.+/(\d+)-(\d*)', r._real_url)
             if not _:
                 break
             index = _[0]
             if ori:
                 from .quality_policy import describe
                 fullurl = describe(r.text, r._real_url, picurl, filename, *index).full or picurl
-            _ = re.findall("return nl\('([a-zA-Z\d\-]+)'\)", r.text)
+            _ = re.findall(r"return nl\('([a-zA-Z\d\-]+)'\)", r.text)
             if not _:
                 break
             js_nl = _[0]
