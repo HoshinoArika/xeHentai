@@ -159,6 +159,8 @@ class Page:
     preview_format: str = ''
     fetched: float = field(default_factory=time.monotonic)
 
+    reload_url: str = field(default='', repr=False, compare=False)
+
     def source_kind(self):
         if self.digest:
             return 'o'

@@ -12,7 +12,10 @@ import re
 import time
 
 from .site_gate import SiteStopped
-from .errors import PageError, diagnostic, transport_error
+import requests
+from dataclasses import dataclass, replace
+from .proxy import PoolException
+from .errors import PageError, TransferFailure, diagnostic, transport_error, transport_kind
 from . import filters, util, quality_policy as policy, quality_upgrade as upgrade
 from .const import ERR_QUOTA_EXCEEDED, RE_IMGHASH, XEH_STATE_FULL_EXIT, TASK_STATE_PAUSED, TASK_STATE_WAITING
 from .integrity import MANIFEST, atomic_json, local_path
@@ -34,6 +37,21 @@ class Expired(Unavailable):
 
 class Limit(Unavailable):
     pass
+
+
+@dataclass
+class Attempt:
+    attempt: int = 0
+    refreshes: int = 0
+    refresh: bool = False
+    fallback: bool = False
+    reserved: bool = False
+    reason: str = ''
+
+
+@dataclass
+class Retry:
+    delay: float
 
 
 class Budget:
@@ -178,6 +196,8 @@ class Pipeline:
         self.sources = {}
         self.cache_hits = 0
         self.transfers = {}
+        self.attempts = {}
+        self.delayed = {}
         self.copies = []
         self.inflight = set()
         self.started_jobs = self.finished_jobs = 0
@@ -208,6 +228,11 @@ class Pipeline:
         req.session.headers = dict(self.engine.headers)
         req.logger = self.log
         req._quality_request = True
+        # There is already an explicit budget here. Prevent urllib3 from
+        # silently retrying a site request inside a single gate admission.
+        from urllib3.util.retry import Retry as AdapterRetry
+        for adapter in req.session.adapters.values():
+            adapter.max_retries = AdapterRetry(0, read=False)
         req._background = self.stop is not None
         req._exit = lambda unused: self.cancelled()
         if self.stop is not None:
@@ -218,9 +243,13 @@ class Pipeline:
             if binary:
                 req.timeout = self.opts['download_timeout']
         try:
-            with self.budget.slots:
+            while not self.budget.slots.acquire(timeout=.2):
+                self.check()
+            try:
                 self.check()
                 yield req
+            finally:
+                self.budget.slots.release()
         finally:
             req.session.close()
 
@@ -296,7 +325,12 @@ class Pipeline:
                 self.engine.site_gate.stopped = True
                 raise SiteStopped('请先在浏览器确认登录或完成站点验证')
             def ready(result):
-                found.append(policy.describe(response.text, url, result[0], result[2], self.task.gid, fid))
+                page = policy.describe(response.text, url, result[0], result[2], self.task.gid, fid)
+                # The parser builds nl= from the validated detail page. Avoid
+                # accumulating previous reload parameters across refreshes.
+                base = urlsplit(url)
+                reload_url = base._replace(query=urlsplit(result[1]).query.split('&')[-1],fragment='').geturl()
+                found.append(replace(page,reload_url=reload_url))
             def invalid(code):
                 self.budget.observe_page(False)
                 fail(code)
@@ -348,6 +382,8 @@ class Pipeline:
     def _activity(self):
         if self.engine.site_gate.until:
             return '等待', '站点等待'
+        if self.delayed and not self.transfers:
+            return '等待', '等待局部重试'
         if self.transfers:
             active = Counter(self.actions[fid] for fid in self.transfers.values())
             return next(iter(active)), ' / '.join('%s %d' % pair for pair in active.items()) + ' 待完成'
@@ -382,7 +418,9 @@ class Pipeline:
         if self.started_jobs:
             text += ' | 下载处理 %d/%d | 近5秒 %s/s | 平均 %s/s' % (
                 self.finished_jobs, self.started_jobs, util.human_size(recent), util.human_size(avg))
-            if self.transfers and idle is not None and idle >= 2:
+            if (self.transfers and not self.engine.site_gate.until and
+                    self.engine.site_gate.network_until <= self.engine.site_gate.now() and
+                    idle is not None and idle >= 2):
                 text += ' | 已%d秒未收数据' % idle
         elapsed = max(.001, now-self.clock_start)
         gate = self.engine.site_gate
@@ -415,6 +453,15 @@ class Pipeline:
             live_text += ' | %.2f页/s' % (completed/elapsed)
             if remaining is not None:
                 live_text += ' | 约剩 ' + duration(remaining)
+        if not gate.until and gate.network_until > gate.now():
+            message = ' | 网络等待 %d秒' % max(1,gate.network_until-gate.now())
+            live_text += message
+            text += message
+        if self.delayed or self.count['retries'] or self.count['refreshes']:
+            detail = ' | 重试 %d | 刷新 %d | 局部等待 %d' % (
+                self.count['retries'], self.count['refreshes']+sum(a.refreshes for a in self.attempts.values()), len(self.delayed))
+            live_text += detail
+            text += detail
         if self.opts['request_rate_limit_enabled']:
             live_text += ' | 间隔 %.2fs' % gate.interval
         if self.stop is None:
@@ -508,8 +555,8 @@ class Pipeline:
             self.check()
             self.meter.add(len(data))
             slow.check(len(data))
-            if 0 < slow.calc(full=True) < self.opts['low_speed_threshold'] * 1024:
-                raise Unavailable('连接速度过低')
+            if slow.too_slow(self.opts['low_speed_threshold'] * 1024,self.opts):
+                raise TransferFailure('low_speed','持续低速，已超过观察时间')
             received += len(data)
             sha1.update(data)
 
@@ -517,19 +564,48 @@ class Pipeline:
             with raw.open('ab' if partial.offset else 'xb') as stream:
                 self.touched.add(fid)
                 try:
+                    slow.reset()
                     for chunk in result[0]():
+                        started = time.monotonic()
                         stream.write(chunk)
                         partial.hash.update(chunk)
+                        slow.exclude(time.monotonic()-started)
                 except BaseException:
                     stream.flush()
                     if partial.checkpoint():
                         self.touched.discard(fid)
+                    else:
+                        self.engine.site_gate.add('discarded_transfer_bytes',stream.tell())
                     raise
             partial.marker.unlink(missing_ok=True)
+
+        proof = []
+        def evidence():
+            self.check()
+            if not received:
+                raise Unavailable('图片为空')
+            is_full = url == page.full
+            by_hash = page.digest and page.digest == sha1.hexdigest()
+            if (is_full or by_hash) and page.exact_bytes and received != page.exact_bytes:
+                raise Unavailable('原图字节数不符')
+            if is_full and page.preview_hash == sha1.hexdigest() and page.source_kind() in ('r','e'):
+                raise Unavailable('原图端点返回了展示图内容')
+            if is_full and page.digest and not by_hash:
+                raise Unavailable('原图与源文件哈希不符')
+            if is_full or by_hash:
+                return page.evidence('o', 'hash' if by_hash else 'endpoint')
+            choice = page.choice(self.opts, existing)
+            if existing or (not self.preview_allowed and choice != 'preview'):
+                raise Unavailable('无法确认为原图')
+            if page.preview_hash and (sha1.hexdigest()!=page.preview_hash or received != page.preview_bytes):
+                raise Unavailable('展示图与网页哈希不符')
+            return page.evidence(page.source_kind(), cache=bool(page.full))
 
         def receive(response, suc, fail):
             nonlocal received
             try:
+                if response.status_code == 600:
+                    raise Unavailable('未获得有效图片响应，请检查连接及重定向')
                 if response.status_code == 509 or '/509.gif' in response.url:
                     self.failed(ERR_QUOTA_EXCEEDED)
                 if response.status_code in (403,410) and url == page.full:
@@ -544,7 +620,9 @@ class Pipeline:
                     self.budget.reserve(amount=response.content_length)
                 partial.accept(response)
                 if partial.offset:
-                    self.log.info('[断点续传] 第 %d 页，从 %d 字节继续，完整大小 %d',fid,partial.offset,partial.total)
+                    self.engine.site_gate.add('resumed_transfers')
+                    self.engine.site_gate.add('resumed_bytes',partial.offset)
+                    self.log.activity('续传','[断点续传] 第 %d 页，从 %d 字节继续，完整大小 %d',fid,partial.offset,partial.total)
                     with raw.open('rb') as prior:
                         for data in iter(lambda:prior.read(1048576),b''):
                             self.check()
@@ -559,32 +637,25 @@ class Pipeline:
                     raise Unavailable('图片内容哈希不符')
                 if url == page.full and (final == page.preview or re.search(r'[/&?;]xres=\d+', final)):
                     raise Unavailable('原图重定向到了普通版本')
+                proof.append(evidence())
+                if self.engine.site_gate.probe == id(req):
+                    # A recovery probe must validate the payload before releasing peers.
+                    from .integrity import inspect_image
+                    inspect_image(raw)
             finally:
                 if getattr(response, 'raw', None) is not None:
                     response.close()
 
         with self.request(binary=True) as req:
+            req._page = fid
+            req._retrying_transfer = self.attempts[fid].attempt > 1 and not self.attempts[fid].fallback
+            req._rendition = 'original' if page.digest or url==page.full else 'display'
             partial.prepare(req.session.headers)
             req.request('GET', url, receive, save, self.failed, stream_cb=block)
         self.check()
-        if not received:
-            raise Unavailable('图片为空')
-        is_full = url == page.full
-        by_hash = page.digest and page.digest == sha1.hexdigest()
-        if (is_full or by_hash) and page.exact_bytes and received != page.exact_bytes:
-            raise Unavailable('原图字节数不符')
-        if is_full and page.preview_hash == sha1.hexdigest() and page.source_kind() in ('r','e'):
-            raise Unavailable('原图端点返回了展示图内容')
-        if is_full and page.digest and not by_hash:
-            raise Unavailable('原图与源文件哈希不符')
-        if is_full or by_hash:
-            return page.evidence('o', 'hash' if by_hash else 'endpoint')
-        choice = page.choice(self.opts, existing)
-        if existing or (not self.preview_allowed and choice != 'preview'):
-            raise Unavailable('无法确认为原图')
-        if page.preview_hash and (sha1.hexdigest()!=page.preview_hash or received != page.preview_bytes):
-            raise Unavailable('展示图与网页哈希不符')
-        return page.evidence(page.source_kind(), cache=bool(page.full))
+        if not proof:
+            raise Unavailable('未收到完整图片')
+        return proof[0]
 
     def _download_urls(self, page, existing):
         urls = []
@@ -599,47 +670,100 @@ class Pipeline:
             urls.append(page.preview)
         return urls
 
-    def download(self, fid, refreshed=False):
-        page = self.plans[fid]
+    def refresh(self, fid, page, state, existing):
+        self.check()
+        state.refreshes += 1
+        self.engine.site_gate.add('address_refreshes')
+        self.log.activity('刷新', '[刷新地址] 第 %d 页 · %s · 第 %d 次', fid, state.reason, state.refreshes)
+        url = page.reload_url or self.listing([fid]).get(fid)
+        replacement = self.describe(fid, url)
+        if existing:
+            old = self.data['pages'][str(fid)]
+            if (not replacement.full and not replacement.digest
+                    or replacement.choice(self.opts, True, old.get('bytes')) != 'original'
+                    or replacement.dimensions != page.dimensions):
+                raise Unavailable('刷新后原图信息变化，保留已有文件')
+        if page.digest and replacement.digest != page.digest:
+            raise Unavailable('刷新后文件身份已变化，等待重新核对')
+        self.engine.site_gate.add('refresh_successes')
+        self.plans[fid] = replacement
+        return replacement
+
+    def download(self, fid, state):
+        """Run one attempt. The coordinator owns any delayed retry, not this thread."""
+        self.check()
+        opts = self.opts
         existing = str(fid) in self.data['pages']
-        if existing and not refreshed:
+        page = self.plans[fid]
+        if existing and not state.reserved:
             self.budget.reserve(page=True)
+            state.reserved = True
+        can_refresh = (opts['refresh_image_url_on_failure'] and
+                       state.refreshes < opts['max_image_url_refreshes'])
+        stale = time.monotonic()-page.fetched >= opts['background_metadata_ttl_seconds']
+        if can_refresh and (state.refresh or (stale and not state.attempt)):
+            if not state.refresh:
+                state.reason = '排队期间地址已过期'
+            page = self.refresh(fid, page, state, existing)
+            can_refresh = state.refreshes < opts['max_image_url_refreshes']
+            state.refresh = False
         urls = self._download_urls(page, existing)
-        reason = '没有可验证的原图链接或未登录'
-        for url in urls:
-            for attempt in range(self.engine.cfg['worker_request_retries']):
-                self.check()
-                try:
-                    return self.transfer(fid, page, url, existing)
-                except (InterruptedError, SiteStopped):
-                    raise
-                except Expired:
-                    if refreshed:
-                        reason = '刷新后原图仍不可用'
-                        break
-                    self.log.warning('原图地址失效，按页刷新一次 #%d',fid)
-                    replacement = self.describe(fid, self.listing([fid]).get(fid))
-                    if existing:
-                        if (not replacement.full and not replacement.digest
-                                or replacement.choice(self.opts,True) != 'original'
-                                or replacement.dimensions != page.dimensions):
-                            raise Unavailable('原图信息已变化，保留当前文件')
-                    self.plans[fid] = replacement
-                    return self.download(fid, refreshed=True)
-                except Limit:
-                    if not existing and url == page.full and self.preview_allowed and self.opts['original_quota_policy'] != 'stop':
-                        break
-                    raise
-                except Exception as exc:
-                    if isinstance(exc,OSError) and (exc.errno or getattr(exc,'winerror',None)):
-                        raise
-                    reason = str(exc) if isinstance(exc, Unavailable) else transport_error(exc)
-                    diagnostic(self.opts,'image_transfer',exc,gid=str(self.task.gid),page=fid,attempt=attempt+1)
-                    self.log.warning('下载图片 #%d 第%d次请求出错：%s', fid, attempt+1, reason)
-                    if fid in self.touched:
-                        upgrade.scratch(self.folder, fid).unlink(missing_ok=True)
-                        self.touched.discard(fid)
-        raise Unavailable(reason)
+        if not urls:
+            raise Unavailable('没有可验证的原图链接或未登录')
+        url = page.preview if state.fallback else urls[0]
+        if state.fallback and (existing or self.strict or not self.preview_allowed):
+            raise Unavailable('不允许降级已有图片')
+        limit = opts['worker_request_retries']
+        state.attempt += 1
+        try:
+            return self.transfer(fid, page, url, existing)
+        except (InterruptedError, SiteStopped):
+            raise
+        except Limit:
+            if existing or len(urls)<2 or state.fallback or opts['original_quota_policy']=='stop':
+                raise
+            state.fallback = True
+            return Retry(0)
+        except Expired:
+            if not can_refresh or state.fallback:
+                if not existing and not state.fallback and len(urls)>1:
+                    state.fallback = True
+                    return Retry(0)
+                raise Unavailable('原图临时地址仍不可用')
+            # A rejected endpoint delivered no image body. Charge the bounded
+            # refresh, preserving all previous failed transfer attempts.
+            state.attempt -= 1
+            state.refresh = True
+            state.reason = '网站临时地址失效'
+            return Retry(0)
+        except Exception as exc:
+            if isinstance(exc,OSError) and (exc.errno or getattr(exc,'winerror',None)):
+                raise
+            reason = str(exc) if isinstance(exc,Unavailable) else transport_error(exc)
+            if fid in self.touched:
+                upgrade.scratch(self.folder,fid).unlink(missing_ok=True)
+                self.touched.discard(fid)
+            if not isinstance(exc,(requests.RequestException,TransferFailure,Unavailable,ValueError,PoolException)):
+                diagnostic(opts,'image_transfer',exc,gid=str(self.task.gid),page=fid,attempt=state.attempt)
+                raise
+            if not isinstance(exc,TransferFailure) or not getattr(exc,'recorded',False):
+                diagnostic(self.engine.cfg,'image_transfer',exc,gid=str(self.task.gid),page=fid,attempt=state.attempt)
+            state.reason = reason
+            state.refresh = (can_refresh and state.attempt >= 2 and not state.fallback
+                             and transport_kind(exc) not in ('tls','proxy','dns'))
+            if state.attempt >= limit:
+                if state.fallback or len(urls)<2 or existing:
+                    raise Unavailable('%s，已尝试 %d 次，刷新 %d 次' %
+                                      (reason,state.attempt,state.refreshes)) from exc
+                # One optional display transfer only for missing/repair pages.
+                state.fallback = True
+                state.refresh = False
+            delay = min(opts['network_retry_max_wait_seconds'],
+                        opts['network_retry_wait_seconds'] * 2**min(10,state.attempt-1))
+            action = '缺页回退展示图' if state.fallback else ('刷新地址并重试' if state.refresh else '局部重试')
+            self.log.warning('[网络重试] 下载图片 #%d 出错 · %s · %d/%d · %d 秒后%s',
+                             fid,reason,state.attempt,limit,delay,action)
+            return Retry(delay)
 
     def plan(self, fid, page):
         old = self.data['pages'].get(str(fid))
@@ -834,22 +958,42 @@ class Pipeline:
 
     def _drain(self, block=False):
         """Only this coordinator validates files, changes mappings and commits."""
+        for fid, due in list(self.delayed.items()):
+            self.check()
+            if due <= time.monotonic():
+                del self.delayed[fid]
+                self.transfers[self.pool.submit(self.download, fid, self.attempts[fid])] = fid
         if not self.transfers:
+            if block and self.delayed:
+                time.sleep(min(.2,max(0,min(self.delayed.values())-time.monotonic())))
+                self.progress('等待重试')
             return
-        ready, _ = wait(self.transfers, timeout=.5 if block else 0, return_when=FIRST_COMPLETED)
+        ready, _ = wait(self.transfers, timeout=.25 if block else 0, return_when=FIRST_COMPLETED)
         for future in ready:
             self.check()
             fid = self.transfers.pop(future)
             page = self.plans[fid]
-            self.finished_jobs += 1
             try:
                 evidence = future.result()
+                if isinstance(evidence, Retry):
+                    self.delayed[fid] = time.monotonic()+evidence.delay
+                    self.count['retries'] += int(bool(evidence.delay))
+                    continue
             except (InterruptedError, SiteStopped,OSError):
                 raise
             except Exception as exc:
-                self.issue(fid, str(exc) if isinstance(exc, Unavailable) else type(exc).__name__)
+                reason = str(exc) if isinstance(exc, (Unavailable,TransferFailure)) else type(exc).__name__
+                self.issues[str(fid)] = reason
+                existing = str(fid) in self.data['pages']
+                report = self.log.warning if existing else self.log.error
+                report('[%s失败] 第 %d 页 · %s · %s',self.actions[fid],fid,reason,
+                       '保留已有图片' if existing else '待补齐')
             else:
                 self.accept(fid, evidence)
+                if self.attempts[fid].attempt>1 and str(fid) not in self.issues:
+                    self.log.activity('恢复','[网络恢复] 第 %d 页已接收并通过校验',fid)
+            self.count['refreshes'] += self.attempts.pop(fid).refreshes
+            self.finished_jobs += 1
             if page.digest:
                 self.inflight.discard(page.digest)
             del self.plans[fid]
@@ -866,7 +1010,8 @@ class Pipeline:
             self.inflight.add(page.digest)
         self.actions[fid] = self._action(fid)
         self._explain(fid,page)
-        self.transfers[self.pool.submit(self.download, fid)] = fid
+        self.attempts[fid] = Attempt()
+        self.transfers[self.pool.submit(self.download, fid, self.attempts[fid])] = fid
         self.started_jobs += 1
         if self.started_jobs == 1:
             self.progress('画质检查', True)
@@ -884,7 +1029,7 @@ class Pipeline:
                 if fid in self.plans:
                     self._schedule(fid)
                 self._drain()
-                while len(self.transfers) >= self.queue_limit:
+                while len(self.transfers)+len(self.delayed) >= self.queue_limit:
                     self.check()
                     self._drain(True)
                 if dirty and time.monotonic()-last > 5:
@@ -897,7 +1042,7 @@ class Pipeline:
                 atomic_json(self.folder/MANIFEST, self.data)
 
     def finish_transfers(self):
-        while self.transfers:
+        while self.transfers or self.delayed:
             self.check()
             self._drain(True)
         for fid in self.copies:

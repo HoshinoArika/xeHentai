@@ -87,7 +87,7 @@ class QualityTests(unittest.TestCase):
             r._content = html.encode()
             return r
         if '/s/' in url:
-            n = int(url.rsplit('-',1)[1])
+            n = int(url.partition('?')[0].rsplit('-',1)[1])  # nl= on page reload
             mode = self.mode.get(n, 'endpoint')
             img = 'https://images.example.test/keystamp/xres=1280/%d'%n
             if mode=='hash':
