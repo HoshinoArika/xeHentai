@@ -33,7 +33,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
         self.assertNotIn('is not recognized as an internal or external command', output)
         self.assertNotIn('不是内部或外部命令', output)
 
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -94,8 +94,12 @@ def request(self,method,url,**kw):
     r=requests.Response();r.status_code=200;r.url=url;r.encoding='utf-8'
     meta=re.fullmatch(r'https://exhentai.org/g/([01])/abcdef1234/+(?:\\?p=0)?',url)
     if meta:
+        if SITE_PAUSE:
+            with Path(TRACE).open('a') as f:f.write(meta[1]+'\\n')
+            r._content=b'x'*243
+            return r
         gid=meta[1]
-        if gid=='1' and HANDOFF_DELAY:time.sleep(12)
+        if gid=='1' and HANDOFF_DELAY:time.sleep(19)
         html='<h1 id="gn">fixture'+gid+'</h1><h1 id="gj">fixture'+gid+'</h1><td>Length:</td><td class="gdt2">6 pages</td>Showing 1 - 6 of 6 images'
         for n in range(1,7):html+='<a href="https://exhentai.org/s/%010x/%s-%d"><img alt="%d" title="Page %d">'%(n,gid,n,n,n)
         r._content=html.encode();return r
@@ -158,6 +162,12 @@ def jobs(self,*args,**kw):
     global bg_cancelled
     result=real_jobs(self,*args,**kw)
     if self.background and os.environ.get('XEH_LOG_BG_CANCEL')=='1' and not bg_cancelled:
+        # The shared request clock may now deliver gallery 1 first. Inject
+        # only at the intended boundary, after gallery 0 has five valid pages.
+        deadline=time.monotonic()+10
+        while not any(str(getattr(t,'gid',''))=='0' and len(t._flist_done)>=5 for t in list(CORE._all_tasks.values())):
+            if time.monotonic()>deadline:raise RuntimeError('foreground did not reach cancellation boundary')
+            time.sleep(.01)
         bg_cancelled=True;event('background_cancel_after_chunk','1');_thread.interrupt_main();deadline=time.monotonic()+8
         while not self._cancel.is_set():
             if time.monotonic()>deadline:raise RuntimeError('CLI failed to cancel background check')
@@ -186,7 +196,7 @@ if CLEANUP_WARNING:
         return result
     gallery_cleanup.clean=clean
 AUDIT_HTTP_BLOCKED=True
-'''.replace('QUALITY_MODE',repr(quality)).replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
+'''.replace('SITE_PAUSE',repr(site_pause)).replace('QUALITY_MODE',repr(quality)).replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
@@ -201,6 +211,11 @@ AUDIT_HTTP_BLOCKED=True
                 cleanup=dict(cleanup_temp_after_success=True),
                 launcher=dict(batch_reuse=reuse),
                 advanced=dict(runtime_enabled=True,sequential_galleries=True,auto_update='off'))
+            if site_pause:
+                profile['request_control']=dict(auto_resume_after_site_limit=False,quality_request_interval=.02)
+                profile['background_precheck']['background_precheck_enabled']=False
+                urls=urls[:2]
+                url_file.write_text(''.join(u+'\n' for u in urls),encoding='utf8')
             if quality:
                 profile['quality']=dict(download_quality='prefer-original',existing_image_upgrade='smart',
                                         quality_metadata_check=True,background_quality_check=True,
@@ -234,13 +249,33 @@ AUDIT_HTTP_BLOCKED=True
             run=latest_run()
             full=(run/'launcher.log').read_text(encoding='utf-8')
             background_path=custom_background if custom_config else run/'background_precheck.log'
+            if site_pause:
+                self.assertEqual(result.returncode,3,console[-2000:])
+                self.assertEqual((local/'image_requests.txt').read_text().splitlines(),['0']*3)
+                self.assertEqual((run/'pending_urls.txt').read_text().splitlines(),urls)
+                self.assertEqual((run/'failed_urls.txt').read_text().strip(),'')
+                self.assertEqual(json.loads((run/'run.json').read_text())['status'],'paused')
+                self.assertIn('[全局暂停]',full)
+                self.assertNotIn('Traceback',full)
+                self.assertNotIn('Gallery title missing',full)
+                stats=json.loads((run/'network_summary.json').read_text())
+                self.assertEqual((stats['pause_count'],stats['invalid_errors']),(1,3))
+                if reuse:
+                    batch=json.loads((run/'batch_result.json').read_text())
+                    self.assertEqual((batch['successful'],batch['pending'],batch['failed']),(0,2,0))
+                    self.assertEqual([r['status'] for r in batch['outcomes']],['paused','deferred'])
+                if os.environ.get('XEH_TEST_LOG_ARTIFACT_DIR'):
+                    shutil.copytree(run,Path(os.environ['XEH_TEST_LOG_ARTIFACT_DIR'])/label,dirs_exist_ok=True)
+                return
             first_requests=[]
             if cancel or cancel_background or cancel_commit:
                 first_requests=(local/'image_requests.txt').read_text().splitlines() if (local/'image_requests.txt').exists() else []
                 self.assertEqual(result.returncode,1,console[-3000:])
                 first_batch=json.loads((run/'batch_result.json').read_text(encoding='utf-8'))
-                self.assertTrue(first_batch['interrupted']);self.assertTrue(first_batch['cancelled_by_user'])
-                self.assertEqual(first_batch['failed'],3)
+                self.assertTrue(first_batch['interrupted'],full[-1800:]+(background_path.read_text(encoding='utf8')[-700:] if background_path.exists() else ''));self.assertTrue(first_batch['cancelled_by_user'])
+                self.assertEqual(first_batch['failed']+first_batch['pending'],3)
+                self.assertGreaterEqual(first_batch['pending'],2)
+                self.assertEqual((run/'pending_urls.txt').read_text().splitlines(),first_batch['pending_urls'])
                 self.assertNotIn('[DOWNLOAD 2/3]',console if not native_tty else full)
                 self.assertNotIn('Traceback',console if not native_tty else full)
                 cancelled_console=console
@@ -404,6 +439,11 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
+
+    def test_site_pause_full_and_legacy(self):
+        for reuse in (True,False):
+            with self.subTest(reuse=reuse),tempfile.TemporaryDirectory() as parent:
+                self.run_case(Path(parent),reuse=reuse,site_pause=True,label='pause_'+str(reuse))
 
     def test_full_batch_quality_upgrade_reason(self):
         with tempfile.TemporaryDirectory() as parent:
