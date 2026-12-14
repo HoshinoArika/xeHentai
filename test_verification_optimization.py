@@ -212,7 +212,8 @@ class OptimizationTests(unittest.TestCase):
         _write_batch_result(core,SimpleNamespace(batch_result_file=str(target)),True)
         data=json.loads(target.read_text(encoding='utf-8'))
         self.assertTrue(data['interrupted']);self.assertEqual(data['successful'],1)
-        self.assertEqual(data['failed_urls'],['unfinished'])
+        self.assertEqual(data['failed_urls'],[])
+        self.assertEqual(data['pending_urls'],['unfinished'])
 
     def test_live_log_mirror_matches_primary_and_closes_cleanly(self):
         import io

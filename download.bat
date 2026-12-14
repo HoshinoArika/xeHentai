@@ -54,6 +54,8 @@ del /q "%CONFIG_BRIDGE%" >nul 2>&1
 set "URL_COUNT=0"
 set "CURRENT_INDEX=0"
 set "FAILED_COUNT=0"
+set "PENDING_COUNT=0"
+set "STOP_BATCH="
 set "FATAL_ERROR=0"
 
 
@@ -344,7 +346,12 @@ if /i "%BATCH_REUSE%"=="True" (
 )
 
 for /f "usebackq delims= eol=#" %%U in ("%URL_FILE%") do (
-    call :DOWNLOAD_ONE "%%U"
+    if defined STOP_BATCH (
+        >>"%RUN_DIR%\pending_urls.txt" echo %%U
+        set /a PENDING_COUNT+=1
+    ) else (
+        call :DOWNLOAD_ONE "%%U"
+    )
 )
 
 
@@ -354,7 +361,7 @@ REM ============================================================
 
 :SUMMARY
 
-set /a SUCCESS_COUNT=URL_COUNT-FAILED_COUNT
+set /a SUCCESS_COUNT=URL_COUNT-FAILED_COUNT-PENDING_COUNT
 
 echo.
 echo ============================================================
@@ -366,6 +373,7 @@ echo Total:
 echo   %URL_COUNT%
 echo.
 
+if not "%PENDING_COUNT%"=="0" echo Pending: %PENDING_COUNT% ^(see pending_urls.txt^)
 echo Successful:
 echo   %SUCCESS_COUNT%
 echo.
@@ -452,6 +460,13 @@ REM In single-URL mode Python skips the URL list and disables background checks.
 
 set "XEH_EXIT=%ERRORLEVEL%"
 set "TASK_FAILED=0"
+if "%XEH_EXIT%"=="3" set "STOP_BATCH=3"
+if "%XEH_EXIT%"=="130" set "STOP_BATCH=130"
+if defined STOP_BATCH (
+    if not exist "%FAILED_FILE%" type nul >"%FAILED_FILE%"
+    set /a PENDING_COUNT+=1
+    exit /b
+)
 
 REM Startup errors (for example argument parsing) can occur before the logger opens.
 if not "%XEH_EXIT%"=="0" if not exist "%RUN_LOG%" (
@@ -573,11 +588,16 @@ echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress f
 set "XEH_EXIT=%ERRORLEVEL%"
 set "FAILED_COUNT=%URL_COUNT%"
 if exist "%BATCH_RESULT_FILE%" (
-    "%PYTHON%" -c "import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); Path(sys.argv[2]).write_text(''.join(u+'\n' for u in d['failed_urls']),encoding='utf-8'); print(d['failed'])" "%BATCH_RESULT_FILE%" "%FAILED_FILE%" >"%RUN_LOG%.counts"
+    "%PYTHON%" -c "import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); Path(sys.argv[2]).write_text(''.join(u+'\n' for u in d['failed_urls']),encoding='utf-8'); print(d['failed'],d.get('pending',0))" "%BATCH_RESULT_FILE%" "%FAILED_FILE%" >"%RUN_LOG%.counts"
     if errorlevel 1 (
         call :FATAL "Cannot read batch result; consult terminal and task log"
     ) else (
-        set /p FAILED_COUNT=<"%RUN_LOG%.counts"
+        for /f "usebackq tokens=1,2" %%A in ("%RUN_LOG%.counts") do (
+            set "FAILED_COUNT=%%A"
+            set "PENDING_COUNT=%%B"
+        )
+        if "%XEH_EXIT%"=="3" set "STOP_BATCH=3"
+        if "%XEH_EXIT%"=="130" set "STOP_BATCH=130"
     )
     del /q "%RUN_LOG%.counts" >nul 2>&1
 ) else (
@@ -585,7 +605,7 @@ if exist "%BATCH_RESULT_FILE%" (
     >>"%SCRIPT_LOG%" echo [ERROR] Batch result missing. ExitCode=%XEH_EXIT%
     "%PYTHON%" -c "import sys; from pathlib import Path; p=Path(sys.argv[1]); Path(sys.argv[2]).write_text(''.join(u.strip()+'\n' for u in p.read_text(encoding='utf-8-sig').splitlines() if u.strip() and not u.lstrip().startswith('#')),encoding='utf-8')" "%URL_FILE%" "%FAILED_FILE%"
 )
-if not "%XEH_EXIT%"=="0" if "%FAILED_COUNT%"=="0" call :FATAL "Downloader returned a nonzero exit code"
+if not defined STOP_BATCH if not "%XEH_EXIT%"=="0" if "%FAILED_COUNT%"=="0" call :FATAL "Downloader returned a nonzero exit code"
 REM Native launcher context already appended each record live; do not duplicate the batch log.
 >>"%SCRIPT_LOG%" echo [BATCH] Completed. ExitCode=%XEH_EXIT% Failed=%FAILED_COUNT%
 if not "%FAILED_COUNT%"=="0" (
@@ -635,6 +655,9 @@ echo.
 if "%FATAL_ERROR%"=="1" (
     echo Result:
     echo   STOPPED BECAUSE OF AN ERROR
+) else if defined STOP_BATCH (
+    echo Result:
+    echo   PAUSED - rerun to resume. Pending list: "%RUN_DIR%\pending_urls.txt"
 ) else if not "%FAILED_COUNT%"=="0" (
     echo Result:
     echo   FINISHED WITH FAILED TASKS
@@ -663,6 +686,8 @@ REM Return failure to callers when any gallery failed.
 set "FINAL_EXIT=0"
 if "%FATAL_ERROR%"=="1" set "FINAL_EXIT=1"
 if not "%FAILED_COUNT%"=="0" set "FINAL_EXIT=1"
+if defined STOP_BATCH set "FINAL_EXIT=1"
+if "%STOP_BATCH%"=="3" set "FINAL_EXIT=3"
 REM Close the run and rotate only program history, leaving galleries untouched.
 if defined RUN_DIR "%PYTHON%" -u "%XEH%" --finish-launcher "%RUN_DIR%" --run-exit-code %FINAL_EXIT%
 echo ============================================================

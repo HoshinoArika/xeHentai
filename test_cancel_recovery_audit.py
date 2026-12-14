@@ -162,7 +162,8 @@ class CancelRecoveryAuditTests(unittest.TestCase):
         _write_task_outcome(engine,options,True)
         row=json.loads((self.root/'check_report.json').read_text())[0]
         self.assertEqual(row['status'],'interrupted');self.assertIn('checked_at',row)
-        self.assertEqual((self.root/'failed_urls.txt').read_text().strip(),task.url)
+        self.assertEqual((self.root/'failed_urls.txt').read_text().strip(),'')
+        self.assertEqual((self.root/'pending_urls.txt').read_text().strip(),task.url)
         batch=json.loads((self.root/'batch.json').read_text(encoding='utf-8'));self.assertTrue(batch['cancelled_by_user'])
         engine._user_cancelled=False;_write_task_outcome(engine,options,True)
         self.assertEqual(json.loads((self.root/'check_report.json').read_text())[0]['status'],'failed')

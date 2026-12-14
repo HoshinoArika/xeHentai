@@ -7,7 +7,6 @@ from __future__ import absolute_import
 import os
 import time
 import argparse
-import traceback
 from threading import Thread, Event
 from .i18n import i18n
 from .core import xeHentai
@@ -194,10 +193,12 @@ def _write_batch_result(xeH,opt,interrupted):
     from pathlib import Path
     from .integrity import atomic_json
     tasks=list(xeH._all_tasks.values())
-    failed=[task.url for task in tasks if task.state!=TASK_STATE_FINISHED]
     from .outcomes import task_rows
     outcomes=task_rows(xeH,vars(opt),interrupted)
-    atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed),failed=len(failed),
+    failed=[row['url'] for row in outcomes if row['status']=='failed']
+    pending=[row['url'] for row in outcomes if row['status'] in ('paused','deferred','not-started','interrupted')]
+    atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed)-len(pending),failed=len(failed),
+        paused=bool(getattr(xeH,'_pause_reason','')),pending=len(pending),pending_urls=pending,
         failed_urls=failed,interrupted=interrupted,cancelled_by_user=getattr(xeH,'_user_cancelled',False),
         pool_creations=xeH._verification_runtime.created,outcomes=outcomes))
 
@@ -219,10 +220,23 @@ def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
             quality=getattr(t,'_quality_result',None),
             errors=getattr(t,'_verification',{}).get('errors',{}),
             source_errors=getattr(t,'_verification',{}).get('source_errors',{})) for t in failed]
+        for task,row in zip(failed,rows):
+            if getattr(task,'_pending_status',None):
+                row.update(status=task._pending_status,error=task._last_error)
         if rows:write_report(opt.dir,rows,merge=True,options=vars(opt))
     from .run_history import failed_path
     with failed_path(opt.dir,vars(opt)).open('w',encoding='utf-8') as stream:
-        stream.write(''.join(t.url+'\n' for t in failed))
+        stream.write(''.join(t.url+'\n' for t in failed if not getattr(t,'_pending_status',None)
+                             and (not interrupted or t.state==TASK_STATE_FAILED)))
+    from .outcomes import task_rows
+    from .run_history import report_root
+    pending = [r['url'] for r in task_rows(xeH,vars(opt),interrupted)
+               if r['status'] in ('paused','deferred','interrupted','not-started') or
+               (r['status']=='warning' and (r.get('quality') or {}).get('issues'))]
+    if pending or getattr(opt,'run_directory',None):
+        mode = 'a' if getattr(opt,'launcher_joined',False) and not getattr(opt,'batch_reuse',True) else 'w'
+        with (report_root(opt.dir,vars(opt))/'pending_urls.txt').open(mode,encoding='utf8') as stream:
+            stream.writelines(url+'\n' for url in pending)
     _write_batch_result(xeH,opt,interrupted)
     if show_summary and getattr(xeH,'logger',None) is not None and not getattr(opt,'launcher_joined',False):
         from .outcomes import task_rows,print_summary
@@ -265,11 +279,14 @@ def _run_tasks(xeH, opt):
             sys.exit(1 if failed else 0)
         xeH._term_threads()
     except Exception as ex:
-        log.error(i18n.XEH_CRITICAL_ERROR % traceback.format_exc())
+        from .errors import diagnostic
+        frames=diagnostic(vars(opt),'batch',ex)
+        log.error('批次异常 %s，请检查运行目录和诊断日志%s',type(ex).__name__,
+                  '\n'+frames if getattr(opt,'console_show_traceback',False) and frames else '')
         xeH._term_threads()
     else:
         failed = _write_task_outcome(xeH,opt,False)
-        sys.exit(1 if failed else 0)
+        sys.exit(3 if getattr(xeH,'_pause_reason','') else (1 if failed else 0))
     # Keep the output lock until the task loop and workers have actually stopped.
     # Repeated Ctrl+C must not bypass cleanup or release the directory early.
     while True:
@@ -282,9 +299,9 @@ def _run_tasks(xeH, opt):
         except KeyboardInterrupt:
             xeH._user_cancelled=True
             xeH._term_threads()
-    _write_task_outcome(xeH,opt,True)
-    # this is mandatory for ctrl+c kill
-    sys.exit(130)
+    cancelled = bool(getattr(xeH,'_user_cancelled',False))
+    _write_task_outcome(xeH,opt,cancelled)
+    sys.exit(130 if cancelled else 1)
 
 ''' -ro --redirect-norm   是否应用在线代理到已解析到的非原图，默认不启用
     -f  --force           即使超出配额也下载，默认为否

@@ -28,6 +28,7 @@ else:
     from Queue import Queue, Empty
 
 from . import configuration as config_loader
+from .errors import PageError, SiteStopped, report_internal, diagnostic
 
 class xeHentai(object):
     def __init__(self, configuration=None):
@@ -47,6 +48,8 @@ class xeHentai(object):
         self.cfg = config_loader.load()[0] if configuration is None else config_loader.resolve(configuration)
         from .site_gate import SiteGate
         self.site_gate = SiteGate(self.cfg)
+        self.site_gate.logger = self.logger
+        self._pause_reason = ''
         self.proxy = None
         self.cookies = {"nw": "1"}
         self.headers = {
@@ -210,6 +213,7 @@ class xeHentai(object):
     def _do_task(self, task_guid):
         task = self._all_tasks[task_guid]
         task._verification_runtime=self._verification_runtime
+        task._site_gate=self.site_gate
         from .quality import active, Pipeline
         if active(task.config):
             task._quality = Pipeline(self, task, task.logger)
@@ -295,8 +299,10 @@ class xeHentai(object):
                     task.failcode = ERR_CONNECTION_ERROR
                     task.log_error('Proxy unavailable; task stopped safely for resume: %s' % str(ex))
                     break
+                except (InterruptedError,SiteStopped,PageError):
+                    raise
                 except Exception as ex:
-                    task.log_error(traceback.format_exc())
+                    report_internal(task,ex)
                     task.state = TASK_STATE_FAILED
                     break
                 if task.failcode in (ERR_ONLY_VISIBLE_EXH, ERR_GALLERY_REMOVED, ERR_GALLERY_UNAVAILABLE) and self.has_login and \
@@ -444,6 +450,18 @@ class xeHentai(object):
             else:
                 task.state += 1
 
+    def _pause_batch(self, reason):
+        self._pause_reason = reason
+        self.site_gate.reason = reason
+        self.site_gate.stopped = True
+        self.logger.warning('[批次暂停] %s。已提交的页面保留，重新运行原入口恢复。',reason)
+        for item in self._all_tasks.values():
+            if item.state in (TASK_STATE_FINISHED,TASK_STATE_FAILED):
+                continue
+            item._pending_status = 'paused' if hasattr(item,'_foreground_started') else 'deferred'
+            item._last_error = reason
+        self._term_threads()
+
     def _task_loop(self):
         if self.cfg.get('background_precheck_enabled') and len(self._all_tasks)>1:
             if self.cfg.get('verify_images',True):
@@ -455,6 +473,9 @@ class xeHentai(object):
         task_guid = None
         cnt = 0
         while not self._exit:
+            if self.site_gate.stopped:
+                self._pause_batch(self.site_gate.reason or '网站响应异常')
+                break
             # get a new task
             if cnt == 10:
                 self.save_session()
@@ -502,7 +523,16 @@ class xeHentai(object):
                             continue
                         if self._prechecker:self._prechecker.schedule_after(task)
                         self._do_task(task_guid)
-                    except InterruptedError:
+                    except SiteStopped as exc:
+                        if not self._user_cancelled:
+                            self._pause_batch(str(exc))
+                        task.cleanup()
+                        break
+                    except PageError as exc:
+                        task.state = TASK_STATE_FAILED
+                        task.log_error(str(exc))
+                        task.cleanup()
+                    except InterruptedError as exc:
                         if task.state == TASK_STATE_PAUSED:
                             task.cleanup()
                             continue
@@ -510,11 +540,20 @@ class xeHentai(object):
                             task.mark_cancelled()
                         else:
                             task.state = TASK_STATE_FAILED
-                            task.log_error(traceback.format_exc())
+                            diagnostic(self.cfg,'unexpected_interruption',exc)
+                            task.log_error('意外 I/O 中断 (unexpected I/O interruption)，请检查存储和运行记录')
                         task.cleanup()
-                    except Exception:
+                    except OSError as exc:
+                        diagnostic(self.cfg,'storage',exc,errno=exc.errno,winerror=getattr(exc,'winerror',None))
+                        if exc.errno in (28,30,5) or getattr(exc,'winerror',None) in (53,59,64,67,112,121,1231):
+                            self._pause_batch('下载存储不可用或空间不足，请检查原路径后恢复')
+                        else:
+                            task.state = TASK_STATE_FAILED
+                            task.log_error('文件操作失败，系统错误码 %s' % (getattr(exc,'winerror',None) or exc.errno))
+                        task.cleanup()
+                    except Exception as exc:
                         task.state = TASK_STATE_FAILED
-                        task.log_error(traceback.format_exc())
+                        report_internal(task,exc)
                         task.cleanup()
         self._cleanup()
 
@@ -563,6 +602,11 @@ class xeHentai(object):
                 pass
             self.rpc.join()
         self._verification_runtime.close()
+        self.logger.clear_download(self.site_gate)
+        try:
+            self.site_gate.write_stats()
+        except (OSError,ValueError):
+            self.logger.warning('本轮网络统计保存失败')
         if self.site_gate.next:
             self.site_gate.save_batch()
         # save it again in case we miss something

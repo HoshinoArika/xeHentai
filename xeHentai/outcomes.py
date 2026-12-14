@@ -24,6 +24,8 @@ def task_rows(engine,options,interrupted=False):
         cleanup=verification.get('cleanup',row.get('cleanup',{}));naming=verification.get('image_naming',{})
         if task.state==TASK_STATE_FINISHED and (cleanup.get('status') in ('warning','deferred') or naming.get('unmapped')):
             row.update(status='warning',error='图片已验证；清理/命名仍需处理',cleanup=cleanup)
+        if getattr(task,'_pending_status',None):
+            row.update(status=task._pending_status,error=task._last_error)
         rows.append(row)
     return rows
 
@@ -42,8 +44,13 @@ def print_summary(log,rows):
                  sum(q['counts'].get('deferred',0) for q in quality))
     problems=[row for row in rows if row.get('status') not in ('passed','partial')]
     log.info('════════════ 本轮需要处理的链接：%d ════════════',len(problems))
+    deferred = [r for r in problems if r.get('status')=='deferred']
+    if deferred:
+        log.warning('[暂缓] %d 个后续任务未执行，详见 pending_urls.txt',len(deferred))
+        problems = [r for r in problems if r.get('status')!='deferred']
+        if not problems:return
     if not problems:log.info('本轮任务无未解决的失败或警告。');return
-    labels={'failed':'失败','interrupted':'需恢复','not-started':'未执行','warning':'需处理','unmapped':'映射不明'}
+    labels={'paused':'暂停','deferred':'暂缓','failed':'失败','interrupted':'需恢复','not-started':'未执行','warning':'需处理','unmapped':'映射不明'}
     for index,row in enumerate(problems,1):
         status=row.get('status','failed');emit=log.error if status=='failed' else log.warning
         emit('[%d/%d %s] GID:%s | %s',index,len(problems),labels.get(status,status),row.get('gid',''),row.get('title') or '未取得作品标题')

@@ -133,7 +133,7 @@ class Run:
         if self.joined:
             if self.handle:self.handle.__exit__(None,None,None);self.handle=None
             return
-        self.meta.update(status='cancelled' if code==130 else ('completed' if code==0 else 'failed'),
+        self.meta.update(status='cancelled' if code==130 else ('paused' if code==3 else ('completed' if code==0 else 'failed')),
                          exit_code=code,ended_at=datetime.now(timezone.utc).isoformat())
         atomic_json(self.path/'run.json',self.meta)
         _clean_work_safely(self.path,self.meta)
@@ -215,7 +215,7 @@ def finish_launcher(options, directory, code):
         atomic_json(path/'outcome_summary.json',dict(rows=rows,problems=[row for row in rows if row.get('status') not in ('passed','partial')]))
         print_summary(summary,rows)
     finally:summary.cleanup()
-    meta.update(status='cancelled' if code==130 else ('completed' if code==0 else 'failed'),exit_code=code,ended_at=datetime.now(timezone.utc).isoformat())
+    meta.update(status='cancelled' if code==130 else ('paused' if code==3 else ('completed' if code==0 else 'failed')),exit_code=code,ended_at=datetime.now(timezone.utc).isoformat())
     atomic_json(path/'run.json',meta)
     _clean_work_safely(path,meta)
     prune(options)
