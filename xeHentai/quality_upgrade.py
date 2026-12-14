@@ -25,7 +25,7 @@ def verified(path, digest, session):
     return info
 
 
-def recover(folder, data, session):
+def recover(folder, data, session, *, restarting=True):
     marker = _flat(folder, JOURNAL)
     if not marker.exists():
         return
@@ -91,6 +91,19 @@ def recover(folder, data, session):
     if backup and not entry['keep'] and backup.exists():
         verified(backup, prior['sha256'], session)
         backup.unlink()
+    if restarting:
+        # During a normal commit the pipeline removes its own marker. On replay
+        # remove only a sidecar cryptographically tied to this transaction.
+        resume = scratch(folder,fid,'resume')
+        if resume.is_file() and resume.stat().st_size<=8192:
+            try:
+                saved=json.loads(resume.read_text('utf8'))
+            except ValueError:
+                saved=None
+            if (isinstance(saved,dict) and saved.get('version')==1 and saved.get('complete')
+                    and isinstance(saved.get('identity'),list) and saved['identity'][:2]==[entry['gid'],fid]
+                    and saved.get('sha256')==item.get('original_sha256') and resume.stat().st_nlink==1):
+                resume.unlink()
     marker.unlink()
 
 
@@ -142,5 +155,5 @@ def commit(task, fid, name, evidence, session):
         item.update(original=filename, original_retention='same-as-final', conversion={'target':'original'})
     atomic_json(marker, dict(version=1, gid=str(task.gid), page=fid, prior=prior, item=item,
                              keep=opts['keep_previous_image'], converted=converted))
-    recover(folder, data, session)
+    recover(folder, data, session, restarting=False)
     return True

@@ -291,6 +291,8 @@ def scan(task):
         task.logger.info('本地完整性：%d/%d 页有效，选定范围缺失或未通过校验 %d 页，画质另行检查。' %
                          (len(good), data['total'], data['total'] - task.meta['finished']))
         task._quality.execute(session)
+        if getattr(task,'_batch_repair',None):
+            return
     else:
         task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
                          (len(good), data['total'], data['total'] - task.meta['finished']))
@@ -512,6 +514,28 @@ def _finish(task):
     return []
 
 
+def progress_rows(tasks, status, options):
+    """Persist a safe per-run snapshot before another gallery can start."""
+    if not options.get('run_directory') or not options.get('verify_images'):
+        return
+    from datetime import datetime,timezone
+    rows=[]
+    for task in tasks:
+        data=getattr(task,'_verification',{})
+        quality=getattr(task,'_quality_result',None)
+        row=dict(gid=str(getattr(task,'gid','')),url=task.url,status=status,
+                 input_url=getattr(task,'input_url',task.url),title=getattr(task,'_display_title',''),
+                 checked_at=datetime.now(timezone.utc).isoformat(),
+                 total=task.meta.get('total',data.get('total')), valid=getattr(task,'_last_verified_count',None),
+                 images_complete=bool(getattr(task,'_current_images_complete',False)),
+                 phase=getattr(task,'_last_log_phase',None),quality=quality)
+        if status in ('failed','paused','interrupted'):
+            row['error']=getattr(task,'_last_error','任务中断，重新运行可恢复')
+        rows.append(row)
+    if rows:
+        write_report(options['dir'],rows,merge=True,options=options)
+
+
 def write_report(root, results, merge=False, options=None):
     """Serialize existing results only. This function never opens an image."""
     import html
@@ -524,7 +548,7 @@ def write_report(root, results, merge=False, options=None):
             try:
                 previous = json.loads((root / 'check_report.json').read_text(encoding='utf-8'))
                 if not isinstance(previous, list): previous = []
-                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped','interrupted')]
+                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped','interrupted','pending','running','paused','deferred','not-started')]
             except (OSError, ValueError): previous = []
             keys = {str(row.get('gid') or row.get('url') or row.get('path')) for row in results}
             results = [row for row in previous if str(row.get('gid') or row.get('url') or row.get('path')) not in keys] + results

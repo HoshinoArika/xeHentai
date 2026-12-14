@@ -337,6 +337,9 @@ class xeHentai(object):
                 # scan by our own, should not be here currently
                 # start backup thread
                 task.scan_downloaded()
+                if getattr(task,'_batch_repair',None):
+                    self.tasks.put(task_guid)
+                    return
                 if task.state == TASK_STATE_FINISHED:
                     if task.config['make_archive']:
                         task.make_archive()
@@ -464,6 +467,7 @@ class xeHentai(object):
         self._term_threads()
 
     def _task_loop(self):
+        self._dispatch_batch_repairs = True
         if self.cfg.get('background_precheck_enabled') and len(self._all_tasks)>1:
             if self.cfg.get('verify_images',True):
                 from .precheck import Prechecker
@@ -511,11 +515,24 @@ class xeHentai(object):
                         position=list(self._all_tasks).index(task_guid)+1
                         self.logger.gallery_heading(position,len(self._all_tasks),task.url)
                     task._foreground_started=__import__('time').perf_counter()
-                    task.log_stage('metadata','1/4 读取画廊信息')
+                    repair=getattr(task,'_batch_repair',None)
+                    if repair:
+                        task.log_stage('download','批次末尾补救未完成页面')
+                    else:
+                        task.log_stage('metadata','1/4 读取画廊信息')
                     task.logger.info('%s | URL: %s',i18n.TASK_START % task_guid,task.url)
                     self.save_session()
                     cnt = 0
+                    from .verification import progress_rows
                     try:
+                        progress_rows([task],'running',self.cfg)
+                        if repair:
+                            repair.resume_batch()
+                            task.state = TASK_STATE_FINISHED
+                            if task.config['make_archive']:
+                                task.make_archive()
+                            task.cleanup()
+                            continue
                         if self._prechecker:self._prechecker.take(task)
                         if task.state==TASK_STATE_PAUSED:
                             for name in ('_prepared_metadata','_prepared_failure'):
@@ -556,6 +573,18 @@ class xeHentai(object):
                         task.state = TASK_STATE_FAILED
                         report_internal(task,exc)
                         task.cleanup()
+                    finally:
+                        status = getattr(task,'_pending_status',None)
+                        if task.state==TASK_STATE_FAILED:
+                            status='failed'
+                        elif getattr(task,'_batch_repair',None):
+                            status='pending'
+                        if status:
+                            try:
+                                progress_rows([task],status,self.cfg)
+                            except OSError as exc:
+                                diagnostic(self.cfg,'progress_report',exc)
+                                self.logger.warning('本轮报告暂时无法写入，任务状态保留在日志中')
         self._cleanup()
 
     def _request_soft_exit(self):
