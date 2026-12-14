@@ -54,7 +54,7 @@ def _owned(path, root):
     if path.is_symlink() or (hasattr(path,'is_junction') and path.is_junction()) or path.resolve().parent!=root.resolve() or not RUN_NAME.fullmatch(path.name):return False
     try:
         meta=json.loads((path/'run.json').read_text(encoding='utf-8'))
-        return isinstance(meta,dict) and meta.get('format')==FORMAT and meta.get('status') in ('running','completed','failed','cancelled','aborted','retiring')
+        return isinstance(meta,dict) and meta.get('format')==FORMAT and meta.get('status') in ('running','completed','failed','cancelled','aborted','retiring','paused')
     except (OSError,ValueError):return False
 
 
@@ -72,6 +72,22 @@ def prune(options):
                     if meta['status']=='running':
                         if _alive(meta):continue
                         meta.update(status='aborted',ended_at=datetime.now(timezone.utc).isoformat())
+                        report=path/'check_report.json'
+                        if report.is_file() and not report.is_symlink():
+                            try:
+                                rows=json.loads(report.read_text('utf8'))
+                                if isinstance(rows,list) and all(isinstance(r,dict) for r in rows):
+                                    for row in rows:
+                                        if row.get('status')=='running':
+                                            row.update(status='interrupted',error='上次进程未正常结束，重新运行可恢复')
+                                    atomic_json(report,rows)
+                                    import html
+                                    view=path/'check_report.html'
+                                    if not view.is_symlink():
+                                        view.write_text('<meta charset="utf-8"><pre>'+html.escape(
+                                            json.dumps(rows,ensure_ascii=False,indent=2))+'</pre>',encoding='utf8')
+                            except ValueError:
+                                warnings.append('上轮中断报告无法解析，保留原件')
                         atomic_json(path/'run.json',meta)
                     _clean_work_safely(path,meta)
             except (RuntimeError,OSError):continue

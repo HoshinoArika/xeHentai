@@ -42,6 +42,12 @@ def print_summary(log,rows):
                  sum(q['counts'].get('accepted',0) for q in quality),
                  sum(q.get('metadata_reused',0) for q in quality),
                  sum(q['counts'].get('deferred',0) for q in quality))
+    if rows:
+        from collections import Counter
+        totals=Counter(r.get('status') for r in rows)
+        log.info('本轮共 %d 个画廊 · 通过 %d · 部分范围 %d · 警告 %d · 失败 %d · 暂停或未完成 %d',
+                 len(rows),totals['passed'],totals['partial'],totals['warning'],totals['failed'],
+                 sum(n for k,n in totals.items() if k not in ('passed','partial','warning','failed')))
     problems=[row for row in rows if row.get('status') not in ('passed','partial')]
     log.info('════════════ 本轮需要处理的链接：%d ════════════',len(problems))
     deferred = [r for r in problems if r.get('status')=='deferred']

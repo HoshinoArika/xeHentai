@@ -254,6 +254,8 @@ def _run_tasks(xeH, opt):
             if getattr(opt,'batch_progress',False):log.stage('批次准备：检查链接并建立任务队列')
             for u in opt.urls:
                 xeH.add_task(u.strip())
+            from .verification import progress_rows
+            progress_rows(xeH._all_tasks.values(),'pending',vars(opt))
             if getattr(opt,'batch_progress',False):log.stage('批次执行')
             # Thread(target = lambda:(time.sleep(0.618), setattr(xeH, "_exit", XEH_STATE_SOFT_EXIT))).start()
         task_done=Event()
