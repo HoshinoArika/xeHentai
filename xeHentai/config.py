@@ -21,7 +21,16 @@ CONFIG = {
      'ignored_errors': []},
 
     # 03 网络
-    'network': {'proxy': [],
+    'network': {
+        # 下载地址失效或持续传输失败时，允许通过网站提供的详情页刷新地址。不会绕过站点等待。
+        'refresh_image_url_on_failure': True,
+        # 每页每轮主动刷新地址的上限，0 禁用。刷新不会重新计算已用的传输次数。
+        'max_image_url_refreshes': 1,
+        # 接收图片时持续低于 low_speed_threshold 的观察秒数，不含排队和本地写入时间。
+        'low_speed_grace_seconds': 30,
+        # 图片仍在持续接收有效数据时允许低速传完。无数据时仍受读取超时约束。
+        'keep_progressing_downloads': True,
+        'proxy': [],
      'proxy_image': True,
      'proxy_image_only': False,
      'request_retries': 10,
@@ -53,6 +62,17 @@ CONFIG = {
 
     # 07 图片处理
     'request_control': {
+        # 单独统计图片连接故障，避免个别图片超时拖慢网页。明确站点限制始终对全批生效。
+        'separate_image_network_errors': True,
+        # 普通网络故障的首次重试等待秒数，后续按失败次数递增，不影响站点要求的等待时间。
+        'network_retry_wait_seconds': 5,
+        # 普通网络故障退避的最长秒数，不得低于首次等待时间。不会缩短网站明确要求的等待。
+        'network_retry_max_wait_seconds': 60,
+        # 启用自适应限速时，成功且稳定的请求可逐步降低额外退避，仍遵守最短间隔。
+        'adaptive_rate_recovery_enabled': True,
+        # 自适应退避的稳定观察时长（秒）。需要有效成功响应，空闲或收到响应头不算成功。
+        'adaptive_recovery_window_seconds': 60,
+
         # 网站暂时限制时停止发新请求。统一调度画廊、画质及图片请求，传输仍可并发。
         'request_rate_limit_enabled': True,
         # 两次画质网页请求开始时间的最小间隔（秒），包含重试和后台查询。
@@ -142,6 +162,11 @@ CONFIG = {
 
     # 10 日志与近期报告
     'logging': {
+        # 在网络报告中按本轮匿名服务编号统计请求和故障，不记录主机名称、签名地址或登录信息。
+        'network_host_statistics': True,
+        # 记录脱敏的请求阶段、耗时及失败分类。关闭后仍保留原有错误诊断和简要统计。
+        'network_stage_diagnostics': True,
+
         'console_show_traceback': False,      # 在终端输出内部异常的脱敏调用栈
         'diagnostic_log_enabled': True,       # 独立保存异常类型及脱敏调用栈
         'diagnostic_response_preview': True,  # 仅允许预定义的响应特征和摘要，不记录网页正文

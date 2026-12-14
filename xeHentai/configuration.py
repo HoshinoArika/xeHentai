@@ -115,6 +115,14 @@ def validate(values):
             raise ValueError(key+' must be positive seconds or None')
     if values['background_request_priority'] not in ('low','normal'):
         raise ValueError('invalid background_request_priority')
+    for key in ('network_retry_wait_seconds', 'network_retry_max_wait_seconds',
+                'low_speed_grace_seconds', 'adaptive_recovery_window_seconds'):
+        if type(values[key]) is not int or values[key] < 1:
+            raise ValueError(key+' must be positive seconds')
+    if values['network_retry_wait_seconds'] > values['network_retry_max_wait_seconds']:
+        raise ValueError('invalid network retry interval bounds')
+    if values['max_image_url_refreshes'] < 0 or values['max_image_url_refreshes'] > 10:
+        raise ValueError('max_image_url_refreshes must be between 0 and 10')
     base=defaults()
     for key,default in base.items():
         value=values.get(key,default)
