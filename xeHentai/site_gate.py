@@ -44,6 +44,20 @@ def cooldown(response, now, default):
     return seconds or default
 
 
+def log_statistics(log, values):
+    if not values:
+        return
+    def count(key):
+        return int(values.get(key,0))
+    total = sum(count(kind+'_requests') for kind in ('gallery','listing','mpv','page','image','other'))
+    log.info('[网络统计] 请求 %d · 图片 %d · 重定向 %d · 重试 %d · 地址刷新 %d · 续传 %d · 复用 %d 字节',
+             total,count('image_requests'),count('redirects'),count('retry_requests'),
+             count('address_refreshes'),count('resumed_transfers'),count('resumed_bytes'))
+    log.info('[网络统计] 连接及传输异常 %d · 网络等待 %d 次 · 明确网站限制 %d 次 · 全局暂停 %d 次 · 恢复 %d 次',
+             count('network_errors'),count('network_pauses'),count('site_limit_events'),
+             count('pause_count'),count('resume_count'))
+
+
 class SiteGate:
     def __init__(self, opts, clock=time.time, sleep=time.sleep):
         self.opts, self.now, self.sleep = opts, clock, sleep
@@ -56,6 +70,11 @@ class SiteGate:
         self.stopped = False
         self.reason = ''
         self.bad = deque()
+        self.image_bad = deque()
+        self.transport_failures = deque(maxlen=256)
+        self.service_wait = {}
+        self.network_until = self.outages = 0
+        self.stable_since = self.now()
         self.waiters = []
         self.epoch = 0
         self.last_status = self.last_log = float('-inf')
@@ -112,15 +131,112 @@ class SiteGate:
             return
         if failed:
             self.stable = 0
+            self.stable_since = self.now()
             self.interval = min(self.opts['quality_request_max_interval'],
                                 max(self.opts['quality_request_interval'], self.interval * 1.5))
             for key in self.next:
                 self.next[key] = max(self.next[key], self.now() + self.interval)
-        else:
-            self.stable += 1
-            if self.stable >= 60:
-                self.stable = 0
+            return
+        if not self.opts['adaptive_rate_recovery_enabled']:
+            return
+        # Require a sustained sequence of successes. Idle time alone never reduces spacing.
+        if not self.stable:
+            self.stable_since = self.now()
+        self.stable += 1
+        if self.stable >= 3 and self.now()-self.stable_since >= self.opts['adaptive_recovery_window_seconds']:
+            self.stable = 0
+            base = self.opts['quality_request_interval']
+            if self.interval > base:
+                self.interval = max(base, round(self.interval * .65, 3))
+            else:
                 self.interval = max(self.opts['quality_request_min_interval'], round(self.interval-.05, 3))
+
+    def add(self, name, value=1):
+        with self.lock:
+            self.stats[name] += value
+
+    def identify(self, req, host):
+        # In-memory per-run salt shared by legacy BAT children. Never persist hosts.
+        import hashlib
+        with self.lock:
+            salt = str(self.batch or id(self))
+            req._service = hashlib.sha256((salt+'|'+(host or '')).encode()).hexdigest()[:12]
+            req._stage_start = self.now()
+
+    def _service_stat(self, req, key):
+        host = getattr(req, '_service', None)
+        if host and self.opts['network_host_statistics']:
+            self.stats['service_'+host+'_'+key] += 1
+
+    def _stage(self, req, category):
+        kind = getattr(req,'_site_kind','other')
+        self._service_stat(req, category)
+        if self.opts['network_stage_diagnostics'] and hasattr(req,'_stage_start'):
+            self.stats[kind+'_response_seconds'] += max(0, self.now()-req._stage_start)
+
+    def stream_failed(self, req, cause):
+        with self.lock:
+            if getattr(req,'_site_epoch',self.epoch) == self.epoch:
+                self._network_error(req, cause, stream=True)
+
+    def _network_error(self, req, cause, stream=False):
+        now = self.now()
+        kind = getattr(req, '_site_kind','other')
+        service = getattr(req,'_service','unknown')
+        opts = self.opts
+        self.stats['network_errors'] += 1
+        self.stats[cause+'_failures'] += 1
+        if stream:
+            self._service_stat(req, 'failures')
+        else:
+            self._stage(req, 'failures')
+        failures = self.transport_failures
+        cutoff = now - opts['site_anomaly_window_seconds']
+        while failures and failures[0][0] < cutoff:
+            failures.popleft()
+        failures.append((now, service, kind, cause))
+        # Keep HTTP content anomalies independent of ordinary socket errors.
+        if kind != 'image' or not opts['separate_image_network_errors']:
+            self._adjust(True)
+        if not opts['site_anomaly_detection']:
+            return
+        threshold = opts['site_anomaly_threshold']
+        count = sum(1 for _,h,k,_ in failures if h==service and k==kind)
+        initial, maximum = opts['network_retry_wait_seconds'], opts['network_retry_max_wait_seconds']
+        if count >= threshold:
+            delay = min(maximum, initial * 2**min(10, count-threshold))
+            self.service_wait[service,kind] = now + delay
+        # Only correlated connectivity loss across services or repeated proxy
+        # unavailability should block unrelated traffic. Never create a site ban.
+        broad = len({h for _,h,_,_ in failures}) > 1 and len({k for _,_,k,_ in failures}) > 1
+        if len(failures) >= threshold and (broad or all(c=='proxy' for _,_,_,c in failures)):
+            wait = min(maximum, initial * 2**min(10,self.outages))
+            self.outages += 1
+            self.network_until = now + wait
+            self.stats['network_pauses'] += 1
+            self.stats['network_wait_seconds'] += wait
+            req.logger.warning('[网络等待] 多次连接失败，%d 秒后检查网络恢复状态',wait)
+
+    def _success(self, req, image=False):
+        kind = getattr(req,'_site_kind','other')
+        self.stats[kind+'_successes'] += 1
+        self._service_stat(req, 'successes')
+        if self.opts['separate_image_network_errors']:
+            self.transport_failures = deque((f for f in self.transport_failures
+                                             if (f[2]=='image') != image), maxlen=256)
+        else:
+            self.transport_failures.clear()
+        self.service_wait.pop((getattr(req,'_service','unknown'),kind),None)
+        if self.outages and self.now() >= self.network_until:
+            self.outages = 0
+            self.stats['network_recoveries'] += 1
+            req.logger.info('[网络恢复] 请求已成功，继续处理')
+        bad = self.image_bad if image else self.bad
+        if len(bad)>1 and self.opts['merge_repeated_errors']:
+            req.logger.info('[响应恢复] 此前合并了 %d 次异常',len(bad))
+        bad.clear()
+        if getattr(req, '_site_paced',False):
+            self._adjust(False)
 
     def write_stats(self):
         if not self.batch or not self.opts.get('network_statistics_enabled',True):
@@ -145,6 +261,8 @@ class SiteGate:
     def _record(self, req, now):
         kind = getattr(req,'_site_kind','other')
         self.stats[kind+'_requests'] += 1
+        if getattr(req, '_rendition', None):
+            self.stats[req._rendition+'_requests'] += 1
         if getattr(req,'_background',False):
             self.stats['background_requests'] += 1
         if getattr(req,'_site_retry',False):
@@ -177,7 +295,8 @@ class SiteGate:
         kind = getattr(req,'_site_kind','other')
         field = {'gallery':'metadata_request_interval','listing':'metadata_request_interval',
                  'mpv':'metadata_request_interval','image':'image_request_interval'}.get(kind)
-        ticket = (int(bg and self.opts['background_request_priority']=='low'),object())
+        service = (getattr(req,'_service','unknown'), kind)
+        ticket = (int(bg and self.opts['background_request_priority']=='low'),object(),service)
         with self.lock:
             self.waiters.append(ticket)
         try:
@@ -200,7 +319,10 @@ class SiteGate:
                             self._status(req,now)
                     if paced and self.opts['request_rate_limit_enabled']:
                         wait = max(wait,self.next.get(key,0)-now)
-                    if not self.probe and min(self.waiters,key=lambda t:t[0]) is not ticket:
+                    if not self.until:
+                        wait = max(wait, self.network_until-now, self.service_wait.get(service,0)-now)
+                    eligible = (t for t in self.waiters if self.until or self.service_wait.get(t[2],0)<=now)
+                    if not self.probe and min(eligible,key=lambda t:t[0],default=None) is not ticket:
                         wait = max(wait,.05)
                     if wait <= 0:
                         if self.until and not self.probe:
@@ -212,7 +334,9 @@ class SiteGate:
                             spacing = max(self.interval,self.opts.get(field) or 0)
                             self.next[key] = now+spacing
                         req._site_epoch = self.epoch
+                        req._stage_start = now
                         self._record(req,now)
+                        self._service_stat(req, 'requests')
                         return
                 self.sleep(min(wait,.25))
         finally:
@@ -226,6 +350,7 @@ class SiteGate:
         self.probe = 0
         self.epoch += 1
         self.bad.clear()
+        self.image_bad.clear()
         self._adjust(True)
         self.until = max(self.until,self.now()+delay+self.opts['site_limit_extra_wait_seconds'])
         self.stats['pause_count'] += 1
@@ -249,18 +374,20 @@ class SiteGate:
         status = getattr(response,'status_code',0)
         diagnostic(opts,category,status=status,size=size,kind=getattr(req,'_site_kind','other'),
                    fingerprint=tag[:opts['diagnostic_preview_max_bytes']] if tag and opts['diagnostic_response_preview'] else None)
+        bad = self.image_bad if getattr(req,'_site_kind','') == 'image' else self.bad
         cutoff = now-opts['site_anomaly_window_seconds']
-        while self.bad and self.bad[0][0] < cutoff:
-            self.bad.popleft()
-        self.bad.append((now,category))
-        n = len(self.bad)
+        while bad and bad[0][0] < cutoff:
+            bad.popleft()
+        bad.append((now,category))
+        n = len(bad)
         why = {'invalid':'返回内容不符合预期','network':'网络连接失败','server':'服务器异常'}[category]
-        if n==1 or not opts['merge_repeated_errors'] or self.bad[-2][1]!=category:
+        if n==1 or not opts['merge_repeated_errors'] or bad[-2][1]!=category:
             req.logger.warning('[响应异常] %s，HTTP %d，%d B，连续 %d 次',why,status,size,n)
         if probe or (opts['site_anomaly_detection'] and opts['site_pause_unknown_response'] and
                      n >= opts['site_anomaly_threshold']):
             return self._pause(req,default,'恢复检查未通过' if probe else '连续 %d 次异常，%s，原因待确认'%(n,why))
-        self._adjust(True)
+        if bad is self.bad or not opts['separate_image_network_errors']:
+            self._adjust(True)
         return False
 
     def complete(self, req, response=None):
@@ -277,11 +404,15 @@ class SiteGate:
                 # in-flight data, and defer invalid pages until the next grant.
                 return response is not None and classify(response,getattr(req,'_site_kind','other')) in ('invalid','server')
             if response is None:
-                return self._anomaly(req,None,'network',probe,default)
+                self._network_error(req, getattr(req, '_failure_kind','connection'))
+                if probe:
+                    return self._pause(req,default,'恢复检查连接失败')
+                return False
             kind = getattr(req,'_site_kind','other')
             category = classify(response,kind,self.opts['site_response_validation'] or
                                 (probe and self.opts['site_resume_validation']))
             req._site_category = category
+            self._stage(req, 'headers' if category=='image' else category)
             if category=='authentication':
                 self.probe = 0
                 self.reason = '请在浏览器确认登录或完成验证后重新运行'
@@ -303,11 +434,7 @@ class SiteGate:
                 # A header alone does not confirm that the stream contains an image.
                 return False
             if category=='valid':
-                if self.bad and len(self.bad)>1 and self.opts['merge_repeated_errors']:
-                    req.logger.info('[响应恢复] 此前合并了 %d 次异常',len(self.bad))
-                self.bad.clear()
-                if getattr(req,'_site_paced',False):
-                    self._adjust(False)
+                self._success(req)
             if probe:
                 self._resume(req)
             return False
@@ -325,6 +452,10 @@ class SiteGate:
     def release(self,req,verified=False):
         """Never leave other threads waiting for a cancelled probe or broken redirect."""
         with self.lock:
+            if (verified and getattr(req,'_site_category',None)=='image' and
+                    getattr(req,'_site_epoch',self.epoch)==self.epoch):
+                self._success(req, image=True)
+                req._site_category = None
             if self.probe != id(req):
                 return
             if verified:

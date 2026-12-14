@@ -213,6 +213,13 @@ def finish_launcher(options, directory, code):
     try:
         rows=reports_for_run(path,code)
         atomic_json(path/'outcome_summary.json',dict(rows=rows,problems=[row for row in rows if row.get('status') not in ('passed','partial')]))
+        stats = path/'network_summary.json'
+        if frozen.get('network_statistics_enabled') and stats.is_file():
+            from .site_gate import log_statistics
+            try:
+                log_statistics(summary,json.loads(stats.read_text('utf8')))
+            except (OSError,ValueError,TypeError,AttributeError):
+                summary.warning('本轮网络统计无法读取')
         print_summary(summary,rows)
     finally:summary.cleanup()
     meta.update(status='cancelled' if code==130 else ('paused' if code==3 else ('completed' if code==0 else 'failed')),exit_code=code,ended_at=datetime.now(timezone.utc).isoformat())

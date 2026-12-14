@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 import traceback
 from threading import Thread, RLock
 from . import util
-from .errors import request_kind, SiteStopped, transport_error, diagnostic
+from .errors import request_kind, SiteStopped, transport_error, diagnostic, transport_kind, TransferFailure
 from .const import *
 from .i18n import i18n
 from .proxy import PoolException, LowSpeedException
@@ -87,7 +87,7 @@ class HttpReq(object):
         gate = getattr(self,'site_gate',None)
         self._site_kind = request_kind(url,stream_cb is not None)
         self._site_invalid = 0
-        self._site_retry = False
+        self._site_retry = getattr(self, "_retrying_transfer", False)
         self._site_category = None
         try:
             return self._request(method,url,_filter,suc,fail,data,stream_cb)
@@ -118,6 +118,7 @@ class HttpReq(object):
                     f = self.session.request
                 gate = getattr(self, 'site_gate', None)
                 if gate:
+                    gate.identify(self, urlparse(url).hostname)
                     gate.enter(self,True)
                     self._site_retry = True
                 try:
@@ -125,11 +126,23 @@ class HttpReq(object):
                           timeout=self.timeout, stream=stream_cb is not None)
                 except requests.RequestException as exc:
                     if gate:
-                        diagnostic(gate.opts,'transport',exc,kind=self._site_kind)
+                        self._failure_kind = transport_kind(exc)
+                        details = {}
+                        if gate.opts['network_stage_diagnostics']:
+                            details = dict(phase='response', cause=self._failure_kind,
+                                           elapsed=round(gate.now()-self._stage_start,3),
+                                           page=getattr(self,'_page',None))
+                            if gate.opts['network_host_statistics']:
+                                details['service'] = self._service
+                        diagnostic(gate.opts,'transport',exc,kind=self._site_kind,**details)
                         if gate.complete(self):
                             continue
                     raise
             except requests.RequestException as ex:
+                if getattr(self,'_quality_request',False) and stream_cb:
+                    failure = TransferFailure(transport_kind(ex),transport_error(ex))
+                    failure.recorded = bool(gate)
+                    raise failure from ex
                 message='[网络异常] %s 请求 %d/%d：%s' % (method,retry+1,self.retry,transport_error(ex))
                 message += ' ('+type(ex).__name__+')'
                 detail = message
@@ -175,6 +188,7 @@ class HttpReq(object):
                         from urllib.parse import urljoin
                         if getattr(self, '_quality_request', False) and getattr(r,'raw',None) is not None:
                             r.close()
+                        self._site_retry = False  # a normal redirect is not a retry
                         url = urljoin(url, _new_url)
                         continue
                 # The shared gate handles temporary bans before dispatch to filters.
@@ -188,7 +202,13 @@ class HttpReq(object):
                     if r.raw is not None:
                         r.close()
                     return _filter(_FakeResponse(url_history[0]),suc,fail)
-                result = _filter(r, suc, fail)
+                r._quality_stream = bool(stream_cb and getattr(self,'_quality_request',False))
+                try:
+                    result = _filter(r, suc, fail)
+                except (requests.RequestException, TransferFailure) as exc:
+                    if gate and stream_cb:
+                        gate.stream_failed(self,transport_kind(exc))
+                    raise
                 if gate and stream_cb and self._site_category == 'image':
                     gate.release(self,verified=getattr(r,'_payload_complete',False))
                 return result
@@ -246,6 +266,21 @@ class speed_checker(object):
             self.last_bytes = self.current_bytes
         return
 
+    def exclude(self, seconds):
+        self.last_tm += seconds
+        if self.low_since is not None:
+            self.low_since += seconds
+
+    def too_slow(self, threshold, opts):
+        if not threshold or opts.get('keep_progressing_downloads', True):
+            return False
+        if not 0 < self.calc(full=True) < threshold:
+            self.low_since = None
+            return False
+        if self.low_since is None:
+            self.low_since = time.monotonic()
+        return time.monotonic()-self.low_since >= opts.get('low_speed_grace_seconds',30)
+
     def calc(self, full=False):
         if not self.current_tm or time.time() - self.current_tm > 2:
             return 0
@@ -256,6 +291,7 @@ class speed_checker(object):
         return sum(self.speed_buffer)/len(self.speed_buffer)
 
     def reset(self):
+        self.low_since = None
         self.last_tm = time.time()
         self.last_bytes = 0
         self.current_bytes = 0
@@ -317,7 +353,7 @@ class HttpWorker(Thread, HttpReq):
                 self.stream_speed.check(len(d))
                 if self.lowspeed_threshold:
                     speed = self.stream_speed.calc(full=True)
-                    if 0 < speed < self.lowspeed_threshold:
+                    if self.stream_speed.too_slow(self.lowspeed_threshold, getattr(getattr(self,'site_gate',None),'opts',{})):
                         raise LowSpeedException("")
                 self._keepalive(self)
             _stream_cb = f

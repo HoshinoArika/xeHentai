@@ -20,16 +20,41 @@ class PageError(ValueError):
     """The response cannot be used by this task."""
 
 
+class TransferFailure(PageError):
+    """Safe, actionable cause. Never include an endpoint or exception message."""
+    def __init__(self, category, reason):
+        self.category = category
+        super().__init__(reason)
+
+
+def transport_kind(exc):
+    if isinstance(exc, TransferFailure):
+        return exc.category
+    types = requests.exceptions
+    if isinstance(exc, types.ProxyError):
+        return 'proxy'
+    if isinstance(exc, types.SSLError):
+        return 'tls'
+    if isinstance(exc, types.ConnectTimeout):
+        return 'connect_timeout'
+    if isinstance(exc, types.Timeout):
+        return 'read_timeout'
+    if isinstance(exc, types.ChunkedEncodingError):
+        return 'stream_interrupted'
+    if isinstance(exc, types.ConnectionError):
+        if any(t in str(exc).lower() for t in ('getaddrinfo', 'nameresolution', 'name resolution')):
+            return 'dns'
+        return 'connection'
+    return 'other'
+
+
 def transport_error(exc):
-    if isinstance(exc, requests.exceptions.ProxyError):
-        return '代理连接失败'
-    if isinstance(exc, requests.exceptions.Timeout):
-        return '连接或读取超时'
-    if isinstance(exc, requests.exceptions.ChunkedEncodingError):
-        return '传输中断，服务器提前关闭连接'
-    if isinstance(exc, requests.exceptions.ConnectionError):
-        return '网络连接失败'
-    return type(exc).__name__
+    if isinstance(exc, TransferFailure):
+        return str(exc)
+    return {'proxy':'代理连接失败', 'tls':'TLS 握手或证书验证失败',
+            'connect_timeout':'建立连接超时', 'read_timeout':'读取响应超时',
+            'stream_interrupted':'传输中断，服务器提前关闭连接',
+            'dns':'域名解析失败', 'connection':'网络连接失败'}.get(transport_kind(exc),type(exc).__name__)
 
 
 def diagnostic(opts, event, exc=None, **details):

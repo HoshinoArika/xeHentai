@@ -245,26 +245,42 @@ def download_file_wrapper(dirpath):
         # _FakeReponse will be filtered in flt_quota_check
         if not r.content_length or \
             p and p[-1] and r.status_code != 206 and int(p[-1][1]) != r.content_length:
+            if getattr(r,'_quality_stream',False):
+                from .errors import TransferFailure
+                raise TransferFailure('length_mismatch','图片响应长度缺失或与地址不符')
             return fail((ERR_IMAGE_BROKEN, r._real_url, r.url))
         if not hasattr(r, 'iter_content_cb'):
             return fail((ERR_STREAM_NOT_IMPLEMENTED, r._real_url, r.url))
 
         # merge the iter_content iterator with our custom stream_cb
         def _yield(chunk_size=16384, _r=r):
+            import time
             from requests.exceptions import ConnectionError
             length_read = 0
             try:
+                started = time.monotonic()
                 for _ in _r.iter_content(chunk_size):
+                    seconds = time.monotonic()-started
                     length_read += len(_)
                     if getattr(_r,'_stats_gate',None):
                         with _r._stats_gate.lock:
                             _r._stats_gate.stats['downloaded_bytes'] += len(_)
+                            if _r._stats_gate.opts.get('network_stage_diagnostics'):
+                                _r._stats_gate.stats['stream_read_seconds'] += seconds
                     _r.iter_content_cb(_)
                     yield _
-            except ConnectionError: # read timeout
+                    started = time.monotonic()
+            except ConnectionError as exc:
+                if getattr(r,'_quality_stream',False):
+                    from .errors import TransferFailure, transport_kind
+                    raise TransferFailure(transport_kind(exc),'图片接收过程中连接中断') from exc
                 fail((ERR_IMAGE_BROKEN, r._real_url, r.url))
                 raise DownloadAbortedException()
             if length_read != r.content_length:
+                if getattr(r,'_quality_stream',False):
+                    from .errors import TransferFailure
+                    raise TransferFailure('short_body','图片接收不完整，实际 %d / 预期 %d 字节' %
+                                          (length_read,r.content_length))
                 fail((ERR_IMAGE_BROKEN, r._real_url, r.url))
                 raise DownloadAbortedException()
             

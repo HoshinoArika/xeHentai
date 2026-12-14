@@ -149,6 +149,7 @@ class xeHentai(object):
             "verify_io_threads", "verify_prefetch_mib", "verify_pipeline", "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
         from .config import CONFIG
         cfg.update({k:self.cfg[k] for group in ('quality','request_control') for k in CONFIG[group]})
+        cfg.update({key:self.cfg[key] for key in CONFIG['network'] if key != 'proxy'})
         cfg.update(cfg_dict)
         if 'download_ori' in cfg_dict and 'download_quality' not in cfg_dict:
             cfg['download_quality']='prefer-original' if cfg['download_ori'] else 'standard'
@@ -605,6 +606,9 @@ class xeHentai(object):
         self.logger.clear_download(self.site_gate)
         try:
             self.site_gate.write_stats()
+            if self.cfg.get('network_statistics_enabled') and not self.cfg.get('launcher_joined'):
+                from .site_gate import log_statistics
+                log_statistics(self.logger,self.site_gate.stats)
         except (OSError,ValueError):
             self.logger.warning('本轮网络统计保存失败')
         if self.site_gate.next:
@@ -649,6 +653,9 @@ class xeHentai(object):
                         _t.logger=self.logger.bind_task(_t)
                         from .config import CONFIG
                         _t.config.update({k:self.cfg[k] for group in ('quality','request_control') for k in CONFIG[group]})
+                        for key in CONFIG['network']:
+                            if key != 'proxy':
+                                _t.config.setdefault(key, self.cfg[key])
                         _t.config['download_ori']=self.cfg['download_ori']
                         # Older normal-image queues used short keys that cannot
                         # safely identify a specific rendition after upgrading.
