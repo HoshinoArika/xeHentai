@@ -229,6 +229,11 @@ def scan(task):
             except InterruptedError:raise
             except Exception:continue
     if unknown and errors:raise ValueError('unmapped local files coexist with failed pages; refusing blind image download')
+    if getattr(task,'_quality',None):
+        # Retain just the page numbers, before invalid rows are removed. A
+        # missing path and a present file that failed validation differ.
+        task._quality.repairs = {int(k) for k in errors
+                                 if data['pages'].get(k,{}).get('file') in present}
     data['pages'] = good
     task._flist_done = set()
     for fid in range(1, data['total'] + 1):
@@ -281,10 +286,13 @@ def scan(task):
     atomic_json(path, data)
     if data.get('naming',{}).get('truncated') and not data['naming'].get('reused'):
         task.logger.info('完整原标题及元数据已保存至 Manifest')
-    task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
-                     (len(good), data['total'], data['total'] - task.meta['finished']))
     if getattr(task, '_quality', None):
+        task.logger.info('本地完整性：%d/%d 页有效，选定范围缺失或未通过校验 %d 页，画质另行检查。' %
+                         (len(good), data['total'], data['total'] - task.meta['finished']))
         task._quality.execute(session)
+    else:
+        task.logger.info('Local validation: %d/%d pages; %d selected pages need download' %
+                         (len(good), data['total'], data['total'] - task.meta['finished']))
     if task.meta['finished'] == data['total']:
         finish(task)
         task.state = TASK_STATE_FINISHED

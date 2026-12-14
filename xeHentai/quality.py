@@ -179,6 +179,10 @@ class Pipeline:
         self.copies = []
         self.inflight = set()
         self.started_jobs = self.finished_jobs = 0
+        self.repairs = set()
+        self.announced = set()
+        self.actions = {}
+        self.upgrade_reasons = {}
         self.queue_limit = self.opts['download_thread_cnt'] + min(32, self.opts['quality_check_lookahead'])
         self.clock_start = time.monotonic()
         self.aborting = False
@@ -301,6 +305,61 @@ class Pipeline:
         self.budget.observe_page(True)
         return found[0]
 
+    def _action(self, fid):
+        if str(fid) in self.data['pages']:
+            return '原图升级'
+        return '修复' if fid in self.repairs else '补缺'
+
+    def _explain(self, fid, page, duplicate=False):
+        kind = self._action(fid)
+        if kind == '原图升级':
+            old = self.data['pages'][str(fid)]
+            source = policy.source_state(old)
+            if source == 'resampled':
+                reason = '本地是缩放版'
+                if old.get('size') and page.dimensions:
+                    reason += '，%d×%d → %d×%d' % (*old['size'], *page.dimensions)
+            elif source == 'reencoded':
+                reason = '本地是同尺寸转码版'
+            else:
+                reason = self.upgrade_reasons.get(fid, '按版本偏好核对原始文件')
+        else:
+            reason = '本地文件未通过校验' if kind == '修复' else '本地缺页'
+        target = ''
+        if duplicate:
+            kind, reason = '本地复用', kind + '，重复页等待本地原图复制'
+        else:
+            urls = self._download_urls(page, kind == '原图升级')
+            if urls:
+                target = '原图' if page.digest or urls[0] == page.full else '展示图'
+                reason += '，排队下载' + target
+            else:
+                reason += '，当前没有符合设置的可用下载地址'
+        signature = (kind,reason.split('，')[0],target)
+        visible = signature not in self.announced or self.log.console_details
+        self.announced.add(signature)
+        self.log.activity(kind, '[%s] 第 %d 页 · %s',kind,fid,reason,_console=visible)
+
+    def _activity(self):
+        if self.engine.site_gate.until:
+            return '等待', '站点等待'
+        if self.transfers:
+            active = Counter(self.actions[fid] for fid in self.transfers.values())
+            return next(iter(active)), ' / '.join('%s %d' % pair for pair in active.items()) + ' 待完成'
+        return '检查', '画质检查'
+
+    def _overview(self, pending):
+        if not pending:
+            self.log.activity('检查','[检查] 选定范围无待查询页，本轮无需请求图片。')
+            return
+        reasons = Counter()
+        for fid in pending:
+            item = self.data['pages'].get(str(fid))
+            reasons[policy.source_state(item) if item else self._action(fid)] += 1
+        self.log.activity('检查','[检查] 待处理 %d 页 · 缺页 %d · 校验异常 %d · 缩放版 %d · 同尺寸转码 %d · 来源待确认 %d',
+                          len(pending),reasons['补缺'],reasons['修复'],reasons['resampled'],
+                          reasons['reencoded'],reasons['unknown'])
+
     def progress(self, phase, force=False):
         now = time.monotonic()
         if not force and now-self.last_draw < .48:
@@ -309,9 +368,12 @@ class Pipeline:
         recent, avg, idle = self.meter.sample()
         completed = self.done + getattr(self, 'offset', 0)
         total = getattr(self, 'pending_total', self.total)
-        text = '[GID:%s] 画质检查 %d/%d' % (self.task.gid, completed, total)
-        if phase != '画质检查':
-            text += ' | ' + phase
+        kind, action = self._activity()
+        if phase == '画质索引' and not self.transfers and kind == '检查':
+            action = '读取画质索引'
+        elif completed == total and kind == '检查':
+            action = '查询完成'
+        text = '[GID:%s] [%s] 查询 %d/%d' % (self.task.gid, action, completed, total)
         if self.started_jobs:
             text += ' | 下载处理 %d/%d | 近5秒 %s/s | 平均 %s/s' % (
                 self.finished_jobs, self.started_jobs, util.human_size(recent), util.human_size(avg))
@@ -319,7 +381,8 @@ class Pipeline:
                 text += ' | 已%d秒未收数据' % idle
         elapsed = max(.001, now-self.clock_start)
         gate = self.engine.site_gate
-        text += ' | 已升级 %d | 已复用 %d | 异常 %d' % (
+        text += ' | 已补缺 %d | 已修复 %d | 已升级 %d | 已复用 %d | 异常 %d' % (
+            self.count['filled'], self.count['repaired'],
             self.count['upgraded'], self.cache_hits + self.count['confirmed_reused'], len(self.issues))
         if self.opts['request_rate_limit_enabled']:
             text += ' | 间隔 %.2fs' % gate.interval
@@ -335,8 +398,12 @@ class Pipeline:
         if completed >= 3 and elapsed >= 2 and not gate.until:
             remaining = max(elapsed*(total-completed)/completed,
                             elapsed*len(self.transfers)/max(1,self.finished_jobs))
-        live_text = '[GID:%s] 检查 %d/%d | 下载 %d/%d | %s/s' % (
-            self.task.gid, completed, total, self.finished_jobs, self.started_jobs, util.human_size(recent))
+        live_text = '[%s] [GID:%s] 查询 %d/%d' % (action,self.task.gid,completed,total)
+        for key, label in (('upgraded','升级'),('filled','补缺'),('repaired','修复')):
+            if self.count[key]:
+                live_text += ' | 已%s %d' % (label,self.count[key])
+        if self.started_jobs:
+            live_text += ' | 已处理 %d/%d | %s/s' % (self.finished_jobs,self.started_jobs,util.human_size(recent))
         if gate.until:
             live_text += ' | 等待 %d秒' % max(0,gate.until-gate.now())
         elif elapsed >= 2 and completed:
@@ -357,10 +424,14 @@ class Pipeline:
                     eta = duration(remaining + later*sum(samples)/len(samples))
                     live_text += ' | 全批约剩 ' + eta
                     text += ' | 按最近 %d 个画廊估算全批剩余 %s' % (len(samples),eta)
-        live = self.stop is None and getattr(self.log, 'show_download', lambda *a:False)(self, live_text)
-        if force or now-self.last_log >= 5:
+        live = self.stop is None and getattr(self.log, 'show_download', lambda *a:False)(self, live_text, kind)
+        # Adjacent probe windows can force two identical progress records.
+        snapshot = (action, completed, total, self.started_jobs, self.finished_jobs,
+                    len(self.issues), self.count['upgraded'], self.count['added'])
+        if now-self.last_log >= 5 or (force and snapshot != getattr(self,'last_snapshot',None)):
+            self.last_snapshot = snapshot
             self.last_log = now
-            self.log.info(text.split('] ',1)[1], _console=not live)
+            self.log.activity(kind, text.split('] ',1)[1], _console=not live)
 
     def parallel(self, ids, work, workers, phase):
         self.done, self.total = 0, len(ids)
@@ -488,11 +559,7 @@ class Pipeline:
             raise Unavailable('展示图与网页哈希不符')
         return page.evidence(page.source_kind(), cache=bool(page.full))
 
-    def download(self, fid, refreshed=False):
-        page = self.plans[fid]
-        existing = str(fid) in self.data['pages']
-        if existing and not refreshed:
-            self.budget.reserve(page=True)
+    def _download_urls(self, page, existing):
         urls = []
         choice = page.choice(self.opts, existing)
         if not existing and (choice == 'preview' or choice == 'unknown' and not self.strict):
@@ -503,6 +570,14 @@ class Pipeline:
             urls.append(page.full)
         if not existing and self.preview_allowed and page.preview not in urls:
             urls.append(page.preview)
+        return urls
+
+    def download(self, fid, refreshed=False):
+        page = self.plans[fid]
+        existing = str(fid) in self.data['pages']
+        if existing and not refreshed:
+            self.budget.reserve(page=True)
+        urls = self._download_urls(page, existing)
         reason = '没有可验证的原图链接或未登录'
         for url in urls:
             for attempt in range(self.engine.cfg['worker_request_retries']):
@@ -577,6 +652,7 @@ class Pipeline:
                 else:
                     self.issues[str(fid)] = reason
                 return
+            self.upgrade_reasons[fid] = reason
             self.count['planned'] += 1
         self.plans[fid] = page
 
@@ -605,12 +681,14 @@ class Pipeline:
         self.task.meta['finished'] = len(self.task._flist_done)
         if not old:
             self.count['added'] += 1
+            self.count['repaired' if fid in self.repairs else 'filled'] += 1
         elif changed:
             self.count['upgraded'] += 1
         if evidence['s'] != 'o' and page.choice(self.opts,False) == 'preview':
             self.satisfied.add(fid)
         elif evidence['s'] != 'o':
             self.issues[str(fid)] = '已回退普通图，未确认原图'
+            self.log.warning('第 %d 页已保存展示图，未确认原图，未计为升级。',fid)
             self.count['fallback'] += 1
         if page.digest and policy.state(saved)=='original':
             self.sources[page.digest] = saved
@@ -647,6 +725,7 @@ class Pipeline:
                     return 0
                 return {'resampled':1, 'reencoded':2}.get(policy.source_state(item),3)
             pending.sort(key=priority)
+            self._overview(pending)
             self.meter = TransferMeter()
             self.clock_start = time.monotonic()
             self.pending_total = len(pending)
@@ -750,12 +829,17 @@ class Pipeline:
     def _schedule(self, fid):
         page = self.plans[fid]
         if page.digest and (page.digest in self.sources or page.digest in self.inflight):
+            self._explain(fid,page,duplicate=True)
             self.copies.append(fid)
             return
         if page.digest and self.opts['image_format']=='original':
             self.inflight.add(page.digest)
+        self.actions[fid] = self._action(fid)
+        self._explain(fid,page)
         self.transfers[self.pool.submit(self.download, fid)] = fid
         self.started_jobs += 1
+        if self.started_jobs == 1:
+            self.progress('画质检查', True)
 
     def batch(self, pending):
         last = time.monotonic()
@@ -821,7 +905,13 @@ class Pipeline:
             if fid in self.satisfied:
                 self.count['accepted'] += 1
             elif not policy.confirmed(item):
-                self.issues.setdefault(str(fid), '未确认原图，已保留现有文件')
+                reason = '未确认原图'
+                if self.cancelled() and policy.cached_choice(item, self.opts) == 'original':
+                    reason = {'resampled':'缩放版待升级', 'reencoded':'同尺寸转码版待升级'}.get(
+                        policy.source_state(item), reason)
+                self.issues.setdefault(str(fid), reason + '，已保留现有文件')
+        self.log.info('本地写入：已补缺 %d，已修复 %d，已升级 %d。仅统计校验通过并提交的页面。',
+                      self.count['filled'],self.count['repaired'],self.count['upgraded'])
         self.log.info('已确认原图免查询 %d，复用缓存 %d，下载任务已处理 %d/%d',
                       self.count['confirmed_reused'],self.cache_hits,self.finished_jobs,self.started_jobs)
         self.log.info('同尺寸转码 %d，满足版本偏好 %d，查询 %d，复用证据 %d，延后 %d',
@@ -831,10 +921,11 @@ class Pipeline:
                       metadata_reused=self.cache_hits, mode=self.opts['download_quality'],
                       total=len(ids), strict=self.strict, reused=len(ids)-len(missing)-self.count['added']-self.count['upgraded'])
         if self.cancelled():
-            self.log.info('画质检查中断：已确认原图 %d，已升级 %d，新增 %d，尚缺 %d。下次按清单恢复。',
-                          states['original'], self.count['upgraded'], self.count['added'], len(missing))
+            self.log.info('画质检查中断：已确认原图 %d，已升级 %d，本地缺页 %d，画质待处理 %d，已排队未完成 %d。下次按清单恢复。',
+                          states['original'], self.count['upgraded'],len(missing),
+                          len(self.issues.keys()-{str(n) for n in missing}),self.started_jobs-self.finished_jobs)
         self.task._quality_result = result
-        self.log.info('画质统计：原图 %d，缩放 %d，未确认 %d，转换 %d，升级 %d，新增 %d，复用 %d',
+        self.log.info('画质统计：原图 %d，缩放 %d，未确认 %d，转换 %d，升级 %d，新增 %d，保留原文件 %d',
                       states['original'], states['resampled'], states['unknown'], states['converted'],
                       self.count['upgraded'], self.count['added'], result['reused'])
         if self.issues:

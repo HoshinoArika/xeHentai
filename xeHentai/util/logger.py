@@ -64,6 +64,10 @@ class Logger(object):
         self.__write = __write = lambda x: sys.stdout.write(safestr(x))
         self.console_enabled=kwargs.get('console',True)
         self.isatty = self.console_enabled and getattr(sys.stdout, 'isatty', lambda: False)()
+        self._activity_colors = {}
+        # Keep the file sinks plain and the status labels meaningful without color.
+        palette = {'检查': (9,94), '补缺': (10,92), '修复': (14,93),
+                   '原图升级': (13,95), '本地复用': (11,96), '等待': (6,33)}
         self.__set_error_color = lambda: None
         self.__set_warning_color = lambda: None
         self.__set_debug_color = lambda: None
@@ -76,6 +80,9 @@ class Logger(object):
                 import ctypes
                 SetConsoleTextAttribute = ctypes.windll.kernel32.SetConsoleTextAttribute
                 GetStdHandle = ctypes.windll.kernel32.GetStdHandle
+                for name,(attr,_) in palette.items():
+                    self._activity_colors[name] = lambda value=attr: (
+                        self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11),value))
                 self.__set_error_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x0C))
                 self.__set_warning_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x06))
                 self.__set_debug_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x02))
@@ -84,6 +91,8 @@ class Logger(object):
                 self.__set_title_color = lambda: (self._nt_color_lock.acquire(), SetConsoleTextAttribute(GetStdHandle(-11), 0x0B))
                 self.__reset_color = lambda: (SetConsoleTextAttribute(GetStdHandle(-11), 0x07), self._nt_color_lock.release())
             elif os.name == 'posix':
+                for name,(_,ansi) in palette.items():
+                    self._activity_colors[name] = lambda value=ansi: __write('\033[%dm' % value)
                 self.__set_error_color = lambda: __write('\033[31m')
                 self.__set_warning_color = lambda: __write('\033[33m')
                 self.__set_debug_color = lambda: __write('\033[32m')
@@ -115,7 +124,7 @@ class Logger(object):
                 except (OSError, ValueError):
                     pass
 
-    def show_download(self, owner, text):
+    def show_download(self, owner, text, activity=None):
         """One transient line, serialized with regular console logs, never mirrored."""
         if not (self.isatty and self.console_enabled and self.live_download and self._level <= self.INFO):
             return False
@@ -134,7 +143,15 @@ class Logger(object):
                         break
                     chars.append(char)
                     width += size
-                self.__write('\r' + ''.join(chars))
+                color = self._activity_colors.get(activity)
+                if color:
+                    color()
+                try:
+                    self.__write('\r' + ''.join(chars))
+                    sys.stdout.flush()
+                finally:
+                    if color:
+                        self.__reset_color()
                 self._download_owner = owner
                 self._download_width = width
                 sys.stdout.flush()
@@ -247,6 +264,15 @@ class Logger(object):
         with self._write_lock:
             self._write_record(text)
 
+    def activity(self, kind, fmt, *args, **kwargs):
+        if self._level > self.INFO:
+            return
+        color = self._activity_colors.get(kind) if kwargs.get('_console',True) else None
+        if color:
+            self._emit('INFO',color,fmt,*args,**kwargs)
+        else:
+            self.info(fmt,*args,**kwargs)
+
     def detail(self,fmt,*args,**kwargs):
         if self._level>self.INFO:return
         kwargs['_console']=self.console_details
@@ -328,7 +354,7 @@ class Logger(object):
 class TaskLogger:
     """Bind asynchronous events to a gallery without storing credentials or task state."""
     _events={'info','debug','verbose','warning','warn','error','critical','exception',
-             'detail','debug_detail','compact_warning','stage','log','gallery_title'}
+             'detail','debug_detail','compact_warning','stage','log','gallery_title','activity'}
 
     def __init__(self,root,task):self.root,self.task=root,task
 

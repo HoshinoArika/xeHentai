@@ -243,7 +243,9 @@ class Renditions(unittest.TestCase):
         self.assertEqual(len(f.calls), 1)
         (f.folder/page['file']).write_bytes(b'')
         self.size = 64
-        self.assertEqual(f.execute()['counts']['added'], 1)
+        counts = f.execute()['counts']
+        self.assertEqual(counts['added'], 1)
+        self.assertEqual((counts['repaired'], counts['filled']), (1, 0))
         self.assertEqual((f.folder/f.pages()['1']['file']).read_bytes(), f.full[1])
 
     def test_budget_only_caps_existing(self):

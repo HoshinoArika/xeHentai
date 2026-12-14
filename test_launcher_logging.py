@@ -10,9 +10,30 @@ from xeHentai.check_engine import allowed_cpus
 REPO=Path(__file__).parent
 
 
+class StartupSourceTests(unittest.TestCase):
+    def test_cold_compile_without_escape_warnings(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', SyntaxWarning)
+            warnings.simplefilter('error', DeprecationWarning)
+            for file in [REPO/'xeH.py', *(REPO/'xeHentai').rglob('*.py')]:
+                with self.subTest(file=file.name):
+                    compile(file.read_bytes(), str(file), 'exec', dont_inherit=True)
+
+    def test_launcher_source_is_code_page_independent(self):
+        for name in ('download.bat','download_simple.bat'):
+            self.assertTrue((REPO/name).read_bytes().isascii(),name)
+
+
 @unittest.skipUnless(os.name=='nt','Windows full launcher acceptance')
 class FullLauncherLoggingTests(unittest.TestCase):
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False):
+    def check_startup(self, result):
+        output = ((result.stdout or b'') + (result.stderr or b'')).decode('utf-8', errors='replace')
+        self.assertNotIn('SyntaxWarning:', output)
+        self.assertNotIn('is not recognized as an internal or external command', output)
+        self.assertNotIn('不是内部或外部命令', output)
+
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -37,6 +58,12 @@ class FullLauncherLoggingTests(unittest.TestCase):
                     pages[str(n)]=dict(integrity.inspect_image(target),file=target.name,conversion=dict(target='original',quality=95))
                     if quality and (gid,n)!=('1',1):pages[str(n)]['source_quality']={'s':'o','e':'endpoint'}
                     expected[(gid,n)]=hashlib.sha256(target.read_bytes()).hexdigest()
+                if upgrade and gid=='0':
+                    name='a'*40+'-%d-96-96-jpg.jpg'%source.stat().st_size
+                    target=folder/('0_000006_'+name)
+                    Image.new('RGB',(48,48),'blue').save(target,'JPEG')
+                    pages['6']=dict(integrity.inspect_image(target),file=target.name,source_name=name,
+                                    source_quality={'s':'r','v':2,'d':[96,96]})
                 saved=dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6)
                 if startup_legacy:(folder/manifest_store.LEGACY).write_text(json.dumps(saved),encoding='utf-8')
                 else:integrity.atomic_json(folder/integrity.MANIFEST,saved)
@@ -201,6 +228,7 @@ AUDIT_HTTP_BLOCKED=True
             (local/'download.bat').write_bytes(script.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8'))
             result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
                 env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL=str(int(cancel)),XEH_SKIP_FAULT='0',XEH_LOG_BG_CANCEL=str(int(cancel_background)),XEH_LOG_COMMIT_CANCEL=str(int(cancel_commit))),timeout=50)
+            self.check_startup(result)
             console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
             cancelled_console=None
             run=latest_run()
@@ -218,6 +246,7 @@ AUDIT_HTTP_BLOCKED=True
                 cancelled_console=console
                 result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
                     env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL='0',XEH_SKIP_FAULT='1',XEH_LOG_BG_CANCEL='0',XEH_LOG_COMMIT_CANCEL='0'),timeout=50)
+                self.check_startup(result)
                 console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
                 run=latest_run()
                 background_path=custom_background if custom_config else run/'background_precheck.log'
@@ -296,6 +325,12 @@ AUDIT_HTTP_BLOCKED=True
                         self.assertIsNone(values[key])
                     self.assertEqual(values['reencoded_image_policy'],'prefer-original')
                 self.assertIn('画质统计',full)
+                reason='[原图升级] 第 6 页' if upgrade else '[补缺] 第 6 页'
+                if not cancel:
+                    self.assertIn(reason,view)
+                    self.assertIn(reason,full)
+                    self.assertIn('已升级 1' if upgrade else '已补缺 1',full)
+                self.assertNotIn('selected pages need download',full)
                 self.assertIn('本轮画质',full)
                 self.assertNotIn('后台画质检查',full)
                 if reuse and not cancel:
@@ -325,6 +360,8 @@ AUDIT_HTTP_BLOCKED=True
             if native_tty:
                 colors=[json.loads(line) for line in (local/'native_colors.jsonl').read_text().splitlines()]
                 self.assertTrue(all(c['isatty'] and c['result']==1 for c in colors))
+                if quality and not cancel:
+                    self.assertIn(13 if upgrade else 10,[c['color'] for c in colors])
                 self.assertIn(6,[c['color'] for c in colors]);self.assertIn(12,[c['color'] for c in colors]);self.assertIn(11,[c['color'] for c in colors])
             if handoff_wait:
                 waits=[line for line in view.splitlines() if '后台接管等待：当前画廊预检查' in line]
@@ -367,6 +404,10 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
+
+    def test_full_batch_quality_upgrade_reason(self):
+        with tempfile.TemporaryDirectory() as parent:
+            self.run_case(Path(parent),label='quality_upgrade',quality=True,upgrade=True)
 
     def test_full_batch_quality_original_retry(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),label='quality_retry',quality=True)
