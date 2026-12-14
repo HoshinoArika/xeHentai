@@ -1,52 +1,107 @@
 # coding:utf-8
-"""用户配置：日常只修改此文件；不会被程序更新覆盖。
+"""公开配置示例。首次使用时将本文件复制为根目录的 config.py，日常编辑该副本。
 
-优先级：项目默认值 < 本文件 < 本次显式命令参数。
-完整字段及默认值见 xeHentai/config.py；省略的字段继承默认值。
-Cookie内容仍放在cookie.txt，不写进运行日志。
+命令行显式参数优先于个人配置，其余字段继承 xeHentai/config.py 中的项目默认值。
+相对路径以配置文件所在目录为基准。Cookie 内容请保存在单独的本地文件中。
 """
 # 仓库临时下载位置参考（未启用）：temp_downloads
+# 各项按功能分组。[继承]、[自动推导] 和 [运行时] 标记只作说明，不参与赋值。
+# 在项目根目录运行 py -m unittest test_config_coverage -v 可检查字段及中文说明是否齐全。
 CONFIG = {
-    # 01 路径：相对路径以本配置文件所在目录为基准；UNC路径直接填写。
-    'paths': {'dir': 'temp_downloads',
-     'runtime_dir': 'runtime',
-     'urls_file': 'urls.txt',
-     'cookie_file': 'cookie.txt',
-     'name_aliases_file': 'naming_aliases.json'},
+    # 01 路径与输入文件
+    'paths': {
+        # 下载根目录，支持本地目录或 UNC 共享路径。
+        'dir': 'temp_downloads',
+        # 运行日志、批次报告和临时工作目录的根路径。
+        'runtime_dir': 'runtime',
+        # 批量下载的网址清单文件，每行一个链接。
+        'urls_file': 'urls.txt',
+        # 登录凭据文件路径，请将凭据保存在本机。
+        'cookie_file': 'cookie.txt',
+        # 画廊命名使用的标签别名表路径。
+        'name_aliases_file': 'naming_aliases.json',
+    },
 
-    # 02 下载：下载线程与校验核心数是两套配置。
-    'download': {'download_thread_cnt': 5, 'download_timeout': 30},
+    # 02 图片下载
+    'download': {
+        # 同时下载图片的线程数，独立于校验核心数。
+        'download_thread_cnt': 5,
+        # 下载图片时的请求超时秒数。
+        'download_timeout': 30,
+        # [自动推导] download_ori 由 quality.download_quality 推导，standard 为 False，其他模式为 True。请只改画质策略。
+        # 指定要下载的页码，例 '1-3,5,9-12'。None 表示整本。
+        'download_range': None,
+        # 解析图片页、获取下载地址的扫描线程数，独立于图片下载线程。
+        'scan_thread_cnt': 1,
+        # 图片下载低速判定阈值（KiB/s），用于识别持续过慢的传输。
+        'low_speed_threshold': 10,
+        # 允许忽略的任务错误码列表，填写整数。空列表表示不额外忽略错误。
+        'ignored_errors': [],
+    },
 
     # 03 网络与代理
-    'network': {'proxy': []},
+    'network': {
+        # 代理地址列表。空列表表示不使用配置中的代理。
+        'proxy': [],
+        # 已配置代理时，图片请求也使用代理。False 时图片直连。
+        'proxy_image': True,
+        # 仅对图片使用代理，网页直连。开启后优先于 proxy_image。
+        'proxy_image_only': False,
+        # 常规请求的重试设置，后台预检查及工作线程另有独立设置。
+        'request_retries': 10,
+        # 前台读取画廊元数据的单次请求超时秒数。
+        'metadata_timeout_seconds': 20,
+        # 前台工作线程请求失败时的重试设置，不控制站点暂停后的恢复次数。
+        'worker_request_retries': 3,
+    },
 
-    # 04 画廊文件夹：原标题优先、字段补缺、紧凑后缀。
-    'gallery_naming': {'jpn_title': True,
-     'gallery_name': '{title_enriched} {compact_meta}',
-     'gallery_name_conflict': 'error',
-     'name_list_separator': '、',
-     'name_max_values': 0},
+    # 04 画廊目录命名
+    'gallery_naming': {
+        # 优先采用日文标题，缺失时使用备用标题。
+        'jpn_title': True,
+        # 画廊目录模板，示例使用补充缺失信息的标题与紧凑后缀。
+        'gallery_name': '{title_enriched} {compact_meta}',
+        # 同名冲突处理，error 报错，suffix-id 追加画廊编号。
+        'gallery_name_conflict': 'error',
+        # 模板中多个作者或标签之间的分隔文字。
+        'name_list_separator': '、',
+        # 多值字段最多显示的条数，0 不单独限制条数。
+        'name_max_values': 0,
+    },
 
-    # 05 图片文件名：作品ID_补零页码_原文件名；检查与自动改名是两个开关。
-    # check_image_names：只检查已有图片名称，与内容校验无关。
-    # rename_existing_images：上项开启后才自动改已有名称，不控制新图片。
-    'image_naming': {'rename_ori': False,
-     'image_name_mode': 'id-index-original',
-     'image_index_width': 6,
-     'check_image_names': True,
-     'rename_existing_images': True},
+    # 05 图片文件名与已有名称迁移
+    'image_naming': {
+        # 原版按原文件名保存的兼容开关，新命名规则由 image_name_mode 指定。
+        'rename_ori': False,
+        # 新图片命名模式，page 按页码，original 用原名，id-index-original 组合编号、页码与原名。
+        'image_name_mode': 'id-index-original',
+        # 页码左侧补零的最小位数，保证按文件名排序时页序一致。
+        'image_index_width': 6,
+        # 检查已有图片名称是否符合命名规则，独立于图片内容校验。
+        'check_image_names': True,
+        # 启用名称检查后自动改名，仅处理能可靠确定页序的已有文件。
+        'rename_existing_images': True,
+    },
 
-    # 06 名称限制：UTF-8字节与完整路径UTF-16长度。
-    'name_limits': {'name_truncate': True,
-     'name_truncate_mode': 'keep-id',
-     'dir_name_max_utf8_bytes': 240,
-     'smb_dir_name_max_utf8_bytes': 210,
-     'directory_name_auto_retry': True,
-     'file_name_max_utf8_bytes': 240,
-     'path_max_utf16_units': 240},
+    # 06 名称与完整路径长度
+    'name_limits': {
+        # 允许按字节预算缩短过长名称。
+        'name_truncate': True,
+        # 截断策略，prefix 保留开头，keep-id 优先保留画廊编号。
+        'name_truncate_mode': 'keep-id',
+        # 普通画廊目录名的 UTF-8 字节上限。
+        'dir_name_max_utf8_bytes': 240,
+        # SMB 共享目录名的 UTF-8 字节上限。
+        'smb_dir_name_max_utf8_bytes': 210,
+        # 遇到目录名过长等可恢复的创建错误时，尝试更短的名称。
+        'directory_name_auto_retry': True,
+        # 单个图片文件名的 UTF-8 字节上限。
+        'file_name_max_utf8_bytes': 240,
+        # 完整路径的 UTF-16 代码单元预算。
+        'path_max_utf16_units': 240,
+    },
 
-    # 07 图片处理：original保存下载编码，不转换。
-    # 下载质量。保持 images.image_format='original' 可避免二次编码。
+    # 07 网站请求间隔、异常保护与自动恢复
     'request_control': {
         # 网站暂时限制时停止发新请求。统一调度画廊、画质及图片请求，传输仍可并发。
         'request_rate_limit_enabled': True,
@@ -70,26 +125,41 @@ CONFIG = {
         'site_limit_max_resume_attempts': 3,
         # 识别内容异常及重复短文本。关闭启发式判断不会关闭明确的站点等待和文件完整校验。
         'site_response_validation': True,
-        'site_anomaly_detection': True,       # 统计连续异常，包括服务器故障和连接失败
-        'site_pause_unknown_response': True,  # 未知异常达到阈值时暂停全批
-        'site_anomaly_threshold': 3,          # 触发保护所需异常次数
-        'site_anomaly_window_seconds': 30,    # 累计异常的时间窗口（秒）
-        'site_short_response_bytes': 1024,    # 小型文本辅助判断阈值，不按大小拒绝图片
-        'site_response_fingerprint': True,    # 比对文本特征，不保存原始响应
-        'metadata_request_interval': None,    # 画廊信息请求间隔（秒），None 继承统一间隔
-        'image_request_interval': None,       # 图片请求启动间隔（秒），None 继承，传输仍可并发
-        'background_request_priority': 'low', # low 让前台优先取得许可，normal 按到达顺序
-        'site_wait_persist': True,            # 在运行目录保留等待截止时间，跨启动继续等待
-        'site_resume_validation': True,       # 恢复前严格检查页面结构，异常响应不能解除暂停
-        'site_wait_progress_seconds': 5,      # 终端等待倒计时刷新间隔
-        'site_wait_log_interval_seconds': 60, # 等待心跳写入文件的间隔
+        # 统计连续异常，包括服务器故障和连接失败
+        'site_anomaly_detection': True,
+        # 未知异常达到阈值时暂停全批
+        'site_pause_unknown_response': True,
+        # 触发保护所需异常次数
+        'site_anomaly_threshold': 3,
+        # 累计异常的时间窗口（秒）
+        'site_anomaly_window_seconds': 30,
+        # 小型文本辅助判断阈值，不按大小拒绝图片
+        'site_short_response_bytes': 1024,
+        # 比对文本特征，不保存原始响应
+        'site_response_fingerprint': True,
+        # 画廊信息请求间隔（秒），None 继承统一间隔
+        'metadata_request_interval': None,
+        # 图片请求启动间隔（秒），None 继承，传输仍可并发
+        'image_request_interval': None,
+        # low 让前台优先取得许可，normal 按到达顺序
+        'background_request_priority': 'low',
+        # 在运行目录保留等待截止时间，跨启动继续等待
+        'site_wait_persist': True,
+        # 恢复前严格检查页面结构，异常响应不能解除暂停
+        'site_resume_validation': True,
+        # 终端等待倒计时刷新间隔
+        'site_wait_progress_seconds': 5,
+        # 等待心跳写入文件的间隔
+        'site_wait_log_interval_seconds': 60,
     },
 
+    # 08 下载画质与已有图片升级
     'quality': {
         # 缩放版、同尺寸转码版分别选择。inherit 跟随全局，prefer-original 优先原件，
         # accept-standard 接受展示图，prefer-smaller / prefer-larger 按体积选小 / 大，
         # keep-existing 保留有效旧图，缺页遵循全局。严格原图不允许降低要求。
         'resampled_image_policy': 'inherit',
+        # 同尺寸转码版的选择策略，选项与 resampled_image_policy 相同。inherit 跟随全局画质。
         'reencoded_image_policy': 'inherit',
         # 每轮历史页额外详情查询上限，None 不限，0 不探测。缺页不计入。
         'max_quality_checks_per_run': 300,
@@ -121,64 +191,154 @@ CONFIG = {
         'max_upgrade_mib_per_run': 2048,
     },
 
-    'images': {'image_format': 'original'},
+    # 09 图片编码
+    'images': {
+        # original 保留原编码，jpg、png、webp 表示转换目标格式，与下载画质分开设置。
+        'image_format': 'original',
+        # 转换为 JPEG 或 WebP 时的编码质量（1～100）。保存 original 时不重新编码。
+        'image_quality': 95,
+    },
 
-    # 08 内容校验：full完整解码各帧+结构与hash检查，不因优化降低校验强度。
-    # verify_mode=serial时verify_cores必须为1；parallel可指定可用逻辑核心数。
-    # verify_prefetch_mib为RAM内压缩图片输入预算，按需使用，不预写本地硬盘；512MiB为示例预算。
-    # 此预算不包含进程池、解码后像素与系统文件缓存；verify_io_threads独立控制读取并发。
-    'verification': {'verify_mode': 'parallel',
-     'verify_cores': None,
-     'verify_level': 'full',
-     'verify_originals': False,
-     'verify_io_threads': 8,
-     'verify_prefetch_mib': 512,
-     'verify_pipeline': True},
+    # 10 内容校验、CPU 与内存
+    'verification': {
+        # serial 串行校验，parallel 并行校验。
+        'verify_mode': 'parallel',
+        # 并行校验可用的逻辑核心数，None 自动选择。串行时请使用 1。
+        'verify_cores': None,
+        # full 检查文件结构、哈希及各帧解码，hash 和 quick 为较轻量的模式。
+        'verify_level': 'full',
+        # 是否同时检查保留的原始文件备份。
+        'verify_originals': False,
+        # 读取图片的并发线程数，None 自动选择。
+        'verify_io_threads': 8,
+        # 在内存中预读压缩图片的预算（MiB），不包括解码后像素、进程池或系统缓存。
+        'verify_prefetch_mib': 512,
+        # 流水线校验开关，让文件读取与图片解码重叠进行。
+        'verify_pipeline': True,
+        # 启用图片内容校验，具体强度由 verify_level 决定。文件名检查单独控制。
+        'verify_images': True,
+        # 指定逻辑 CPU 编号，如 '0,2,4,6'，数量应与核心数一致。None 表示不指定编号。
+        'verify_cpu_list': None,
+        # 并行模式下自动选择核心数的上限，仅在 verify_cores 为 None 时使用。
+        'verify_auto_parallel_core_limit': 4,
+        # 自动选择读取线程数的上限，仅在 verify_io_threads 为 None 时使用。
+        'verify_auto_io_thread_limit': 8,
+        # 校验进度的定时提示间隔（秒），不控制网络请求频率。
+        'verify_progress_interval_seconds': 5.0,
+        # 校验期间保存进度检查点的时间间隔（秒），用于中断后的恢复。
+        'verify_checkpoint_interval_seconds': 5.0,
+    },
 
-    # 09 后台预检查：只读准备后续画廊，资源与前台共享。
-    'background_precheck': {'background_precheck_enabled': True, 'background_precheck_lookahead': 3},
+    # 11 后续链接后台预检查
+    'background_precheck': {
+        # 下载当前画廊时是否在后台预查后续链接的已有文件。
+        'background_precheck_enabled': True,
+        # 最多提前预查多少个后续画廊。
+        'background_precheck_lookahead': 3,
+        # 后台预检查日志路径。None 让完整版脚本按轮次生成独立的 background_precheck.log。
+        'background_precheck_log': None,
+        # 后台取得的画廊元数据可复用的时长（秒），过期后前台重新核对。
+        'background_metadata_ttl_seconds': 300.0,
+        # 后台预检查请求失败时的重试设置，避免长期占用前台资源。
+        'background_request_retries': 1,
+        # 后台预检查单次网络请求的超时秒数。
+        'background_timeout_seconds': 10,
+    },
 
-    # 10 日志：数量在下面 log_keep_recent_runs 修改；默认/当前=10轮，不是10个文件。
-    # 一次完整 download.bat 的所有URL算1轮，旧逐URL模式也如此；成功/失败/取消都计入。
-    # runtime/runs/ 每轮含前台、后台、脚本日志、报告与失败链接；正在运行的轮次额外保留。
-    # console_details=False精简终端，完整诊断仍写文件；回放默认关闭以免旧时间混入末尾。
-    # live_download_status=True 在交互终端原地刷新下载状态；False 恢复每约 5 秒打印一行。日志文件始终保留定时记录。
+    # 12 终端、诊断与运行记录
     'logging': {
-        'console_show_traceback': False,      # 在终端输出内部异常的脱敏调用栈
-        'diagnostic_log_enabled': True,       # 独立保存异常类型及脱敏调用栈
-        'diagnostic_response_preview': True,  # 仅允许预定义的响应特征和摘要，不记录网页正文
-        'diagnostic_preview_max_bytes': 1024, # 单次安全摘要的字节上限
-        'network_statistics_enabled': True,   # 保存本轮请求分类、间隔、流量和等待次数
-        'merge_repeated_errors': True,        # 合并同一轮连续同类异常提示
-        'live_download_status': True, 'log_console_details': False, 'replay_diagnostics': False, 'log_keep_recent_runs': 10},
+        # 在终端输出内部异常的脱敏调用栈
+        'console_show_traceback': False,
+        # 独立保存异常类型及脱敏调用栈
+        'diagnostic_log_enabled': True,
+        # 仅允许预定义的响应特征和摘要，不记录网页正文
+        'diagnostic_response_preview': True,
+        # 单次安全摘要的字节上限
+        'diagnostic_preview_max_bytes': 1024,
+        # 保存本轮请求分类、间隔、流量和等待次数
+        'network_statistics_enabled': True,
+        # 合并同一轮连续同类异常提示
+        'merge_repeated_errors': True,
+        # 在交互终端原地刷新下载状态。False 改为定时换行输出，日志文件仍有定时记录。
+        'live_download_status': True,
+        # 是否在终端展开详细诊断，精简终端显示仍会保留文件日志。
+        'log_console_details': False,
+        # 是否在终端回放诊断日志，关闭可避免旧时间混入本轮末尾。
+        'replay_diagnostics': False,
+        # 保留最近多少轮运行记录，完整版脚本一次启动计一轮，进行中的批次另行保留。
+        'log_keep_recent_runs': 10,
+        # [继承] log_path 沿用程序默认值，按轮次生成 foreground.log。显式指定路径会固定日志位置，即使填 'eh.log' 也会改变行为。
+        # 额外写入的镜像日志文件路径。None 表示不另存一份。
+        'log_mirror': None,
+        # 日志详细程度，0 警告，1 信息，2 调试，3 更详细。终端精简显示由 log_console_details 控制。
+        'log_verbose': 2,
+    },
 
-    # 11 清理：cleanup_temp_after_success=True，在页面通过full后清理确认归属的暂存/重复副本。
-    # .partials是接收暂存，.originals是保留原图；失败/取消时需要恢复的内容不会按垃圾删除。
-    # original_backup_policy：converted-only仅保留与成品不同的原图（转换后可用来还原）；
-    # always始终保留原图备份；never明确丢弃原图（与转换后verify_originals=True不兼容）。
-    # 不转换且同字节时Manifest的original指向成品本身；删掉重复备份后不再有独立修复副本。
-    # keep_check_cache_after_success=False：成功的完整画廊删冗余校验缓存；中断检查点保留在画廊。
-    # 未知文件、哈希不符、未结束改名事务只报告/保留，不递归清空私人文件夹。
-    'cleanup': {'cleanup_temp_after_success': True,
-     'original_backup_policy': 'converted-only',
-     'keep_check_cache_after_success': False},
+    # 13 成功后的临时文件与副本清理
+    'cleanup': {
+        # 成功校验后清理确认归属的暂存及重复副本，保留中断恢复所需文件。
+        'cleanup_temp_after_success': True,
+        # converted-only 仅保留转换前的不同原件，always 总是保留，never 不留原件备份。
+        'original_backup_policy': 'converted-only',
+        # 是否在画廊成功完成后继续保留冗余校验缓存，未完成的检查点仍保留。
+        'keep_check_cache_after_success': False,
+    },
 
-    # 12 归档。False 只识别普通画廊文件夹，不读取、恢复或删除已有 ZIP。
-    'archive': {'make_archive': False},
+    # 14 ZIP 归档
+    'archive': {
+        # 完成后打包 ZIP。关闭时只识别普通画廊目录，不读取、恢复或删除已有 ZIP。
+        'make_archive': False,
+    },
 
-    # 13 启动：batch_reuse=True复用进程；False保留原逐URL模式。
-    'launcher': {'batch_reuse': True},
+    # 15 完整版启动方式
+    'launcher': {
+        # 完整版脚本复用单个进程，False 使用原逐链接启动方式。
+        'batch_reuse': True,
+    },
 
-    # 14 高级：Manifest、标签、页码、来源名与hash长期留在各画廊，移动画廊仍可使用。
-    # runtime_enabled控制直接xeH.py的近期记录布局；完整版BAT始终按完整批次保存，避免拆成多轮。
-    # auto_update=off保留原自定义脚本行为，不在启动时自动更新源码。
-    'advanced': {'sequential_galleries': True, 'runtime_enabled': True, 'auto_update': 'off'},
+    # 16 顺序、运行记录、远程控制与更新
+    'advanced': {
+        # 按链接顺序执行前台画廊任务，后台预检查单独控制。
+        'sequential_galleries': True,
+        # 直接运行 xeH.py 时启用按轮次记录，完整版脚本始终按整批保存。
+        'runtime_enabled': True,
+        # 程序自动更新方式，off 关闭，check 仅检查，download 下载更新。
+        'auto_update': 'off',
 
-    # 15 Manifest：长期信息精简后使用XZ压缩；不包含运行统计/文件状态指纹。
-    # compression_level：0～9，默认6；更高不保证更小，且压缩内存和耗时可能增加。
-    # max_decoded_mib：单份元数据解压/读取上限，避免损坏文件无限膨胀；不是图片预读取预算。
-    # 启动原下载流程时自动检查整个下载目录的已有清单；只处理元数据，不额外检查图片。
-    # 已精简的跳过，未完成事务延期；完整版BAT逐URL模式一轮只做一次。False仅关闭启动检查。
-    'manifest': {'manifest_auto_compact': True, 'manifest_compression_level': 6, 'manifest_max_decoded_mib': 64},
+        # 后台服务模式开关。日常使用完整版下载脚本时保持 False。
+        'daemon': False,
+
+        # 远程控制服务监听地址。localhost 只在本机监听，启用端口后生效。
+        'rpc_interface': 'localhost',
+        # 远程控制服务监听端口。None 表示不启动 RPC 服务。
+        'rpc_port': None,
+        # 远程控制服务的访问密钥，None 表示未设置。请勿把真实密钥写入公开示例。
+        'rpc_secret': None,
+        # 启动 RPC 服务后是否自动打开浏览器界面，未启用服务时无效。
+        'rpc_open_browser': True,
+
+        # 跨轮次保存和恢复原版任务会话。关闭后仍可通过画廊清单和校验检查点恢复进度。
+        'save_tasks': False,
+        # 删除任务时是否同时删除对应文件。False 保留已下载文件。
+        'delete_task_files': False,
+
+        # 允许自动更新检查测试版。auto_update 为 off 时不执行自动更新。
+        'update_beta_channel': False,
+
+        # [运行时] run_directory 本轮运行目录，由程序创建或由启动脚本传入，每轮不同。
+        # [运行时] launcher_joined 标记当前进程是否加入启动脚本创建的运行批次，由程序设置。
+        # [运行时] config_file 实际加载的配置文件路径，由配置加载器记录。切换文件使用 --config。
+        # [运行时] session_path 本轮或跨轮次的任务会话文件路径，由运行目录与 save_tasks 决定。
+    },
+
+    # 17 画廊清单（Manifest）
+    'manifest': {
+        # 启动下载时自动精简旧版清单，跳过已精简及事务未完成的画廊，不额外下载图片。
+        'manifest_auto_compact': True,
+        # 清单的 XZ 压缩级别（0～9）。较高的级别可能增加耗时和内存占用。
+        'manifest_compression_level': 6,
+        # 单份清单读取或解压后的大小上限（MiB），与图片预读取预算相互独立。
+        'manifest_max_decoded_mib': 64,
+    },
 
 }
