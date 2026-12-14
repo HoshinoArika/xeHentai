@@ -54,6 +54,15 @@ def _relative(value):
 
 
 def pack(data):
+    if 'japanese_title' in data:
+        data = dict(data)
+        old = data.pop('japanese_title')
+        meta = dict(data.get('metadata') or {})
+        if old:
+            if not isinstance(old,str) or meta.get('title_jpn') not in (None,'',old):
+                raise ValueError('conflicting japanese_title; preserving old record')
+            meta['title_jpn'] = old
+        data['metadata'] = meta
     _unknown(data,TOP_FIELDS,'manifest')
     meta=data.get('metadata') or {};_unknown(meta,META_FIELDS,'metadata')
     out={'v':1,'g':str(data['gid']),'n':data.get('total',0),'p':{}}

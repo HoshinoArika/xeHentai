@@ -12,6 +12,7 @@ import re
 import time
 
 from .site_gate import SiteStopped
+from .errors import PageError, diagnostic, transport_error
 from . import filters, util, quality_policy as policy, quality_upgrade as upgrade
 from .const import ERR_QUOTA_EXCEEDED, RE_IMGHASH, XEH_STATE_FULL_EXIT, TASK_STATE_PAUSED, TASK_STATE_WAITING
 from .integrity import MANIFEST, atomic_json, local_path
@@ -48,6 +49,7 @@ class Budget:
         self.count = self.used = self.checks = 0
         self.check_cap = options['max_quality_checks_per_run']
         self.bad_pages = 0
+        self.bad_page_limit = options['site_anomaly_threshold']
         self.quota = False
         self.maximum = options['max_upgrade_images_per_run']
         mib = options['max_upgrade_mib_per_run']
@@ -93,7 +95,7 @@ class Budget:
     def observe_page(self, ok):
         with self.lock:
             self.bad_pages = 0 if ok else self.bad_pages + 1
-            if self.bad_pages >= 3:
+            if self.bad_pages >= self.bad_page_limit:
                 raise SiteStopped('连续无法识别图片页，暂停画质查询，请检查登录或网站提示')
 
     def remaining(self):
@@ -227,6 +229,9 @@ class Pipeline:
         if code == ERR_QUOTA_EXCEEDED:
             self.budget.exhausted()
             raise Limit('站点配额不足')
+        from .const import ERR_SCAN_REGEX_FAILED
+        if code == ERR_SCAN_REGEX_FAILED:
+            raise Unavailable('图片页面结构不完整，无法识别下载地址')
         raise Unavailable('请求失败，错误码 %s' % code)
 
     def listing(self, needed):
@@ -273,7 +278,7 @@ class Pipeline:
                 self.cache_hits += 1
                 return page
             url = url or self.listing([fid]).get(fid)
-        if self.budget.bad_pages >= 3:
+        if self.budget.bad_pages >= self.budget.bad_page_limit:
             raise SiteStopped('网页持续异常，本轮停止查询')
         if not url:
             raise Unavailable('无法获取该页地址')
@@ -491,7 +496,9 @@ class Pipeline:
 
     def transfer(self, fid, page, url, existing):
         self.check()
-        raw = upgrade.scratch(self.folder, fid)
+        from .partial import Partial
+        partial = Partial(self.folder,self.task.gid,fid,page,url)
+        raw = partial.raw
         slow = speed_checker()
         sha1 = hashlib.sha1(usedforsecurity=False)
         received = 0
@@ -507,25 +514,44 @@ class Pipeline:
             sha1.update(data)
 
         def save(result):
-            with raw.open('xb') as stream:
+            with raw.open('ab' if partial.offset else 'xb') as stream:
                 self.touched.add(fid)
-                for chunk in result[0]():
-                    stream.write(chunk)
+                try:
+                    for chunk in result[0]():
+                        stream.write(chunk)
+                        partial.hash.update(chunk)
+                except BaseException:
+                    stream.flush()
+                    if partial.checkpoint():
+                        self.touched.discard(fid)
+                    raise
+            partial.marker.unlink(missing_ok=True)
 
         def receive(response, suc, fail):
+            nonlocal received
             try:
                 if response.status_code == 509 or '/509.gif' in response.url:
                     self.failed(ERR_QUOTA_EXCEEDED)
                 if response.status_code in (403,410) and url == page.full:
                     raise Expired('原图临时地址失效')
-                if response.status_code != 200 or 'text/' in response.headers.get('content-type',''):
+                if response.status_code == 416 and partial.offset:
+                    partial.reset()
+                if response.status_code not in (200,206) or 'text/' in response.headers.get('content-type',''):
                     raise Unavailable('HTTP %d 或返回非图片' % response.status_code)
                 if existing:
                     if response.content_length <= 0:
                         raise Limit('未知文件大小，保留已有图片')
                     self.budget.reserve(amount=response.content_length)
+                partial.accept(response)
+                if partial.offset:
+                    self.log.info('[断点续传] 第 %d 页，从 %d 字节继续，完整大小 %d',fid,partial.offset,partial.total)
+                    with raw.open('rb') as prior:
+                        for data in iter(lambda:prior.read(1048576),b''):
+                            self.check()
+                            sha1.update(data)
+                    received = partial.offset
                 filters.download_file_wrapper(str(self.folder))(response, suc, fail)
-                if received != response.content_length:
+                if received != partial.total:
                     raise Unavailable('图片接收不完整')
                 final = response.url
                 hashes = RE_IMGHASH.findall(final)
@@ -538,6 +564,7 @@ class Pipeline:
                     response.close()
 
         with self.request(binary=True) as req:
+            partial.prepare(req.session.headers)
             req.request('GET', url, receive, save, self.failed, stream_cb=block)
         self.check()
         if not received:
@@ -604,7 +631,10 @@ class Pipeline:
                         break
                     raise
                 except Exception as exc:
-                    reason = str(exc) if isinstance(exc, Unavailable) else type(exc).__name__
+                    if isinstance(exc,OSError) and (exc.errno or getattr(exc,'winerror',None)):
+                        raise
+                    reason = str(exc) if isinstance(exc, Unavailable) else transport_error(exc)
+                    diagnostic(self.opts,'image_transfer',exc,gid=str(self.task.gid),page=fid,attempt=attempt+1)
                     self.log.warning('下载图片 #%d 第%d次请求出错：%s', fid, attempt+1, reason)
                     if fid in self.touched:
                         upgrade.scratch(self.folder, fid).unlink(missing_ok=True)
@@ -781,7 +811,7 @@ class Pipeline:
             del self.budget.durations[:-8]
         self.task._last_verified_count = len(self.data['pages'])
         if self.task._quality_result['missing']:
-            raise ValueError('未完成页 %s；已保存有效图片' % self.task._quality_result['missing'])
+            raise PageError('未完成页 %s；已保存有效图片' % self.task._quality_result['missing'])
 
     def clear_scratch(self):
         # Only one page can own a promotion journal. Keep its source, but
@@ -814,7 +844,7 @@ class Pipeline:
             self.finished_jobs += 1
             try:
                 evidence = future.result()
-            except (InterruptedError, SiteStopped):
+            except (InterruptedError, SiteStopped,OSError):
                 raise
             except Exception as exc:
                 self.issue(fid, str(exc) if isinstance(exc, Unavailable) else type(exc).__name__)
@@ -906,7 +936,7 @@ class Pipeline:
                 self.count['accepted'] += 1
             elif not policy.confirmed(item):
                 reason = '未确认原图'
-                if self.cancelled() and policy.cached_choice(item, self.opts) == 'original':
+                if (self.cancelled() or self.engine.site_gate.stopped) and policy.cached_choice(item, self.opts) == 'original':
                     reason = {'resampled':'缩放版待升级', 'reencoded':'同尺寸转码版待升级'}.get(
                         policy.source_state(item), reason)
                 self.issues.setdefault(str(fid), reason + '，已保留现有文件')
@@ -920,7 +950,7 @@ class Pipeline:
         result = dict(states=states, missing=missing, issues=self.issues, counts=self.count,
                       metadata_reused=self.cache_hits, mode=self.opts['download_quality'],
                       total=len(ids), strict=self.strict, reused=len(ids)-len(missing)-self.count['added']-self.count['upgraded'])
-        if self.cancelled():
+        if self.cancelled() or self.engine.site_gate.stopped:
             self.log.info('画质检查中断：已确认原图 %d，已升级 %d，本地缺页 %d，画质待处理 %d，已排队未完成 %d。下次按清单恢复。',
                           states['original'], self.count['upgraded'],len(missing),
                           len(self.issues.keys()-{str(n) for n in missing}),self.started_jobs-self.finished_jobs)

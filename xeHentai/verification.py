@@ -1,6 +1,7 @@
 """Verification hooks used by the original Task/CLI/RPC pipeline."""
 import json
 from . import manifest as manifest_store
+from .errors import PageError
 import os
 from pathlib import Path
 import shutil
@@ -441,7 +442,7 @@ def _finish(task):
     if errors:task._current_images_complete=False
     selected_errors = {k: v for k, v in errors.items() if selected(task, int(k))}
     if selected_errors:
-        raise ValueError('verification failed: %s' % selected_errors)
+        raise PageError('verification failed: %s' % selected_errors)
     source_errors = {}
     if session.options['originals']:
         source_jobs = [(local_path(folder, item['original']), _original_baseline(item))
@@ -474,10 +475,10 @@ def _finish(task):
         if quality['issues']:
             row.update(status='warning', error='已有图片可用，部分页面画质待确认或升级')
             if quality['strict']:
-                raise ValueError('严格原图要求未满足，已有文件保留')
+                raise PageError('严格原图要求未满足，已有文件保留')
     if source_errors:
         write_report(task.config['dir'], [row], merge=True,options=task.config)
-        raise ValueError('retained originals failed validation: %s' % source_errors)
+        raise PageError('retained originals failed validation: %s' % source_errors)
     if task.config.get('cleanup_temp_after_success',False):
         from .gallery_cleanup import clean
         try:row['cleanup']=clean(folder,task._verification,good,task.config,session,task.logger)
