@@ -62,6 +62,13 @@ CONFIG = {
 
     # 07 图片处理
     'request_control': {
+        # ── 未识别的异常响应（不缩短服务器指定的等待） ──
+        # 连续收到无法识别的内容后首次暂停秒数，每次恢复失败加倍。
+        'unknown_response_initial_wait_seconds': 30,
+        # 未知响应保护等待上限，单位秒，不得低于首次等待。
+        'unknown_response_max_wait_seconds': 300,
+        # 同一次未知异常最多自动恢复次数，0 停止本轮并保留进度。
+        'unknown_response_max_resume_attempts': 5,
         # 单独统计图片连接故障，避免个别图片超时拖慢网页。明确站点限制始终对全批生效。
         'separate_image_network_errors': True,
         # 普通网络故障的首次重试等待秒数，后续按失败次数递增，不影响站点要求的等待时间。
@@ -111,6 +118,26 @@ CONFIG = {
     },
 
     'quality': {
+        # ── 下载中断和临时图片恢复 ──
+        # 检查本画廊对应页的遗留临时文件。关闭时保留旧文件并报告冲突。
+        'recover_existing_partials': True,
+        # 仅复用身份、来源证据及完整性均已验证的完整临时图片。
+        'reuse_verified_complete_partials': True,
+        # 清理本任务确认失效的临时文件。关闭时保留冲突文件，不覆盖。
+        'cleanup_invalid_owned_partials': True,
+        # 至少间隔多少秒更新一次下载检查点，或达到下方增量时提前更新。
+        'partial_checkpoint_seconds': 15,
+        # 自上次检查点新增多少 MiB 时保存，避免每次写入都更新 SMB 记录。
+        'partial_checkpoint_mib': 8,
+        # ── 可恢复失败页的集中补救 ──
+        # 完成画廊内其他任务后再尝试可恢复的失败页，不重复下载成功页。
+        'retry_failed_pages_after_gallery': True,
+        # 批量任务结束前补救仍未完成的页，受预算、取消和站点限制约束。
+        'retry_failed_pages_after_batch': True,
+        # 每个画廊末尾的补救轮数，0 关闭，每轮每页最多一次传输尝试。
+        'gallery_retry_rounds': 1,
+        # 本批末尾的补救轮数，0 关闭，不对删除、权限或额度异常重试。
+        'batch_retry_rounds': 1,
         # 缩放版、同尺寸转码版分别选择。inherit 跟随全局，prefer-original 优先原件，
         # accept-standard 接受展示图，prefer-smaller / prefer-larger 按体积选小 / 大，
         # keep-existing 保留有效旧图，缺页遵循全局。严格原图不允许降低要求。
@@ -170,6 +197,10 @@ CONFIG = {
         'console_show_traceback': False,      # 在终端输出内部异常的脱敏调用栈
         'diagnostic_log_enabled': True,       # 独立保存异常类型及脱敏调用栈
         'diagnostic_response_preview': True,  # 仅允许预定义的响应特征和摘要，不记录网页正文
+        # 记录短响应安全特征、阶段和重复次数，不记录请求地址或正文。
+        'diagnostic_response_classification': True,
+        # 配合 diagnostic_response_preview，仅输出白名单关键词组成的摘要，禁止原文。
+        'diagnostic_sanitized_response_text': False,
         'diagnostic_preview_max_bytes': 1024, # 单次安全摘要的字节上限
         'network_statistics_enabled': True,   # 保存本轮请求分类、间隔、流量和等待次数
         'merge_repeated_errors': True,        # 合并同一轮连续同类异常提示

@@ -11,7 +11,7 @@ from .integrity import atomic_json
 
 
 from collections import Counter, deque
-from .errors import SiteStopped, classify, fingerprint, diagnostic, ip_ban_seconds
+from .errors import SiteStopped, classify, fingerprint, diagnostic, ip_ban_seconds, response_features
 
 
 def _retry_after(value, now):
@@ -86,6 +86,9 @@ class SiteGate:
         self.opts, self.now, self.sleep = opts, clock, sleep
         self.lock = threading.Lock()
         self.until = self.attempts = self.probe = 0
+        self.kind = 'site'
+        self.streak = self.site_attempts = 0
+        self.recent_failure = None
         self.next = {}
         self.adaptive = opts.get('quality_adaptive_rate', False) and opts['request_rate_limit_enabled']
         self.interval = opts['quality_request_interval']
@@ -98,6 +101,7 @@ class SiteGate:
         self.service_wait = {}
         self.network_until = self.outages = 0
         self.stable_since = self.now()
+        self.observations = deque(maxlen=256)
         self.waiters = []
         self.epoch = 0
         self.last_status = self.last_log = float('-inf')
@@ -116,15 +120,25 @@ class SiteGate:
             if self.path.is_file():
                 data = json.loads(self.path.read_text('utf8'))
                 self.until = data['until']
+                if self.until:
+                    self.kind = data.get('kind','site')
+                    self.streak = data.get('streak',0)
+                    # A manual restart after the episode's retry ceiling may
+                    # probe again, but never before the stored deadline.
+                    if (self.kind=='unknown' and self.streak>=self.ceiling()
+                            and not (self.batch and self.batch.is_file())):
+                        self.streak=0
+                    self.wait_started = data.get('started',self.wait_started)
                 self.reason = data.get('reason','网站临时限制') if self.until else ''
                 if self.until and self.adaptive:
                     self.interval = min(opts['quality_request_max_interval'],max(self.interval,data.get('interval',0)))
-                if self.until and (not opts['auto_resume_after_site_limit'] or not opts['site_limit_max_resume_attempts']):
+                if self.until and (not opts['auto_resume_after_site_limit'] or not self.ceiling()):
                     if self.until <= self.now():
                         self.until = 0
                         self.save()
         if self.batch and self.batch.is_file():
             batch = json.loads(self.batch.read_text('utf8'))
+            self.site_attempts = batch.get('site_attempts',self.attempts)
             self.next = batch.get('next',{})
             if self.adaptive:
                 self.interval = min(opts['quality_request_max_interval'],
@@ -143,11 +157,13 @@ class SiteGate:
 
     def save(self):
         if self.path:
-            atomic_json(self.path, dict(until=self.until,reason=self.reason,interval=self.interval,attempts=self.attempts))
+            atomic_json(self.path, dict(until=self.until,reason=self.reason,interval=self.interval,
+                                        attempts=self.attempts,started=self.wait_started,
+                                        kind=self.kind,streak=self.streak))
 
     def save_batch(self):
         if self.batch:
-            atomic_json(self.batch,dict(attempts=self.attempts,next=self.next,interval=self.interval,stable=self.stable))
+            atomic_json(self.batch,dict(attempts=self.attempts,site_attempts=self.site_attempts,next=self.next,interval=self.interval,stable=self.stable))
 
     def _adjust(self, failed):
         if not self.adaptive:
@@ -299,12 +315,24 @@ class SiteGate:
             self.stats[kind+'_gap_count'] += 1
         self.last_start[kind] = now
 
+    def ceiling(self):
+        return self.opts['unknown_response_max_resume_attempts' if self.kind=='unknown'
+                         else 'site_limit_max_resume_attempts']
+
+    def used(self):
+        return self.streak if self.kind=='unknown' else self.site_attempts
+
+    def status_text(self):
+        left = max(0,math.ceil(self.until-self.now()))
+        eta = time.strftime('%H:%M:%S',time.localtime(self.until))
+        return '%s | 剩余 %d:%02d | %s 恢复检查 | 尝试 %d/%d' % (
+            self.reason,left//60,left%60,eta,self.used(),self.ceiling())
+
     def _status(self, req, now):
         if now-self.last_status < self.opts['site_wait_progress_seconds']:
             return
         self.last_status = now
-        message = '[等待恢复] %s，剩余 %d 秒，恢复尝试 %d/%d' % (
-            self.reason, max(0,math.ceil(self.until-now)),self.attempts,self.opts['site_limit_max_resume_attempts'])
+        message = '[等待恢复] ' + self.status_text()
         log = getattr(self,'logger',None) or req.logger
         live = getattr(log,'show_download',lambda *a:False)(self,message,'等待')
         if not live or now-self.last_log >= self.opts['site_wait_log_interval_seconds']:
@@ -333,7 +361,7 @@ class SiteGate:
                     wait = max(0,self.until-now)
                     if self.until:
                         if not self.probe and (not self.opts['auto_resume_after_site_limit'] or
-                                              self.attempts >= self.opts['site_limit_max_resume_attempts']):
+                                              self.used() >= self.ceiling()):
                             self.stopped = True
                             raise SiteStopped(self.reason+'，已保存等待时间，本轮停止请求')
                         if self.probe and self.probe != id(req):
@@ -350,6 +378,8 @@ class SiteGate:
                     if wait <= 0:
                         if self.until and not self.probe:
                             self.attempts += 1
+                            if self.kind=='site':
+                                self.site_attempts += 1
                             self.save_batch()
                             self.probe = id(req)
                             req.logger.info('[恢复检查] 仅放行一个请求，等待有效内容')
@@ -366,8 +396,25 @@ class SiteGate:
             with self.lock:
                 self.waiters.remove(ticket)
 
-    def _pause(self,req,delay,reason):
-        self.reason = reason
+    def _pause(self,req,delay,reason,kind='site'):
+        if self.probe == id(req):
+            self.stats['failed_probes'] += 1
+            self.streak = self.streak+1 if kind==self.kind else 0
+        elif not self.until:
+            self.streak = 0
+            if kind=='unknown' and self.recent_failure:
+                when,count = self.recent_failure
+                if self.now()-when < self.opts['site_anomaly_window_seconds']:
+                    self.streak = count
+        extra = self.opts['site_limit_extra_wait_seconds']
+        if kind=='unknown':
+            extra = 0
+            delay = min(self.opts['unknown_response_max_wait_seconds'],
+                        self.opts['unknown_response_initial_wait_seconds']*2**min(20,self.streak))
+        deadline = self.now()+delay+extra
+        # A late in-flight response may extend a cooldown but never shorten it.
+        if deadline >= self.until:
+            self.kind,self.reason = kind,reason
         if not self.until:
             self.wait_started = self.now()
         self.probe = 0
@@ -375,13 +422,14 @@ class SiteGate:
         self.bad.clear()
         self.image_bad.clear()
         self._adjust(True)
-        self.until = max(self.until,self.now()+delay+self.opts['site_limit_extra_wait_seconds'])
+        self.until = max(self.until,deadline)
         self.stats['pause_count'] += 1
         self.last_status = float('-inf')
         self.save()
         log = getattr(self,'logger',None) or req.logger
-        log.warning('[全局暂停] %s，暂停前后台新请求 %d 秒，已完成的页面保留',
-                    reason,math.ceil(self.until-self.now()))
+        log.warning('[全局暂停] %s，暂停前后台新请求 %d 秒，已完成的页面保留 | 额外等待 %d 秒 | %s 恢复检查',
+                    self.reason,math.ceil(self.until-self.now()),extra,
+                    time.strftime('%H:%M:%S',time.localtime(self.until)))
         return True
 
     def _anomaly(self, req, response, category, probe, default):
@@ -395,7 +443,13 @@ class SiteGate:
                 self.stats['repeated_responses'] += 1
         size = getattr(response,'content_length',0)
         status = getattr(response,'status_code',0)
+        repeats=0
+        if tag:
+            self.observations.append((now,tag))
+            repeats=sum(1 for when,key in self.observations
+                        if key==tag and now-when<=opts['site_anomaly_window_seconds'])
         diagnostic(opts,category,status=status,size=size,kind=getattr(req,'_site_kind','other'),
+                   **response_features(response,opts,req,repeats),
                    fingerprint=tag[:opts['diagnostic_preview_max_bytes']] if tag and opts['diagnostic_response_preview'] else None)
         bad = self.image_bad if getattr(req,'_site_kind','') == 'image' else self.bad
         cutoff = now-opts['site_anomaly_window_seconds']
@@ -408,7 +462,9 @@ class SiteGate:
             req.logger.warning('[响应异常] %s，HTTP %d，%d B，连续 %d 次',why,status,size,n)
         if probe or (opts['site_anomaly_detection'] and opts['site_pause_unknown_response'] and
                      n >= opts['site_anomaly_threshold']):
-            return self._pause(req,default,'恢复检查未通过' if probe else '连续 %d 次异常，%s，原因待确认'%(n,why))
+            event = '恢复检查未通过' if probe else '连续 %d 次异常'%n
+            return self._pause(req,default,'%s，%s，HTTP %d · %d B，未知响应保护' %
+                               (event,why,status,size),'unknown')
         if bad is self.bad or not opts['separate_image_network_errors']:
             self._adjust(True)
         return False
@@ -417,10 +473,13 @@ class SiteGate:
         """Return True to retry the same request after the gate has granted permission."""
         with self.lock:
             probe = self.probe == id(req)
-            default = self.opts['site_limit_default_wait_seconds'] * 2**min(4,self.attempts)
+            depth = (self.streak+int(probe)) if self.kind=='site' else 0
+            default = self.opts['site_limit_default_wait_seconds'] * 2**min(4,depth)
             delay, reason = _limit_info(response,self.now(),default) if response is not None else (None, '')
             if delay is not None:
                 self.stats['site_limit_events'] += 1
+                diagnostic(self.opts,'site_limit',status=response.status_code,delay=delay,
+                           **response_features(response,self.opts,req,0))
                 return self._pause(req,delay,reason)
             if getattr(req,'_site_epoch',self.epoch) != self.epoch:
                 # No pre-pause response may clear the cooldown. Preserve valid
@@ -429,7 +488,7 @@ class SiteGate:
             if response is None:
                 self._network_error(req, getattr(req, '_failure_kind','connection'))
                 if probe:
-                    return self._pause(req,default,'恢复检查连接失败')
+                    return self._pause(req,default,'恢复检查连接失败，网络保护','unknown')
                 return False
             kind = getattr(req,'_site_kind','other')
             category = classify(response,kind,self.opts['site_response_validation'] or
@@ -451,7 +510,7 @@ class SiteGate:
                                   getattr(req,'_site_invalid',0)+1 < self.opts['site_anomaly_threshold'])
             if category in ('resource','quota','removed'):
                 if probe:
-                    return self._pause(req,default,'恢复检查未获得有效页面')
+                    return self._pause(req,default,'恢复检查未获得有效页面','unknown')
                 return False
             if category=='image' and probe:
                 # A header alone does not confirm that the stream contains an image.
@@ -463,6 +522,9 @@ class SiteGate:
             return False
 
     def _resume(self, req):
+        if self.kind=='unknown':
+            self.recent_failure = self.now(),self.streak+1
+        self.kind,self.streak = 'site',0
         self.probe = self.until = 0
         self.reason = ''
         self.bad.clear()
@@ -484,4 +546,4 @@ class SiteGate:
             if verified:
                 self._resume(req)
             else:
-                self._pause(req,self.opts['site_limit_default_wait_seconds'],'恢复检查未完成')
+                self._pause(req,self.opts['site_limit_default_wait_seconds'],'恢复检查未完成','unknown')

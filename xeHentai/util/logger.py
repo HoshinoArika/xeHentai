@@ -67,7 +67,7 @@ class Logger(object):
         self._activity_colors = {}
         # Keep the file sinks plain and the status labels meaningful without color.
         palette = {'检查': (9,94), '补缺': (10,92), '修复': (14,93),
-                   '原图升级': (13,95), '本地复用': (11,96), '等待': (6,33),
+                   '原图升级': (13,95), '本地复用': (11,96), '等待': (14,93), '网站限制': (13,95),
                    '刷新': (11,96), '恢复': (10,92), '续传': (9,94)}
         self.__set_error_color = lambda: None
         self.__set_warning_color = lambda: None

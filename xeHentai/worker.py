@@ -154,6 +154,7 @@ class HttpReq(object):
                         details = {}
                         if gate.opts['network_stage_diagnostics']:
                             details = dict(phase='response', cause=self._failure_kind,
+                                           proxy_enabled=bool(self.proxy),
                                            elapsed=round(gate.now()-self._stage_start,3),
                                            page=getattr(self,'_page',None))
                             if gate.opts['network_host_statistics']:

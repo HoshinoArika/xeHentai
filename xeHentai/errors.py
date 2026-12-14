@@ -176,6 +176,34 @@ def classify(response, kind, strict=True):
     return 'valid'
 
 
+def response_features(response, opts, req, repeats):
+    """Use allowlisted labels only. Do not copy substrings, raw MIME values or URLs."""
+    if not opts['diagnostic_response_classification']:
+        return {}
+    mime = response.headers.get('content-type','').split(';')[0].strip().lower()
+    if mime not in ('application/json','text/plain','text/html','application/xhtml+xml','image/jpeg','image/png'):
+        mime = 'other'
+    features = dict(mime=mime, repeats=repeats)
+    for key in ('gid','page'):
+        value = getattr(req,'_'+key,None)
+        if isinstance(value,(int,str)) and re.fullmatch(r'[0-9]{1,15}',str(value)):
+            features[key]=value
+    body = getattr(response,'_content',None)
+    if not isinstance(body,bytes) or not 0 < len(body) <= opts['site_short_response_bytes']:
+        return features
+    text = ' '.join(unescape(re.sub(r'<[^>]*>',' ',body.decode('utf8','replace'))).lower().split())
+    rules = {'ip_limit':r'your ip address has been temporarily banned|excessive page ?loads',
+             'expiry':r'the ban expires in', 'login':r'log[ -]?in|sign in|captcha',
+             'quota':r'image viewing limits|quota exceeded',
+             'gateway':r'gateway|proxy error|upstream|cloudflare',
+             'rate':r'too many requests|rate limit'}
+    flags = [label for label,pattern in rules.items() if re.search(pattern,text)]
+    features.update(signals=flags,seconds=ip_ban_seconds(text))
+    if opts['diagnostic_response_preview'] and opts['diagnostic_sanitized_response_text']:
+        features['summary']=(' '.join(flags) or 'unclassified')[:opts['diagnostic_preview_max_bytes']]
+    return features
+
+
 def fingerprint(response, opts):
     if (not opts.get('site_response_fingerprint',True) or response is None
             or not 0 < response.content_length <= opts['site_short_response_bytes']
