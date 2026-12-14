@@ -60,6 +60,98 @@ class Replay(unittest.TestCase):
                     continue  # old task loop proceeds to the next gallery
         return completed
 
+    def test_public_ip_notice_and_expiry_variants(self):
+        from xeHentai.site_gate import cooldown
+        prefix = 'Your IP address has been temporarily banned for excessive pageloads.'
+        for code, body, expected in [
+                (200, prefix+' The ban expires in 1 days', 86400),
+                (403, prefix+' Last check 9 hours ago. The ban expires in 2 hours and 34 minutes. Retry policy 8 days.', 9240),
+                (200, '<html><body>Your IP<br>address has been temporarily <b>banned</b>. '
+                      'The ban expires in&nbsp;1 minute and 3 seconds.</body></html>', 63),
+                (429, prefix+' The ban expires in 2 minutes', 120),
+                (503, prefix+' The ban expires in 1 day, 2 hours, 3 minutes and 4 seconds.', 93784),
+                (200, prefix+' The ban expires in unknown. Other policy 60 minutes.', 10),
+                (200, 'Viewing quota exceeded. Check in 4 minutes.', None),
+                (200, 'The ban expires in 1 hour', None),
+                (200, BAD.ljust(242,'x'), None),
+                (200, HTML+'<p>'+prefix+' The ban expires in 5 minutes.</p>', None)]:
+            with self.subTest(code=code, body=body):
+                self.assertEqual(cooldown(response(code,body),self.now,10), expected)
+        for retry, expected in [('20',60),('90',90)]:
+            r = response(429,prefix+' The ban expires in 1 minute',retry)
+            self.assertEqual(cooldown(r,self.now,10),expected)
+        image = response(body=prefix)
+        image.headers['Content-Type'] = 'image/webp'
+        self.assertIsNone(cooldown(image,self.now,10))
+
+    def test_ban_without_expiry_in_metadata(self):
+        from xeHentai.const import ERR_IP_BANNED
+        errors = []
+        notice = 'Your IP address has been temporarily banned'
+        result = filters.flt_metadata(response(body=notice),self.fail,errors.append)
+        self.assertEqual(errors,[ERR_IP_BANNED])
+        self.assertTrue(result)
+
+    def test_stream_notice_does_not_read_images_or_unbounded_text(self):
+        import io
+        import requests
+        from xeHentai.worker import _buffer_stream_notice
+        r = requests.Response()
+        r.status_code = 200
+        r.headers['Content-Type'] = 'image/jpeg'
+        r.raw = io.BytesIO(b'x'*50000)
+        _buffer_stream_notice(r)
+        self.assertEqual(r.raw.tell(),0)
+        r.headers['Content-Type'] = 'text/plain'
+        with patch.object(r,'close') as close:
+            _buffer_stream_notice(r)
+            close.assert_called_once()
+            self.assertLessEqual(r.raw.tell(),16384+4096)
+
+    def test_streamed_notice_without_length_retries_same_image(self):
+        import io
+        import requests
+        req = self.request()
+        url = 'https://example.invalid/fixture.jpg'
+        notice = requests.Response()
+        notice.status_code = 200
+        notice.headers['Content-Type'] = 'text/plain'
+        notice.raw = io.BytesIO(b'Your IP address has been temporarily banned. The ban expires in 3 minutes.')
+        image = response(body='fixture')
+        image.headers['Content-Type'] = 'image/jpeg'
+        def verified(r, *args):
+            r._payload_complete = True
+            return r.content
+        with patch.object(req.session,'request',side_effect=[notice,image]) as get:
+            result = req.request('GET',url,verified,None,None,stream_cb=Mock())
+        self.assertEqual(result,b'fixture')
+        self.assertEqual([c.args[1] for c in get.call_args_list],[url,url])
+        self.assertEqual(self.now,10180)
+        self.assertEqual(self.gate.stats['site_limit_events'],1)
+        self.assertFalse(self.gate.until)
+
+    def test_ip_notice_controls_probe_and_wait_log(self):
+        req = self.request()
+        req._site_kind = 'image'
+        self.opts['site_limit_extra_wait_seconds'] = 30
+        r = response(body='Your IP address has been temporarily banned. '+BAD+'The ban expires in 2 minutes.')
+        r.headers['Content-Type'] = 'text/plain'
+        self.gate.enter(req,True)
+        self.assertTrue(self.gate.complete(req,r))
+        self.assertEqual(self.gate.until-self.now,150)
+        self.assertIn('IP',self.gate.reason)
+        self.assertIn('120',self.gate.reason)
+        self.assertNotIn('private_value',str(req.logger.mock_calls))
+        restored = SiteGate(self.opts,lambda:self.now,self.sleep)
+        req._site_kind = 'gallery'
+        restored.enter(req,True)
+        self.assertEqual(self.now,10150)
+        self.assertTrue(restored.complete(req,response(body='Your IP address has been temporarily banned. The ban expires in 7 seconds.')))
+        self.assertEqual(restored.until-self.now,37)
+        restored.enter(req,True)
+        self.assertFalse(restored.complete(req,response(body=HTML)))
+        self.assertFalse(restored.until)
+
     def test_141_stops_before_35(self):
         self.opts['auto_resume_after_site_limit'] = False
         self.assertEqual(self.batch(False),list(range(1,34)))

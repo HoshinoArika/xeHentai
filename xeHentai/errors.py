@@ -1,5 +1,6 @@
 """Classify expected request failures without exposing headers, URLs or bodies."""
 import hashlib
+from html import unescape
 import json
 import re
 import threading
@@ -94,6 +95,34 @@ def request_kind(url, binary):
     if path.startswith('/mpv/'):
         return 'mpv'
     return 'other'
+
+
+_TIME_UNITS = {'day':86400, 'hour':3600, 'minute':60, 'second':1}
+_TIME_PART = re.compile(r'([0-9]{1,8})\s*(day|hour|minute|second)s?\b')
+
+
+def ip_ban_seconds(text):
+    """None for other pages, zero for a ban without a usable expiry."""
+    if not text or len(text) > 16384:
+        return None
+    text = re.sub(r'<(head|script|style)\b[^>]*>.*?</\1\s*>', ' ', text, flags=re.I|re.S)
+    text = ' '.join(unescape(re.sub(r'<[^>]*>', ' ', text)).lower().lstrip('\ufeff').split())
+    if not re.search(r'\byour ip address has been temporarily banned\b', text):
+        return None
+    expiry = re.search(r'\bthe ban expires in\b\s*:?\s*', text)
+    if expiry:
+        tail = text[expiry.end():]
+    else:
+        # Older short notices put a bare duration after the first sentence.
+        tail = text.partition('.')[2].strip()
+    total = 0
+    for _ in range(4):
+        part = _TIME_PART.match(tail)
+        if not part:
+            break
+        total += int(part[1]) * _TIME_UNITS[part[2]]
+        tail = re.sub(r'^[,\s]+(?:and\s+)?', '', tail[part.end():])
+    return total
 
 
 def classify(response, kind, strict=True):

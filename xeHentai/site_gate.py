@@ -11,37 +11,60 @@ from .integrity import atomic_json
 
 
 from collections import Counter, deque
-from .errors import SiteStopped, classify, fingerprint, diagnostic
+from .errors import SiteStopped, classify, fingerprint, diagnostic, ip_ban_seconds
+
+
+def _retry_after(value, now):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        if value:
+            try:
+                date = parsedate_to_datetime(value)
+                if date.tzinfo is None:
+                    date = date.replace(tzinfo=timezone.utc)
+                return max(0, math.ceil(date.timestamp()-now))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return None
+
+
+def _limit_info(response, now, default):
+    """Return (delay, safe reason). Never log raw notices or inspect image data."""
+    retry = response.headers.get('Retry-After')
+    code = response.status_code
+    header_limit = code == 429 or (code == 503 and retry)
+    hint = _retry_after(retry, now) if retry else None
+    if (code in (200,403,429,503) and
+            not response.headers.get('content-type','').lower().startswith('image/') and
+            response.content_length <= 16384 and (response.content_length or response.raw is None)):
+        text = response.text.lower()
+        # A normal gallery can contain comments quoting an entire ban notice.
+        if not re.search(r'id=["\x27]gn["\x27]', text):
+            seconds = ip_ban_seconds(text)
+            if seconds is not None:
+                reason = 'IP 临时限制'
+                if seconds:
+                    reason += '，网站提示 %d 秒' % seconds
+                if hint is not None and (not seconds or hint > seconds):
+                    reason += '，Retry-After 指定 %d 秒' % hint
+                    return hint, reason
+                if seconds:
+                    return seconds, reason
+                return default, reason+'，未提供有效时长，按配置退避'
+            if not header_limit and re.search(r'temporarily blocked|too many requests|excessive (?:page ?loads|requests)', text):
+                seconds = sum(int(n)*{'day':86400,'hour':3600,'minute':60,'second':1}[unit]
+                              for n,unit in re.findall(r'\b(\d{1,8})\s*(day|hour|minute|second)s?\b', text))
+                return seconds or default, '网站临时限制'
+    if header_limit:
+        if hint is not None:
+            return hint, '网站临时限制，Retry-After 指定 %d 秒' % hint
+        return default, '网站临时限制，未提供有效时长，按配置退避'
+    return None, ''
 
 
 def cooldown(response, now, default):
-    """Return seconds, or None for a normal response. Never read an image stream."""
-    retry = response.headers.get('Retry-After')
-    if response.status_code == 429 or (response.status_code == 503 and retry):
-        try:
-            return max(0, int(retry))
-        except (TypeError, ValueError):
-            if retry:
-                try:
-                    date = parsedate_to_datetime(retry)
-                    if date.tzinfo is None:
-                        date = date.replace(tzinfo=timezone.utc)
-                    return max(0, math.ceil(date.timestamp()-now))
-                except (TypeError, ValueError, OverflowError):
-                    pass
-        return default
-    if response.status_code not in (200,403,503):
-        return None
-    if response.headers.get('content-type','').lower().startswith('image/'):
-        return None
-    if response.content_length > 16384 or (not response.content_length and response.raw is not None):
-        return None
-    text = response.text.lower()
-    if not re.search(r'your ip address has been temporarily banned|temporarily blocked|too many requests|excessive (?:page ?loads|requests)', text):
-        return None
-    seconds = sum(int(n)*{'day':86400,'hour':3600,'minute':60,'second':1}[unit]
-                  for n,unit in re.findall(r'\b(\d+)\s*(day|hour|minute|second)s?\b', text))
-    return seconds or default
+    return _limit_info(response, now, default)[0]
 
 
 def log_statistics(log, values):
@@ -395,10 +418,10 @@ class SiteGate:
         with self.lock:
             probe = self.probe == id(req)
             default = self.opts['site_limit_default_wait_seconds'] * 2**min(4,self.attempts)
-            delay = None if response is None else cooldown(response,self.now(),default)
+            delay, reason = _limit_info(response,self.now(),default) if response is not None else (None, '')
             if delay is not None:
                 self.stats['site_limit_events'] += 1
-                return self._pause(req,delay,'网站临时限制')
+                return self._pause(req,delay,reason)
             if getattr(req,'_site_epoch',self.epoch) != self.epoch:
                 # No pre-pause response may clear the cooldown. Preserve valid
                 # in-flight data, and defer invalid pages until the next grant.

@@ -32,7 +32,7 @@ def login_exhentai(r, suc, fail):
 
 
 def flt_metadata(r, suc, fail):
-    from .errors import PageError
+    from .errors import PageError, ip_ban_seconds
     # input index response
     # add gallery meta if suc; return errorcode if fail
     # TODO: catch re exceptions
@@ -44,9 +44,11 @@ def flt_metadata(r, suc, fail):
         return fail(ERR_GALLERY_UNAVAILABLE)
     if re.match("This gallery is pining for the fjords", r.text):
         return fail(ERR_ONLY_VISIBLE_EXH)
-    elif re.match("Your IP address has been temporarily banned", r.text):
-        fail(ERR_IP_BANNED)
-        return re.findall("The ban expires in (.+)", r.text)[0]
+    if not re.search(r'id=["\x27]gn["\x27]', r.text or ''):
+        seconds = ip_ban_seconds(r.text)
+        if seconds is not None:
+            fail(ERR_IP_BANNED)
+            return '%ds' % seconds if seconds else '?'
     if r.status_code != 200:
         raise PageError('画廊页面不可用，HTTP %s，请检查访问权限' % r.status_code)
     if not re.search(r'id=["\x27]gn["\x27]', r.text):

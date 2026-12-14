@@ -68,6 +68,28 @@ class FallbackIpAdapter(HTTPAdapter):
             url = "https://%s" % url[7:]
         return requests.adapters.HTTPAdapter.cert_verify(self, conn, url, verify, cert)
 
+def _buffer_stream_notice(response):
+    """Inspect short text in place of an image before taking the shared gate lock."""
+    if (response.status_code not in (200, 403, 429, 503) or
+            not response.headers.get('content-type', '').lower().startswith(('text/', 'application/xhtml')) or
+            response.headers.get('content-length') or response.raw is None):
+        return
+    data = bytearray()
+    try:
+        for chunk in response.iter_content(4096):
+            if len(data) + len(chunk) > 16384:
+                # Unknown-length text cannot be used as an image. Keep the normal
+                # invalid-response handling without loading an unbounded body.
+                response.close()
+                return
+            data.extend(chunk)
+    except BaseException:
+        response.close()
+        raise
+    # iter_content consumed the stream. Restore it for classification/diagnostics.
+    response._content = bytes(data)
+
+
 class HttpReq(object):
     def __init__(self, headers = {}, proxy = None, proxy_policy = None, retry = 10, timeout = 20, logger = None, tname = "main"):
         self.session = requests.Session()
@@ -124,6 +146,8 @@ class HttpReq(object):
                 try:
                     r = f(method, url, allow_redirects=False, data=data,
                           timeout=self.timeout, stream=stream_cb is not None)
+                    if gate and stream_cb:
+                        _buffer_stream_notice(r)
                 except requests.RequestException as exc:
                     if gate:
                         self._failure_kind = transport_kind(exc)
@@ -158,7 +182,7 @@ class HttpReq(object):
             else:
                 if str(r.headers.get('content-length','')).isdigit():
                     r.content_length = int(r.headers.get('content-length'))
-                elif not stream_cb:
+                elif not stream_cb or isinstance(getattr(r, "_content", None), bytes):
                     r.content_length = len(r.content)
                 else:
                     r.content_length = 0
