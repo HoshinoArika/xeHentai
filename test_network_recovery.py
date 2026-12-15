@@ -42,6 +42,87 @@ class RecoveryTests(unittest.TestCase):
             gate.complete(self.req, None)
             gate.release(self.req)
 
+    def test_recovery_resets_slot_with_one_verified_image(self):
+        self.gate.interval = 8.54296875
+        self.image(True)
+        self.assertEqual(self.gate.interval,.5)
+        self.assertEqual(self.gate.next['main'], self.now+.5)
+        self.image(True)
+        self.assertEqual(self.now,1000.5)
+
+    def test_expired_wait_excludes_closed_hours_and_releases_slot(self):
+        self.gate.interval = 8.54296875
+        self.gate.until = self.now+20
+        self.gate.save()
+        self.now += 28013
+        self.gate = site_gate.SiteGate(self.opts, lambda:self.now,self.sleep)
+        self.image(True)
+        self.assertEqual(self.gate.stats['waiting_seconds'],0)
+        self.assertEqual(self.gate.interval,.5)
+        self.assertFalse(self.gate.until)
+        self.assertEqual(json.loads(self.gate.batch.read_text())['interval'],.5)
+
+    def test_unknown_retry_starts_a_new_episode_after_success(self):
+        self.req._site_kind='gallery'
+        from test_site_recovery import HTML
+        for _ in range(2):
+            for n in range(self.opts['site_anomaly_threshold']):
+                self.gate.enter(self.req,True)
+                self.gate.complete(self.req,response(body='unknown'))
+            self.assertEqual(self.gate.until-self.now,self.opts['unknown_response_initial_wait_seconds'])
+            self.assertEqual(self.gate.interval,.75)
+            self.gate.enter(self.req,True)
+            self.gate.complete(self.req,response(body=HTML))
+            self.assertEqual(self.gate.interval,.5)
+
+    def test_reset_preserves_floor_and_gradual_is_opt_in(self):
+        self.opts['image_request_interval']=1.25
+        self.gate.interval=8.54296875
+        self.image(True)
+        self.assertEqual(self.gate.next['main'],self.now+1.25)
+        self.opts['adaptive_recovery_mode']='gradual'
+        self.gate.interval=8
+        self.image(True)
+        self.assertEqual(self.gate.interval,8)
+        self.image(True)
+        self.now+=60
+        self.image(True)
+        self.assertAlmostEqual(self.gate.interval,5.2)
+        with self.assertRaises(ValueError):
+            configuration.validate(dict(self.opts,adaptive_recovery_mode='bogus'))
+
+    def test_late_response_and_incomplete_image_cannot_restore_rate(self):
+        self.gate.enter(self.req,True)
+        r=response()
+        r.headers['Content-Type']='image/png'
+        self.gate.complete(self.req,r)
+        self.gate._adjust(True)
+        self.gate.release(self.req,verified=True)
+        self.assertEqual(self.gate.interval,.75)
+        self.gate.enter(self.req,True)
+        self.assertTrue(self.gate.needs_image_validation(self.req))
+        self.gate.complete(self.req,r)
+        self.gate.release(self.req,verified=False)
+        self.assertEqual(self.gate.interval,.75)
+        self.image(True)
+        self.assertEqual(self.gate.interval,.5)
+
+    def test_multiple_inflight_notices_extend_one_deadline(self):
+        self.opts['site_limit_extra_wait_seconds']=0
+        self.gate.enter(self.req,True)
+        other=HttpReq(logger=Mock(),retry=1)
+        self.addCleanup(other.session.close)
+        self.gate.enter(other,True)
+        self.gate.complete(self.req,response(429,retry='60'))
+        self.gate.complete(other,response(429,retry='120'))
+        self.assertEqual(self.gate.interval,.75)
+        self.assertEqual(self.gate.stats['pause_count'],1)
+        self.assertEqual(self.gate.until-self.now,120)
+        self.image(True)
+        self.assertEqual(self.gate.interval,.5)
+        self.assertEqual(self.gate.stats['waiting_seconds'],120)
+        self.assertEqual(self.gate.stats['request_site_wait_seconds'],120)
+
     def test_interleaved_image_successes_are_not_consecutive_failures(self):
         for ok in (False, True, False, True, False):
             self.image(ok)

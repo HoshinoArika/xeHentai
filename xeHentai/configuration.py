@@ -120,6 +120,13 @@ def validate(values):
         v=values[key]
         if v is not None and (type(v) not in (float,int) or not 0 < v < float('inf')):
             raise ValueError(key+' must be positive seconds or None')
+    if values['adaptive_recovery_mode'] not in ('immediate','gradual'):
+        raise ValueError('adaptive_recovery_mode must be immediate or gradual')
+    for key,limit in (('background_directory_lookahead',128),('background_manifest_lookahead',64),
+                      ('background_metadata_lookahead',32),('background_local_workers',8),
+                      ('background_metadata_workers',4)):
+        if type(values[key]) is not int or not 1<=values[key]<=limit:
+            raise ValueError('%s must be 1..%d'%(key,limit))
     if values['background_request_priority'] not in ('low','normal'):
         raise ValueError('invalid background_request_priority')
     for key in ('network_retry_wait_seconds', 'network_retry_max_wait_seconds',

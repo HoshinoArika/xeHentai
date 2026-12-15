@@ -669,8 +669,8 @@ class Pipeline:
                 proof.append(evidence())
                 partial.mark_complete()
                 self.completed_scratch.add(fid)
-                if self.engine.site_gate.probe == id(req):
-                    # A recovery probe must validate the payload before releasing peers.
+                if self.engine.site_gate.needs_image_validation(req):
+                    # A complete byte count alone cannot reset the request rate.
                     from .integrity import inspect_image
                     inspect_image(raw)
             finally:

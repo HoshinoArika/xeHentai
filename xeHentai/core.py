@@ -637,7 +637,7 @@ class xeHentai(object):
             self.site_gate.write_stats()
             if self.cfg.get('network_statistics_enabled') and not self.cfg.get('launcher_joined'):
                 from .site_gate import log_statistics
-                log_statistics(self.logger,self.site_gate.stats)
+                log_statistics(self.logger,self.site_gate.snapshot())
         except (OSError,ValueError):
             self.logger.warning('本轮网络统计保存失败')
         if self.site_gate.next:

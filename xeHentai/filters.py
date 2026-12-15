@@ -45,7 +45,7 @@ def flt_metadata(r, suc, fail):
     if re.match("This gallery is pining for the fjords", r.text):
         return fail(ERR_ONLY_VISIBLE_EXH)
     if not re.search(r'id=["\x27]gn["\x27]', r.text or ''):
-        seconds = ip_ban_seconds(r.text)
+        seconds = ip_ban_seconds(r.text,getattr(r,'url',None))
         if seconds is not None:
             fail(ERR_IP_BANNED)
             return '%ds' % seconds if seconds else '?'

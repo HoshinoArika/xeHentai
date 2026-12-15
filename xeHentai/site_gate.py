@@ -41,7 +41,7 @@ def _limit_info(response, now, default):
         text = response.text.lower()
         # A normal gallery can contain comments quoting an entire ban notice.
         if not re.search(r'id=["\x27]gn["\x27]', text):
-            seconds = ip_ban_seconds(text)
+            seconds = ip_ban_seconds(text,getattr(response,'url',None))
             if seconds is not None:
                 reason = 'IP 临时限制'
                 if seconds:
@@ -79,6 +79,10 @@ def log_statistics(log, values):
     log.info('[网络统计] 连接及传输异常 %d · 网络等待 %d 次 · 明确网站限制 %d 次 · 全局暂停 %d 次 · 恢复 %d 次',
              count('network_errors'),count('network_pauses'),count('site_limit_events'),
              count('pause_count'),count('resume_count'))
+    log.info('[等待统计] 本轮站点暂停 %.2f 秒；请求累计等待（可重叠）限速 %.2f 秒、排队 %.2f 秒、网络退避 %.2f 秒、站点 %.2f 秒',
+             values.get('waiting_seconds',0),values.get('request_rate_wait_seconds',0),
+             values.get('request_queue_wait_seconds',0),values.get('request_network_wait_seconds',0),
+             values.get('request_site_wait_seconds',0))
 
 
 class SiteGate:
@@ -90,6 +94,8 @@ class SiteGate:
         self.streak = self.site_attempts = 0
         self.recent_failure = None
         self.next = {}
+        self.slots = {}
+        self.rate_epoch = 0
         self.adaptive = opts.get('quality_adaptive_rate', False) and opts['request_rate_limit_enabled']
         self.interval = opts['quality_request_interval']
         self.stable = 0
@@ -128,7 +134,8 @@ class SiteGate:
                     if (self.kind=='unknown' and self.streak>=self.ceiling()
                             and not (self.batch and self.batch.is_file())):
                         self.streak=0
-                    self.wait_started = data.get('started',self.wait_started)
+                    # Elapsed time before this engine started belongs to an earlier run.
+                    self.wait_started = self.now()
                 self.reason = data.get('reason','网站临时限制') if self.until else ''
                 if self.until and self.adaptive:
                     self.interval = min(opts['quality_request_max_interval'],max(self.interval,data.get('interval',0)))
@@ -140,6 +147,7 @@ class SiteGate:
             batch = json.loads(self.batch.read_text('utf8'))
             self.site_attempts = batch.get('site_attempts',self.attempts)
             self.next = batch.get('next',{})
+            self.slots = batch.get('slots',{})
             if self.adaptive:
                 self.interval = min(opts['quality_request_max_interval'],
                                     max(opts['quality_request_min_interval'], batch.get('interval',self.interval)))
@@ -163,12 +171,40 @@ class SiteGate:
 
     def save_batch(self):
         if self.batch:
-            atomic_json(self.batch,dict(attempts=self.attempts,site_attempts=self.site_attempts,next=self.next,interval=self.interval,stable=self.stable))
+            atomic_json(self.batch,dict(attempts=self.attempts,site_attempts=self.site_attempts,next=self.next,slots=self.slots,
+                                        interval=self.interval,stable=self.stable))
+
+    def _immediate(self):
+        return (self.opts['adaptive_rate_recovery_enabled'] and
+                self.opts['adaptive_recovery_mode']=='immediate')
+
+    def needs_image_validation(self, req):
+        """Only recovery candidates need an extra decode before the normal commit."""
+        with self.lock:
+            return self.probe==id(req) or (
+                self.adaptive and self._immediate() and not self.until and
+                self.interval>self.opts['quality_request_interval'] and
+                getattr(req,'_rate_epoch',None)==self.rate_epoch)
+
+    def _restore_rate(self, req):
+        """Remove only adaptive delay. Preserve per-kind floors and explicit deadlines."""
+        if not self.adaptive or not self._immediate():
+            return
+        base = self.opts['quality_request_interval']
+        old = self.interval
+        self.interval, self.stable, self.stable_since = base, 0, self.now()
+        for key,(start,floor) in self.slots.items():
+            self.next[key] = start + max(base,floor)
+        if old != base:
+            self.stats['immediate_rate_resets'] += 1
+            req.logger.info('[限速恢复] 有效响应已确认，请求间隔 %.3f → %.3f 秒',old,base)
+        self.save_batch()
 
     def _adjust(self, failed):
         if not self.adaptive:
             return
         if failed:
+            self.rate_epoch += 1
             self.stable = 0
             self.stable_since = self.now()
             self.interval = min(self.opts['quality_request_max_interval'],
@@ -236,7 +272,8 @@ class SiteGate:
         failures.append((now, service, kind, cause))
         # Keep HTTP content anomalies independent of ordinary socket errors.
         if kind != 'image' or not opts['separate_image_network_errors']:
-            self._adjust(True)
+            if getattr(req,'_rate_epoch',self.rate_epoch)==self.rate_epoch:
+                self._adjust(True)
         if not opts['site_anomaly_detection']:
             return
         threshold = opts['site_anomaly_threshold']
@@ -253,7 +290,7 @@ class SiteGate:
             self.outages += 1
             self.network_until = now + wait
             self.stats['network_pauses'] += 1
-            self.stats['network_wait_seconds'] += wait
+            self.stats['network_wait_seconds'] += wait  # legacy counter of scheduled waits
             req.logger.warning('[网络等待] 多次连接失败，%d 秒后检查网络恢复状态',wait)
 
     def _success(self, req, image=False):
@@ -274,16 +311,25 @@ class SiteGate:
         if len(bad)>1 and self.opts['merge_repeated_errors']:
             req.logger.info('[响应恢复] 此前合并了 %d 次异常',len(bad))
         bad.clear()
-        if getattr(req, '_site_paced',False):
-            self._adjust(False)
+        if (getattr(req, '_site_paced',False) and not self.until and
+                getattr(req,'_rate_epoch',self.rate_epoch)==self.rate_epoch):
+            if self._immediate() and self.interval > self.opts['quality_request_interval']:
+                self._restore_rate(req)
+            else:
+                self._adjust(False)
+
+    def snapshot(self):
+        with self.lock:
+            values = Counter(self.stats)
+            if self.until:
+                values['waiting_seconds'] += max(0,min(self.until,self.now())-self.wait_started)
+            return values
 
     def write_stats(self):
         if not self.batch or not self.opts.get('network_statistics_enabled',True):
             return
         target = self.batch.parent.parent/'network_summary.json'
-        values = Counter(self.stats)
-        if self.until:
-            values['waiting_seconds'] += max(0,self.now()-self.wait_started)
+        values = self.snapshot()
         if target.exists():
             old = json.loads(target.read_text('utf8'))
             for k,v in old.items():
@@ -347,7 +393,11 @@ class SiteGate:
         field = {'gallery':'metadata_request_interval','listing':'metadata_request_interval',
                  'mpv':'metadata_request_interval','image':'image_request_interval'}.get(kind)
         service = (getattr(req,'_service','unknown'), kind)
-        ticket = (int(bg and self.opts['background_request_priority']=='low'),object(),service)
+        ticket = (int(bg and self.opts['background_request_priority']=='low'),req,service)
+        def priority(item):
+            return -1 if getattr(item[1],'_foreground_priority',lambda:False)() else item[0]
+        req._gate_state = '请求排队'
+        elapsed = Counter()
         with self.lock:
             self.waiters.append(ticket)
         try:
@@ -373,30 +423,62 @@ class SiteGate:
                     if not self.until:
                         wait = max(wait, self.network_until-now, self.service_wait.get(service,0)-now)
                     eligible = (t for t in self.waiters if self.until or self.service_wait.get(t[2],0)<=now)
-                    if not self.probe and min(eligible,key=lambda t:t[0],default=None) is not ticket:
+                    if not self.probe and min(eligible,key=priority,default=None) is not ticket:
                         wait = max(wait,.05)
                     if wait <= 0:
                         if self.until and not self.probe:
                             self.attempts += 1
                             if self.kind=='site':
                                 self.site_attempts += 1
+                            self.stats['waiting_seconds'] += max(0,self.until-self.wait_started)
+                            self.wait_started = self.until
                             self.save_batch()
                             self.probe = id(req)
                             req.logger.info('[恢复检查] 仅放行一个请求，等待有效内容')
                         if paced and self.opts['request_rate_limit_enabled']:
                             spacing = max(self.interval,self.opts.get(field) or 0)
+                            self.slots[key] = (now,self.opts.get(field) or 0)
                             self.next[key] = now+spacing
+                        req._rate_epoch = self.rate_epoch
+                        req._gate_state = '等待网页响应'
+                        if getattr(req,'_background',False):
+                            if not hasattr(req,'_gate_totals'):req._gate_totals = Counter()
+                            req._gate_totals.update(elapsed)
                         req._site_epoch = self.epoch
                         req._stage_start = now
                         self._record(req,now)
                         self._service_stat(req, 'requests')
                         return
+                    if self.until:
+                        phase,label = 'site','站点暂停或单请求恢复'
+                    elif max(self.network_until,self.service_wait.get(service,0))>now:
+                        phase,label = 'network','网络退避'
+                    elif paced and self.opts['request_rate_limit_enabled'] and self.next.get(key,0)>now:
+                        phase,label = 'rate','请求间隔'
+                    else:
+                        phase,label = 'queue','请求排队'
+                    req._gate_state = '%s（间隔 %.3f 秒）'%(label,self.interval)
                 self.sleep(min(wait,.25))
+                elapsed[phase] += max(0,self.now()-now)
         finally:
             with self.lock:
                 self.waiters.remove(ticket)
+                for phase,seconds in elapsed.items():
+                    self.stats['request_'+phase+'_wait_seconds'] += seconds
 
-    def _pause(self,req,delay,reason,kind='site'):
+    def _pause(self,req,delay,reason,kind='site',adjust=True):
+        if self.until and self.probe != id(req):
+            # Several in-flight requests may see one notice. Only a longer
+            # explicit deadline can change the outstanding recovery.
+            deadline = self.now()+delay+self.opts['site_limit_extra_wait_seconds']
+            if kind=='site' and deadline>self.until:
+                self.until,self.kind,self.reason = deadline,kind,reason
+                self.epoch += 1
+                self.probe = 0
+                self.save()
+                log = getattr(self,'logger',None) or req.logger
+                log.warning('[等待更新] 收到更长的网站限制，%s',self.status_text())
+            return True
         if self.probe == id(req):
             self.stats['failed_probes'] += 1
             self.streak = self.streak+1 if kind==self.kind else 0
@@ -415,13 +497,12 @@ class SiteGate:
         # A late in-flight response may extend a cooldown but never shorten it.
         if deadline >= self.until:
             self.kind,self.reason = kind,reason
-        if not self.until:
-            self.wait_started = self.now()
+        self.wait_started = self.now()
         self.probe = 0
         self.epoch += 1
         self.bad.clear()
         self.image_bad.clear()
-        self._adjust(True)
+        if adjust:self._adjust(True)
         self.until = max(self.until,deadline)
         self.stats['pause_count'] += 1
         self.last_status = float('-inf')
@@ -464,14 +545,16 @@ class SiteGate:
                      n >= opts['site_anomaly_threshold']):
             event = '恢复检查未通过' if probe else '连续 %d 次异常'%n
             return self._pause(req,default,'%s，%s，HTTP %d · %d B，未知响应保护' %
-                               (event,why,status,size),'unknown')
-        if bad is self.bad or not opts['separate_image_network_errors']:
+                               (event,why,status,size),'unknown',adjust=probe or n==1)
+        if n==1 and (bad is self.bad or not opts['separate_image_network_errors']):
             self._adjust(True)
         return False
 
     def complete(self, req, response=None):
         """Return True to retry the same request after the gate has granted permission."""
         with self.lock:
+            if hasattr(req,'_gate_totals') and isinstance(req._gate_totals,Counter):
+                req._gate_totals['http'] += max(0,self.now()-req._stage_start)
             probe = self.probe == id(req)
             depth = (self.streak+int(probe)) if self.kind=='site' else 0
             default = self.opts['site_limit_default_wait_seconds'] * 2**min(4,depth)
@@ -488,7 +571,7 @@ class SiteGate:
             if response is None:
                 self._network_error(req, getattr(req, '_failure_kind','connection'))
                 if probe:
-                    return self._pause(req,default,'恢复检查连接失败，网络保护','unknown')
+                    return self._pause(req,default,'恢复检查连接失败，网络保护','unknown',adjust=False)
                 return False
             kind = getattr(req,'_site_kind','other')
             category = classify(response,kind,self.opts['site_response_validation'] or
@@ -522,17 +605,19 @@ class SiteGate:
             return False
 
     def _resume(self, req):
-        if self.kind=='unknown':
+        if self._immediate():
+            self.recent_failure = None
+            self._restore_rate(req)
+        elif self.kind=='unknown':
             self.recent_failure = self.now(),self.streak+1
         self.kind,self.streak = 'site',0
         self.probe = self.until = 0
         self.reason = ''
         self.bad.clear()
         self.stats['resume_count'] += 1
-        self.stats['waiting_seconds'] += max(0,self.now()-self.wait_started)
         self.save()
         log = getattr(self,'logger',None) or req.logger
-        log.info('[恢复成功] 已验证响应内容，继续未完成任务')
+        log.info('[恢复成功] 已验证响应内容，继续未完成任务，当前请求间隔 %.3f 秒',self.interval)
 
     def release(self,req,verified=False):
         """Never leave other threads waiting for a cancelled probe or broken redirect."""

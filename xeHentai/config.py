@@ -75,9 +75,11 @@ CONFIG = {
         'network_retry_wait_seconds': 5,
         # 普通网络故障退避的最长秒数，不得低于首次等待时间。不会缩短网站明确要求的等待。
         'network_retry_max_wait_seconds': 60,
-        # 启用自适应限速时，成功且稳定的请求可逐步降低额外退避，仍遵守最短间隔。
+        # 启用自适应限速时，允许在有效响应后撤销额外退避。
         'adaptive_rate_recovery_enabled': True,
-        # 自适应退避的稳定观察时长（秒）。需要有效成功响应，空闲或收到响应头不算成功。
+        # immediate 首次有效恢复就回到基础间隔，gradual 保留逐步恢复。不会提前解除站点限制。
+        'adaptive_recovery_mode': 'immediate',
+        # 稳定观察秒数，用于 gradual 恢复及正常运行时向更低的最小间隔调节。
         'adaptive_recovery_window_seconds': 60,
 
         # 网站暂时限制时停止发新请求。统一调度画廊、画质及图片请求，传输仍可并发。
@@ -182,6 +184,22 @@ CONFIG = {
     # 09 后台预检查
     'background_precheck': {'background_precheck_enabled': False,
      'background_precheck_lookahead': 3,
+     # 网页排队时，凭唯一且匹配的本地 Manifest 提前只读校验。关闭后先等网页。
+     'background_independent_local_check': True,
+     # 提前查询目录索引的链接数（1～128），不打开图片。
+     'background_directory_lookahead': 16,
+     # 提前核对 Manifest 身份的链接数（1～64），受目录窗口限制。
+     'background_manifest_lookahead': 8,
+     # 提前请求网页信息的链接数（1～32），不超过图片预检查窗口。
+     'background_metadata_lookahead': 3,
+     # 本地并发准备的画廊数（1～8），共享原校验池和预读内存预算。
+     'background_local_workers': 2,
+     # 并发获取网页信息的线程数（1～4），仍遵守统一请求间隔和站点暂停。
+     'background_metadata_workers': 1,
+     # 站点暂停期间允许开始新的本地只读校验，网络请求仍等待恢复。
+     'background_local_check_during_site_wait': True,
+     # 接管时优先调度当前画廊排队中的网页与本地任务，不重复请求。
+     'foreground_precheck_priority': True,
      'background_precheck_log': None,
      'background_metadata_ttl_seconds': 300.0,
      'background_request_retries': 1,

@@ -60,6 +60,15 @@ class Replay(unittest.TestCase):
                     continue  # old task loop proceeds to the next gallery
         return completed
 
+    def test_short_site_expiry_without_old_intro(self):
+        from xeHentai.site_gate import _limit_info
+        body='<html><body>Temporary restriction.<br>The ban expires in 2 minutes and 3 seconds.</body></html>'
+        r=response(body=body)
+        self.assertEqual(_limit_info(r,self.now,10)[0],123)
+        r.url='https://example.invalid/'
+        self.assertIsNone(_limit_info(r,self.now,10)[0])
+        self.assertIsNone(_limit_info(response(body=HTML+body),self.now,10)[0])
+
     def test_public_ip_notice_and_expiry_variants(self):
         from xeHentai.site_gate import cooldown
         prefix = 'Your IP address has been temporarily banned for excessive pageloads.'

@@ -101,17 +101,26 @@ _TIME_UNITS = {'day':86400, 'hour':3600, 'minute':60, 'second':1}
 _TIME_PART = re.compile(r'([0-9]{1,8})\s*(day|hour|minute|second)s?\b')
 
 
-def ip_ban_seconds(text):
+def ip_ban_seconds(text, url=None):
     """None for other pages, zero for a ban without a usable expiry."""
     if not text or len(text) > 16384:
         return None
+    # Some short HTML notices omit the usual English introduction.
+    # Never treat a quoted expiry on a gallery, login or image page as a ban.
+    short_notice = (len(text)<=2048 and urlsplit(url or '').hostname in
+                    ('exhentai.org','e-hentai.org','g.e-hentai.org') and
+                    re.search(r'<(?:html|body|br|p)\b',text,re.I) and not
+                    re.search(r'<(?:a|form|img|script|textarea|table)\b|\bid\s*=|captcha|please log in|just a moment',text,re.I))
     text = re.sub(r'<(head|script|style)\b[^>]*>.*?</\1\s*>', ' ', text, flags=re.I|re.S)
     text = ' '.join(unescape(re.sub(r'<[^>]*>', ' ', text)).lower().lstrip('\ufeff').split())
-    if not re.search(r'\byour ip address has been temporarily banned\b', text):
+    standard = re.search(r'\byour ip address has been temporarily banned\b', text)
+    if not standard and not short_notice:
         return None
     expiry = re.search(r'\bthe ban expires in\b\s*:?\s*', text)
     if expiry:
         tail = text[expiry.end():]
+    elif not standard:
+        return None
     else:
         # Older short notices put a bare duration after the first sentence.
         tail = text.partition('.')[2].strip()
@@ -122,7 +131,7 @@ def ip_ban_seconds(text):
             break
         total += int(part[1]) * _TIME_UNITS[part[2]]
         tail = re.sub(r'^[,\s]+(?:and\s+)?', '', tail[part.end():])
-    return total
+    return total if standard or (total and not tail.strip(' .!')) else None
 
 
 def classify(response, kind, strict=True):
@@ -198,7 +207,7 @@ def response_features(response, opts, req, repeats):
              'gateway':r'gateway|proxy error|upstream|cloudflare',
              'rate':r'too many requests|rate limit'}
     flags = [label for label,pattern in rules.items() if re.search(pattern,text)]
-    features.update(signals=flags,seconds=ip_ban_seconds(text))
+    features.update(signals=flags,seconds=ip_ban_seconds(body.decode('utf8','replace'),getattr(response,'url',None)))
     if opts['diagnostic_response_preview'] and opts['diagnostic_sanitized_response_text']:
         features['summary']=(' '.join(flags) or 'unclassified')[:opts['diagnostic_preview_max_bytes']]
     return features
