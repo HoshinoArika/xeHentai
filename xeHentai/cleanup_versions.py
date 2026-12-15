@@ -81,6 +81,23 @@ def publish(data, entry):
     if record not in pending:pending.append(record)
 
 
+def present(path):
+    # Unlike exists(), permission and network failures cannot masquerade as absence.
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def require_idle(folder, fid, *, removing=None):
+    for prefix, suffix in (('quality-', 'resume'), ('quality-', 'part'), ('quality-', 'final'),
+                           ('', 'resume'), ('', 'final')):
+        marker = folder / '.partials' / ('%s%06d.%s' % (prefix, fid, suffix))
+        if marker != removing and present(marker):
+            raise ValueError('出现新的续传或升级文件')
+
+
 def active(inventory, fid):
     stems=('.partials/%06d.'%fid,'.partials/quality-%06d.'%fid)
     return any(stem+suffix in inventory for stem in stems for suffix in ('resume','final')) or (
@@ -240,9 +257,7 @@ def execute(folder, data, session, groups, delayed, notices):
                     raise ValueError('正式文件已变化')
                 if not final[-1] and inspect_image(folder/item['file'])['sha256']!=record['final']:
                     raise ValueError('正式文件内容已变化')
-                if any((folder/'.partials'/('%s%06d.%s'%(prefix,int(key),suffix))).exists()
-                       for prefix,suffix in (('quality-','resume'),('quality-','part'),('quality-','final'),('','resume'))):
-                    raise ValueError('出现新的续传或升级文件')
+                require_idle(folder,int(key))
                 # Check the retained partner before removing a duplicate.
                 if name.startswith('.partials/'):
                     for partner,stamp in paths.items():

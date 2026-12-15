@@ -147,8 +147,8 @@ def validate(values):
         if values[key]<1:raise ValueError('%s must be positive'%key)
     for key in ('verify_checkpoint_interval_seconds','verify_progress_interval_seconds','background_metadata_ttl_seconds'):
         if not isinstance(values[key],(int,float)) or isinstance(values[key],bool) or values[key]<=0:raise ValueError('%s must be positive seconds'%key)
-    if values['legacy_cleanup_policy'] not in ('report','duplicates','verified'):
-        raise ValueError('legacy_cleanup_policy must be report, duplicates or verified')
+    if values['legacy_cleanup_policy'] not in ('report','duplicates','verified','complete'):
+        raise ValueError('legacy_cleanup_policy must be report, duplicates, verified or complete')
     if not 0 <= values['cleanup_log_examples'] <= 20:
         raise ValueError('cleanup_log_examples must be 0..20')
     if values['original_backup_policy'] not in ('always','converted-only','never'):raise ValueError('original_backup_policy must be always, converted-only or never')

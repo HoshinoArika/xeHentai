@@ -526,7 +526,7 @@ def parse_opt():
     parser.add_argument('--original-backup-policy',choices=('always','converted-only','never'))
     parser.add_argument('--compact-manifests',action='store_true',help='Offline metadata-only manifest compaction; no image reads or HTTP')
     parser.add_argument('--cleanup-superseded-images',type=_parse_bool)
-    parser.add_argument('--legacy-cleanup-policy',choices=('report','duplicates','verified'))
+    parser.add_argument('--legacy-cleanup-policy',choices=('report','duplicates','verified','complete'))
     parser.add_argument('--cleanup-log-examples',type=int)
     parser.add_argument('--legacy-cleanup-audit',metavar='CSV',
                         help='Reviewed page hashes for --cleanup-existing --gallery-id; use --dry-run first')

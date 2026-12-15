@@ -43,6 +43,17 @@ class NativeTests(unittest.TestCase):
         task.renamed_map[page] = name
         task.set_fid_finished(page)
 
+    def test_default_direct_commit_has_no_redundant_copy(self):
+        task=self.task(total=1)
+        self.record(task,1)
+        entry=task._verification['pages']['1']
+        folder=Path(task.get_fpath())
+        self.assertEqual(entry['original'],entry['file'])
+        self.assertFalse((folder/'.originals/000001.source').exists())
+        self.assertFalse((folder/'.partials/000001.part').exists())
+        (folder/entry['file']).write_bytes(b'broken')
+        self.assertEqual(self.task(total=1).get_fid_unfinished(),[1])
+
     def test_original_bytes_and_resume_last_page(self):
         task = self.task()
         self.record(task, 1)
@@ -73,11 +84,11 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(task.meta['finished'], 2)
 
     def test_local_original_repairs_corrupted_image(self):
-        task = self.task(total=1)
+        task = self.task(total=1,original_backup_policy='always')
         self.record(task,1)
         path = Path(task.get_fpath()) / task.renamed_map[1]
         path.write_bytes(b'broken')
-        repaired = self.task(total=1)
+        repaired = self.task(total=1,original_backup_policy='always')
         self.assertEqual(repaired.meta['finished'],1)
         integrity.inspect_image(path)
 
@@ -219,6 +230,16 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(errors,{})
         self.assertEqual(good['1']['sha256'],first)
 
+    def test_archive_keeps_partial_refused_by_cleanup(self):
+        task=self.task(total=1,make_archive=True)
+        self.record(task,1)
+        part=Path(task.get_fpath())/'.partials/000001.part'
+        part.parent.mkdir(exist_ok=True)
+        part.write_bytes(b'unknown partial')
+        self.assertTrue(Path(task.make_archive(remove=True)).exists())
+        self.assertTrue(part.exists())
+        self.assertEqual(part.read_bytes(),b'unknown partial')
+
     def test_archive_does_not_delete_unpacked_user_notes(self):
         task=self.task(total=1);self.record(task,1)
         note=Path(task.get_fpath())/'my-notes.txt';note.write_text('keep me')
@@ -234,11 +255,11 @@ class NativeTests(unittest.TestCase):
         self.assertNotIn('1',task._verification['pages'])
 
     def test_local_repair_preserves_original_resolution_provenance(self):
-        task=self.task(total=1,download_ori=True);self.record(task,1)
+        task=self.task(total=1,original_backup_policy='always',download_ori=True);self.record(task,1)
         (Path(task.get_fpath())/task.renamed_map[1]).write_bytes(b'bad')
-        repaired=self.task(total=1,download_ori=True)
+        repaired=self.task(total=1,original_backup_policy='always',download_ori=True)
         self.assertTrue(repaired._verification['pages']['1']['download_ori'])
-        self.assertEqual(self.task(total=1,download_ori=True).get_fid_unfinished(),[])
+        self.assertEqual(self.task(total=1,original_backup_policy='always',download_ori=True).get_fid_unfinished(),[])
 
     def test_invalid_manifest_and_duplicate_paths_are_not_complete(self):
         with self.assertRaises(ValueError):integrity.verify_manifest(self.root,{'total':0,'pages':{}})
@@ -350,25 +371,25 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(report[0]['status'],'passed')
 
     def test_cached_task_checks_only_its_final_files_once(self):
-        task=self.task(total=2)
+        task=self.task(total=2,original_backup_policy='always')
         self.record(task,1);self.record(task,2)
         for item in task._verification['pages'].values():
             (Path(task.get_fpath())/item['original']).unlink()
         other=self.root/'unrelated';other.mkdir()
         (other/'broken.png').write_bytes(b'bad')
         integrity.atomic_json(other/integrity.MANIFEST,dict(gid='999',total=1,pages={'1':{'file':'broken.png'}}))
-        cached=self.task(total=2)
+        cached=self.task(total=2,original_backup_policy='always')
         self.assertEqual(cached._verifier.stats['checked'],2)
         self.assertEqual(cached.get_fid_unfinished(),[])
         rows=json.loads((self.root/'check_report.json').read_text(encoding='utf-8'))
         self.assertFalse(any(row.get('gid')=='999' for row in rows))
 
     def test_requested_original_check_is_not_silently_skipped(self):
-        task=self.task(total=1);self.record(task,1)
+        task=self.task(total=1,original_backup_policy='always');self.record(task,1)
         item=task._verification['pages']['1']
         (Path(task.get_fpath())/item['original']).write_bytes(b'broken backup')
         with self.assertRaisesRegex(ValueError,'originals failed validation'):
-            self.task(total=1,verify_originals=True)
+            self.task(total=1,original_backup_policy='always',verify_originals=True)
 
     def test_invalid_rpc_scheduling_does_not_poison_config(self):
         from xeHentai.core import xeHentai

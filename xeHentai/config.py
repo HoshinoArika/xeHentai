@@ -231,15 +231,18 @@ CONFIG = {
      'replay_diagnostics': False},
 
     # 11 临时文件清理
-    'cleanup': {'cleanup_temp_after_success': False,
+    'cleanup': {'cleanup_temp_after_success': True,
      'original_backup_policy': 'converted-only',
      # 清理升级前遗留的副本。只有新版已通过 full 校验、旧版归属明确且策略允许，才会删除。
      # 保留上一版本或要求始终保留原文件时，旧副本也会保留。
      'cleanup_superseded_images': True,
-     # 历史副本处理策略。report 仅报告，duplicates 只移除重复暂存，verified 清理已核实的两份旧副本。
-     # 历史清理还须在 --cleanup-existing 显式指定 --legacy-cleanup-audit 核查表与 --gallery-id。
-     # 日常下载不会按名称猜测历史文件归属。可加 --dry-run 只预览，不删除。
-     'legacy_cleanup_policy': 'report',
+     # 历史副本处理策略。complete 在整本 full 校验通过、画质满足要求且无活动断点时，
+     # 自动删除 .partials 和 .originals 内程序命名的旧文件，包括无对应页、单份或哈希不同的副本。
+     # 无需手动指定核查表或画廊 ID。请勿在这两个目录内按程序命名规则存放私人文件。
+     # 保留活动断点、仍有引用的独立原件及未知格式文件。指定下载范围时不执行整本清理。
+     # report 只报告历史残留。duplicates 和 verified 需显式指定历史核查表和画廊 ID，
+     # 前者只清除重复暂存，后者清除核实的两份旧副本。--cleanup-existing --dry-run 可只读预览。
+     'legacy_cleanup_policy': 'complete',
      # 每类清理警告在终端最多展示的文件示例数（0～20），0 只展示统计。完整明细仍写入报告。
      'cleanup_log_examples': 3,
      'keep_check_cache_after_success': False},

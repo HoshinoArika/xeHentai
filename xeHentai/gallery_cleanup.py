@@ -8,9 +8,9 @@ from pathlib import Path
 import re
 from concurrent.futures import ThreadPoolExecutor,as_completed
 
-from .integrity import MANIFEST, atomic_json, local_path, verify_manifest
+from .integrity import MANIFEST, atomic_json, local_path, verify_manifest, remove_empty_directory
 from .check_engine import signature, VerificationSession, VerificationRuntime
-from . import configuration, cleanup_log, cleanup_versions as versions
+from . import configuration, cleanup_complete, cleanup_log, cleanup_versions as versions
 
 
 def _cancel(session):
@@ -48,6 +48,7 @@ def clean(folder, data, good, options, session, log, dry_run=False):
     with stage(session,log,'画廊暂存清理',len(data.get('pages',{}))):
         try:
             result=_clean(folder,data,good,options,session,log,dry_run)
+            _cancel(session)
         except (InterruptedError,KeyboardInterrupt):
             log.warning('[清理中断] 操作已停止，恢复时将重新核对已处理的文件。')
             raise
@@ -57,10 +58,13 @@ def clean(folder, data, good, options, session, log, dry_run=False):
 
 def _clean(folder, data, good, options, session, log, dry_run=False):
     opts=configuration.resolve(options)
-    folder=Path(folder).resolve();_cancel(session)
-    if (folder/'.xeh-quality-commit.json').exists() or (folder/'.xeh-original-commit.json').exists() or data.get('pending_original_commits'):
+    folder=Path(folder)
+    if folder.is_symlink() or getattr(folder,'is_junction',lambda:False)():
+        raise ValueError('cleanup refuses linked gallery')
+    folder=folder.resolve();_cancel(session)
+    if versions.present(folder/'.xeh-quality-commit.json') or versions.present(folder/'.xeh-original-commit.json') or data.get('pending_original_commits'):
         return dict(status='deferred',reason='图片提交事务尚未完成')
-    if (folder/'.xeh-name-migration.json').exists():
+    if versions.present(folder/'.xeh-name-migration.json'):
         return dict(status='deferred',reason='文件改名事务尚未完成')
     if session.options['level']!='full':return dict(status='deferred',reason='需要 full 校验后才能删除副本')
     policy=opts['original_backup_policy']
@@ -78,6 +82,8 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         if directory.is_symlink() or (hasattr(directory,'is_junction') and directory.is_junction()):
             raise ValueError('cleanup refuses linked directory')
         inventory.update({private+'/'+entry.name:entry for entry in entries})
+    # A case variant on SMB must not hide a checkpoint from the ordinary pass.
+    activity={name.casefold() for name in inventory}
     pages=copy.deepcopy(data['pages'])
     pending={}
     deferred=[]
@@ -90,9 +96,21 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     if review and previous.get('pending'):
         return dict(status='deferred',reason='请先恢复之前的清理计划')
     if review:reserved.update(inventory)
+    sweep,finals=cleanup_complete.prepare(folder,data,good,opts,session,inventory,reserved,notices,log)
+    # A referenced path excluded by the whole-gallery pass must not re-enter
+    # via the older digest-based path or a stale interrupted plan.
+    def canonical(path):return str(path).replace('\\','/').casefold()
+    files={canonical(value) for value in data.get('known_files',{}).values() if value}
+    files.update(canonical(item['file']) for item in pages.values() if item.get('file'))
+    refs=versions.referenced(data)
+    for name in inventory:
+        if name in reserved:continue
+        if canonical(name) in files or (name.startswith('.partials/') and canonical(name) in refs):
+            reserved.add(name)
+            notices.add(name,'policy','当前清单仍引用该文件')
     originals={}
     for key,item in pages.items():
-        if item.get('original') and item['original']!=item['file']:originals.setdefault(item['original'],[]).append(key)
+        if item.get('original') and item['original']!=item['file']:originals.setdefault(canonical(item['original']),[]).append(key)
 
     digests={}
     wanted=set()
@@ -102,7 +120,8 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         original=item.get('original')
         if original and (policy=='never' or (policy=='converted-only' and item.get('original_sha256',item['sha256'])==item['sha256'])):
             wanted.add(str(original).replace('\\','/'))
-    wanted.update(str(e['path']).replace('\\','/') for e in previous.get('pending',[]) if all(owner in good and selected(owner) for owner in e.get('owners',[str(e.get('page',''))])))
+    # Recovered entries are checked for canonical names and identity below
+    # before being read. Never open a path solely because a journal supplied it.
     paths=[name for name in wanted if name in inventory and name not in reserved]
     def digest_candidate(name):
         try:return _digest(_private(folder,name),session)
@@ -122,7 +141,7 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         if len(parts)!=2 or parts[0] not in ('.partials','.originals') or parts[1] in ('','.','..'):raise ValueError('unsafe cleanup candidate')
         if normalized in reserved or review:return False
         if normalized not in inventory:return True
-        if versions.active(inventory,int(page)):
+        if versions.active(activity,int(page)):
             notices.add(normalized,'unconfirmed','活动续传或升级文件仍存在',page)
             return False
         path=folder/relative
@@ -140,9 +159,26 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
 
     for entry in previous.get('pending',[]):
         key=str(entry.get('page',''))
+        relative=str(entry['path']).replace('\\','/')
+        if (not key.isdecimal() or cleanup_complete._match(relative)!=key or
+                not (relative.startswith('.originals/') or relative=='.partials/%06d.part'%int(key))
+                or relative.casefold() in refs):
+            # Currently referenced originals are reconsidered only by the live
+            # owner loop below, including all owners and their retention rules.
+            if relative.casefold() not in refs:
+                notices.add(relative,'unconfirmed','旧清理计划路径与页码不符，已忽略',key)
+            continue
+        if relative in inventory:
+            try:unchanged=versions.normal_file(_private(folder,relative))==entry.get('signature')
+            except (OSError,ValueError):unchanged=False
+            if not unchanged:
+                notices.add(relative,'unconfirmed','中断后文件发生变化，已保留',key)
+                reserved.add(relative)
+                deferred.append(entry)
+                continue
         if any(owner not in good or not selected(owner) for owner in entry.get('owners',[key])):deferred.append(entry);continue
         expected=pages[key].get('original_sha256') or pages[key]['sha256']
-        candidate(entry['path'],expected,key)
+        candidate(entry['path'],expected,key,entry.get('owners'))
 
     for number,(key,item) in enumerate(pages.items()):
         session._filesystem_progress.update('核对副本',number,len(pages))
@@ -160,11 +196,16 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
             if owned in inventory and not review:notices.add(owned,'policy','按原图备份策略保留',key)
             continue
         # Original backup paths must be both manifest-owned and downloader-shaped.
-        source=Path(original)
+        source=Path(original.replace('\\','/'))
         match=re.fullmatch(r'(\d{6,})(?:-[a-f0-9]{12})?\.source',source.name)
         if source.parent.as_posix()!='.originals' or not match or int(match[1])!=int(key):
             warnings.append('原图路径不属于可自动清理的格式，保留：'+str(original));continue
-        owners=originals.get(original,[])
+        owners=originals.get(canonical(original),[])
+        # A manifest can move between POSIX and Windows. Group all spellings
+        # of a source before applying the retention policy to any one owner.
+        if any(pages[owner]['original'].replace('\\','/')!=source.as_posix() for owner in owners):
+            notices.add(original,'unconfirmed','多个页面的原件路径大小写或写法冲突',key)
+            continue
         if any(owner not in good or not selected(owner) for owner in owners):continue
         if any((pages[owner].get('original_sha256') or pages[owner]['sha256'])!=source_hash or
                (policy=='converted-only' and pages[owner]['sha256']!=source_hash) for owner in owners):continue
@@ -184,6 +225,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         digest=item.get('retained_source_sha256')
         if not digest or review:continue
         _,source=versions.names(int(key))
+        if source in sweep:
+            pages[key].pop('retained_source_sha256',None)
+            continue
         if source in inventory:
             known.add(source)
             try:versions.check_old(folder,source,digest,None,session)
@@ -194,6 +238,7 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         notices.add(name,'unconfirmed','未确认归属的文件或目录')
     planned=[record for record,_,_ in groups]
     if dry_run:
+        cleanup_complete.execute(folder,sweep,finals,session,notices,True,log)
         stage_files,stage_bytes,stage_warnings=(0,0,[]) if review else _clean_stages(folder,good,selected,session,dry_run=True)
         for record,names,_ in groups:
             for name in names:notices.add(name,'candidate','预计清理旧版副本',record['page'],record['files'][name][0])
@@ -210,7 +255,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     data.update(pages=pages,cleanup=dict(status='pending',policy=policy,pending=plan+deferred,
                                          versions=planned+delayed,warnings=warnings))
     atomic_json(folder/MANIFEST,data)
+    cleanup_complete.check_transactions(folder)
     versions.execute(folder,data,session,groups,delayed,notices)
+    cleanup_complete.execute(folder,sweep,finals,session,notices,False,log)
     remaining=list(deferred)
     for number,entry in enumerate(plan):
         session._filesystem_progress.update('已核对暂存副本处置结果',number,len(plan))
@@ -225,30 +272,43 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
                 if current!=entry['signature']:
                     notices.add(entry['path'],'unconfirmed','计划后文件发生变化')
                     remaining.append(entry);continue
+                for owner in entry.get('owners',[entry['page']]):
+                    item=good[owner]
+                    final=folder/item['file']
+                    cached=session.cache.get(session._key(final))
+                    if (not cached or cached[1].get('sha256')!=item['sha256']
+                            or versions.normal_file(final)!=list(cached[0])):
+                        raise ValueError('成品在核验后变化')
+                    versions.require_idle(folder,int(owner))
+                _cancel(session)
                 path.unlink()
                 notices.add(entry['path'],'removed','暂存或重复副本已删除',entry['page'],current[0])
         except InterruptedError:raise
         except (OSError,ValueError) as exc:
             notices.add(entry['path'],'failed','操作未确认（%s）'%type(exc).__name__,entry['page'])
             remaining.append(entry)
+    _cancel(session)
     removed,freed,stage_warnings=(0,0,[]) if review else _clean_stages(folder,good,selected,session)
     warnings.extend(stage_warnings)
     for entry in notices.rows.values():
         if entry['state']=='removed':
             removed+=1;freed+=entry['bytes']
     for name in ('.partials','.originals'):
+        _cancel(session)
         if review and not any(r['path'].startswith(name+'/') and r['state']=='removed'
                               for r in notices.rows.values()):continue
         directory=folder/name
         if directory.is_dir() and not directory.is_symlink() and not (hasattr(directory,'is_junction') and directory.is_junction()):
-            try:directory.rmdir()
+            try:remove_empty_directory(directory)
             except OSError:pass  # Never recurse over unrecognized data.
+    _cancel(session)
     session._filesystem_progress.update('清单收尾',len(plan),len(plan))
     summary=dict(status='warning' if warnings or remaining or delayed else 'completed',policy=policy,pending=remaining,
                  versions=delayed,removed_files=removed,freed_bytes=freed,warnings=warnings)
     data['cleanup']=summary
     atomic_json(folder/MANIFEST,data)
     # Successful full galleries need no duplicate check cache. Incomplete work keeps it.
+    _cancel(session)
     if not review and not remaining and not delayed and data.get('complete') and not opts['keep_check_cache_after_success']:
         session.flush_cache()
         cache=folder/'.xeh-check-cache.json'
@@ -330,7 +390,7 @@ def _clean_stages(folder,good,selected,session,dry_run=False):
                 _cancel(session);size=entry.stat().st_size
                 if not dry_run:entry.unlink()
                 removed+=1;freed+=size
-            if not dry_run:marker.unlink();directory.rmdir()
+            if not dry_run:marker.unlink();remove_empty_directory(directory)
         except InterruptedError:raise
         except (OSError,ValueError,KeyError,TypeError) as exc:warnings.append('未知/未确认转换暂存，保留：%s (%s)'%(directory.name,exc))
     return removed,freed,warnings

@@ -73,7 +73,18 @@ class CancelRecoveryAuditTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):task.scan_downloaded()
         self.assertEqual(session.stats['checked'],0);self.assertIsNone(session._pool)
 
+    def test_old_session_close_cannot_restore_removed_checkpoint(self):
+        self.fixture();first=self.interrupt_scan()
+        cache=first.cache_path
+        self.assertTrue(cache.exists())
+        restored=self.task();session=self.verifier(restored);restored.scan_downloaded()
+        self.assertEqual(session.stats['resumed'],first.stats['checked'])
+        self.assertFalse(cache.exists())
+        first.close();session.close()
+        self.assertFalse(cache.exists())
+
     def test_old_session_close_cannot_resurrect_a_consumed_checkpoint(self):
+        self.cfg.update(keep_check_cache_after_success=True)
         self.fixture();first=self.interrupt_scan()
         restored=self.task();session=self.verifier(restored);restored.scan_downloaded()
         self.assertNotIn('interrupted',json.loads(first.cache_path.read_text(encoding='utf-8')))

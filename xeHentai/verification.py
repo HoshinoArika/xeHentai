@@ -483,7 +483,9 @@ def _finish(task):
         raise PageError('retained originals failed validation: %s' % source_errors)
     if task.config.get('cleanup_temp_after_success',False):
         from .gallery_cleanup import clean
-        try:row['cleanup']=clean(folder,task._verification,good,task.config,session,task.logger)
+        try:
+            cleanup_options=dict(task.config,_current_quality=quality,_expected_total=task.meta['total'])
+            row['cleanup']=clean(folder,task._verification,good,cleanup_options,session,task.logger)
         except InterruptedError:raise
         except Exception as exc:
             row['cleanup']=dict(status='warning',error=str(exc))
