@@ -3,10 +3,11 @@
 import os
 import sys
 sys.path.insert(0, os.path.join(sys.path[0], ".."))
-from xeHentai import const
+from xeHentai.version import __version__, key
 
-version = const.__version__
-v = list(str(int(round(version * 1000))))
+version = __version__
+major, minor, patch, _, serial = key(version)
+v = [str(x) for x in (major,minor,patch,serial)]
 print(version, v)
 tmpl='''# UTF-8
 #

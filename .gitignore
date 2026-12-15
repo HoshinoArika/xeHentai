@@ -2,7 +2,6 @@
 
 *.pyc
 *.json
-*.sh
 *.log
 .ehentai.cookie
 release
@@ -10,7 +9,7 @@ desktop.ini
 verinfo.txt
 .atomignore
 make.bat
-config.py
+/config.py
 README.html
 CHANGELOG.html
 webui.gz
@@ -18,7 +17,6 @@ webui.gz
 # Local credentials, download state and reports
 cookie.txt
 urls.txt
-*.log
 h.json
 .venv*/
 check_report.*
@@ -33,9 +31,6 @@ download_legacy.bat
 build/
 dist/
 *.egg-info/
-
-# Curated public tag aliases used by the custom launcher
-!naming_aliases.json
 
 # Per-run URL diagnostics and optional singular URL list
 failed_urls.txt
@@ -98,3 +93,12 @@ url*.txt
 !/examples/naming_aliases.json
 !/examples/urls.example.txt
 !/examples/cookie.example.txt
+
+# Public docs and synthetic fixtures only. Runtime and User remain excluded.
+!/docs/**/*.png
+!/assets/**/*.png
+!/tests/fixtures/**/*.png
+!/.github/*.json
+!/tests/fixtures/**/*.json
+!/tools/*.json
+!/docs/**/*.json

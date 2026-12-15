@@ -1,0 +1,10 @@
+include xeH xeH.py requirements.txt README.chs.md README.cht.md CHANGELOG.md CHANGE_RECORD.zh.md
+include assets/icon3.ico
+include User/README.md User/download.bat
+include examples/config.example.py examples/cookie.example.txt examples/urls.example.txt examples/naming_aliases.json examples/download_simple.bat
+include tools/__init__.py tools/check_privacy.py tools/check_docs.py tools/run_tests.py
+include tests/__init__.py tests/manifest_test_support.py
+recursive-include docs *.md
+global-exclude *.py[cod] *.log
+prune runtime
+prune temp_downloads
