@@ -31,7 +31,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
-import test_quality as fixture
+from tests import test_quality as fixture
 from xeHentai import integrity, manifest, site_gate
 from xeHentai.worker import HttpReq
 

@@ -1,25 +1,25 @@
 # coding:utf-8
-"""公开配置示例。首次使用时将本文件复制为根目录的 config.py，日常编辑该副本。
+"""公开配置示例。首次运行 User/download.bat 时自动生成 User/config.py，日常编辑该副本。
 
 命令行显式参数优先于个人配置，其余字段继承 xeHentai/config.py 中的项目默认值。
 相对路径以配置文件所在目录为基准。Cookie 内容请保存在单独的本地文件中。
 """
 # 仓库临时下载位置参考（未启用）：temp_downloads
 # 各项按功能分组。[继承]、[自动推导] 和 [运行时] 标记只作说明，不参与赋值。
-# 在项目根目录运行 py -m unittest test_config_coverage -v 可检查字段及中文说明是否齐全。
+# 在项目根目录运行 py -m unittest tests.test_config_coverage -v 可检查字段及中文说明是否齐全。
 CONFIG = {
     # 01 路径与输入文件
     'paths': {
         # 下载根目录，支持本地目录或 UNC 共享路径。
-        'dir': 'temp_downloads',
+        'dir': '{program_dir}/temp_downloads',
         # 运行日志、批次报告和临时工作目录的根路径。
-        'runtime_dir': 'runtime',
+        'runtime_dir': '{program_dir}/runtime',
         # 批量下载的网址清单文件，每行一个链接。
         'urls_file': 'urls.txt',
         # 登录凭据文件路径，请将凭据保存在本机。
         'cookie_file': 'cookie.txt',
-        # 画廊命名使用的标签别名表路径。
-        'name_aliases_file': 'naming_aliases.json',
+        # 画廊命名使用的标签别名表。模板预览读公开表，个人配置使用同目录的私有表。
+        'name_aliases_file': 'naming_aliases.json' if __file__.endswith('config.example.py') else 'naming_aliases.local.json',
     },
 
     # 02 图片下载

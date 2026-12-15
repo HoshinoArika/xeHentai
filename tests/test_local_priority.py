@@ -1,5 +1,5 @@
 """Normal-entry local reuse, title priorities and filesystem progress acceptance."""
-from manifest_test_support import read_manifest_json
+from tests.manifest_test_support import read_manifest_json
 import hashlib,json,logging,os,re,subprocess,sys,tempfile,time
 from pathlib import Path
 from threading import Event
@@ -10,7 +10,7 @@ from PIL import Image
 from xeHentai import configuration,integrity,image_names,naming,verification,local_adoption
 from xeHentai.check_engine import VerificationSession
 from xeHentai.task import Task
-REPO=Path(__file__).parent
+REPO=Path(__file__).resolve().parents[1]
 
 class LocalPriorityTests(unittest.TestCase):
     def fixture(self,root,gid='990001',total=4,raw=False,missing=(),broken=()):

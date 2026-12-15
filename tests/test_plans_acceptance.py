@@ -1,5 +1,5 @@
 """Plans 1/2 acceptance: no-copy transactions, bounded cleanup, visible outcomes and names."""
-from manifest_test_support import read_manifest_json
+from tests.manifest_test_support import read_manifest_json
 import copy,hashlib,json,logging,os,tempfile,time,unittest
 from pathlib import Path
 from types import SimpleNamespace

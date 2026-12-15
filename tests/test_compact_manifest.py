@@ -6,7 +6,7 @@ from PIL import Image
 from xeHentai import manifest as m,integrity,configuration
 from xeHentai.check_engine import VerificationSession
 
-REPO=Path(__file__).parent
+REPO=Path(__file__).resolve().parents[1]
 class ManifestTests(unittest.TestCase):
     def fixture(self,root,total=3):
         pages={}
@@ -144,7 +144,7 @@ class ManifestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as value:self.native_recovery(Path(value))
 
     def native_recovery(self,root):
-        from test_local_priority import LocalPriorityTests
+        from tests.test_local_priority import LocalPriorityTests
         helper=LocalPriorityTests();folder,hashes=helper.fixture(root);pages={}
         for n in range(1,5):
             name='990001_000001_source1.png' if n==1 else '%06d.png'%n;pages[str(n)]=dict(integrity.inspect_image(folder/name),file=name,source_name='source%d.png'%n)
@@ -231,7 +231,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             self.assertEqual(legacy.read_bytes(),before);self.assertFalse((folder/m.NAME).exists())
 
     def test_normal_entry_preserves_unknown_legacy_metadata_before_rename(self):
-        from test_local_priority import LocalPriorityTests
+        from tests.test_local_priority import LocalPriorityTests
         with tempfile.TemporaryDirectory() as value:
             root=Path(value);helper=LocalPriorityTests();folder,hashes=helper.fixture(root);pages={}
             for n in range(1,5):

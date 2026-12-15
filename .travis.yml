@@ -5,6 +5,13 @@ dist: xenial
 matrix:
   include:
     - os: linux
+      dist: jammy
+      language: python
+      python: "3.11"
+      script:
+        - python -B -m unittest -v tests.test_layout tests.test_config_coverage
+        - python -B xeH.py --config examples/config.example.py --show-config > /dev/null
+    - os: linux
       language: python
       python: "2.7"
     - os: linux

@@ -1,6 +1,9 @@
 @echo off
 setlocal DisableDelayedExpansion
-cd /d "%~dp0"
+pushd "%~dp0.." || exit /b 1
+set "PROGRAM_DIR=%CD%"
+set "USER_DIR=%PROGRAM_DIR%\User"
+set "PYTHONDONTWRITEBYTECODE=1"
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
@@ -12,7 +15,7 @@ REM ============================================================
 REM Script Version
 REM ============================================================
 
-set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+CONFIG-CLEANUP-20261210"
+set "SCRIPT_VERSION=PYTHON-CMD-2026-09-05-v1+USER-LAYOUT-20261215"
 
 
 REM ============================================================
@@ -22,30 +25,33 @@ REM ============================================================
 REM Edit config.py for download, naming, checks, logging and cleanup.
 REM This launcher handles self-tests, batch and single-URL runs, colors and results.
 REM Imported variables are for display and control flow. Do not override user settings here.
-set "CONFIG_FILE=%~dp0config.py"
+set "CONFIG_FILE=%USER_DIR%\config.py"
 
 REM Use the project venv or ask py for the installed Python executable.
-set "PYTHON=%~dp0.venv\Scripts\python.exe"
+set "PYTHON=%PROGRAM_DIR%\.venv\Scripts\python.exe"
 if not exist "%PYTHON%" for /f "delims=" %%P in ('py -c "import sys; print(sys.executable)" 2^>nul') do set "PYTHON=%%P"
-set "XEH=%~dp0xeH.py"
+set "XEH=%PROGRAM_DIR%\xeH.py"
 if not exist "%PYTHON%" (
     echo [ERROR] Python executable not found.
     pause
+    popd
     exit /b 1
 )
 if not exist "%XEH%" (
     echo [ERROR] xeH.py not found.
     pause
+    popd
     exit /b 1
 )
 
 REM Load one settings snapshot for all URLs. The bridge contains data only.
-set "CONFIG_BRIDGE=%~dp0.xeh-launcher-%RANDOM%-%RANDOM%.env"
+set "CONFIG_BRIDGE=%USER_DIR%\.xeh-launcher-%RANDOM%-%RANDOM%.env"
 "%PYTHON%" -u "%XEH%" --config "%CONFIG_FILE%" --prepare-launcher "%CONFIG_BRIDGE%"
 if errorlevel 1 (
     echo [ERROR] Configuration validation or run preparation failed. See the terminal above.
     if exist "%CONFIG_BRIDGE%" del /q "%CONFIG_BRIDGE%" >nul 2>&1
     pause
+    popd
     exit /b 1
 )
 for /f "usebackq tokens=1,* delims==" %%A in ("%CONFIG_BRIDGE%") do set "%%A=%%B"
@@ -166,6 +172,7 @@ if not exist "%COOKIE_FILE%" (
 for %%A in ("%COOKIE_FILE%") do set "COOKIE_SIZE=%%~zA"
 
 if "%COOKIE_SIZE%"=="0" (
+    echo Fill in User\cookie.txt and User\urls.txt, then run User\download.bat again.
     call :FATAL "cookie.txt is empty"
     goto :FINISH
 )
@@ -697,4 +704,5 @@ echo.
 
 pause >nul
 
+popd
 endlocal & exit /b %FINAL_EXIT%

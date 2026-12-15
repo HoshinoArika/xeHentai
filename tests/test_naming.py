@@ -1,4 +1,4 @@
-from manifest_test_support import read_manifest_json
+from tests.manifest_test_support import read_manifest_json
 import io
 import json
 import logging

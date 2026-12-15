@@ -1,6 +1,6 @@
 """Keep the complete personal and public configuration references in sync.
 
-Run with py -m unittest test_config_coverage -v. Never import the personal file
+Run with py -m unittest tests.test_config_coverage -v. Never import the personal file
 or include configuration values, paths or source lines in assertion messages.
 """
 import ast
@@ -12,10 +12,10 @@ from pathlib import Path
 
 from xeHentai.configuration import ALIASES
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = ROOT / 'xeHentai' / 'config.py'
-EXAMPLE = ROOT / 'config.example.py'
-PERSONAL = ROOT / 'config.py'
+EXAMPLE = ROOT / 'examples' / 'config.example.py'
+PERSONAL = ROOT / 'User' / 'config.py'
 PROTECTED = {
     'download_ori': '自动推导',
     'run_directory': '运行时',

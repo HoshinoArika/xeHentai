@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
-import test_quality as fixture
-from test_quality_versions import response
+from tests import test_quality as fixture
+from tests.test_quality_versions import response
 from xeHentai import configuration, site_gate
 from xeHentai.partial import Partial
 
@@ -212,7 +212,7 @@ with p.raw.open('xb') as out:
     os._exit(77)
 """
         with tempfile.TemporaryDirectory() as root:
-            env=dict(os.environ,PYTHONPATH=str(Path(__file__).resolve().parent))
+            env=dict(os.environ,PYTHONPATH=str(Path(__file__).resolve().parents[1]))
             run=subprocess.run([sys.executable,'-B','-c',program,root],env=env,timeout=15)
             self.assertEqual(run.returncode,77)
             part=Partial(Path(root),42,674,Page('preview','file.png',full='endpoint'),'endpoint',
@@ -308,7 +308,7 @@ with p.raw.open('xb') as out:
             gate.complete(req,response(body='x'*242))
             self.assertEqual(gate.until-now[0],60)
             gate.enter(req,True)
-            from test_site_recovery import HTML
+            from tests.test_site_recovery import HTML
             gate.complete(req,response(body=HTML))
             self.assertFalse(gate.until)
             self.assertEqual(gate.attempts,2)

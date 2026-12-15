@@ -392,7 +392,7 @@ class DuplicatePages(unittest.TestCase):
 
         import subprocess
         import sys
-        repo = Path(__file__).parent
+        repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as value:
             work = Path(value)
             root.mkdir()

@@ -1,5 +1,5 @@
 """Offline acceptance tests for the actual full Windows launcher; no real HTTP."""
-from manifest_test_support import read_manifest_json
+from tests.manifest_test_support import read_manifest_json
 import hashlib,json,os,re,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 
@@ -7,7 +7,7 @@ from PIL import Image
 from xeHentai import integrity, manifest as manifest_store
 from xeHentai.check_engine import allowed_cpus
 
-REPO=Path(__file__).parent
+REPO=Path(__file__).resolve().parents[1]
 
 
 class StartupSourceTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class StartupSourceTests(unittest.TestCase):
                     compile(file.read_bytes(), str(file), 'exec', dont_inherit=True)
 
     def test_launcher_source_is_code_page_independent(self):
-        for name in ('download.bat','download_simple.bat'):
+        for name in ('User/download.bat','examples/download_simple.bat'):
             self.assertTrue((REPO/name).read_bytes().isascii(),name)
 
 
@@ -38,6 +38,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
             local=Path(local_value);root=Path(output_value)
+            user=local/'User';user.mkdir()
             assert root.resolve().parent==parent.resolve()
             source=local/'response.jpg'
             data=bytes((i*17+(i//37)*13)%256 for i in range(96*96*3))
@@ -89,7 +90,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
             cookie_file=local/('custom cookie.txt' if custom_config else 'cookie.txt')
             url_file.write_text('\n'.join(urls)+'\n',encoding='utf-8')
             cookie_file.write_text('ipb_member_id=0; ipb_pass_hash=0; igneous=0',encoding='utf-8')
-            shutil.copyfile(REPO/'naming_aliases.json',local/'naming_aliases.json')
+            shutil.copyfile(REPO/'examples'/'naming_aliases.json',local/'naming_aliases.json')
             custom='''import io,json,re,time,requests,os,sys,ctypes,_thread,threading
 from pathlib import Path
 count=1 if os.environ.get('XEH_SKIP_FAULT')=='1' else 0
@@ -216,7 +217,7 @@ AUDIT_HTTP_BLOCKED=True
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
-            script=(REPO/'download.bat').read_text(encoding='utf-8-sig')
+            script=(REPO/'User'/'download.bat').read_text(encoding='utf-8-sig')
             # Same complete launcher; editable options now come from its classified config file.
             profile=dict(paths=dict(dir=str(root),runtime_dir=str(local/'runtime'),urls_file=str(url_file),cookie_file=str(cookie_file),name_aliases_file=str(local/'naming_aliases.json')),
                 download=dict(download_thread_cnt=1,download_timeout=30),
@@ -252,15 +253,15 @@ AUDIT_HTTP_BLOCKED=True
                 profile['manifest']=dict(manifest_auto_compact=False,manifest_compression_level=0,manifest_max_decoded_mib=32)
                 profile['images']=dict(image_format='original',image_quality=61)
                 profile['archive']=dict(make_archive=False)
-            (local/'config.py').write_text('CONFIG = '+repr(profile),encoding='utf-8')
+            (user/'config.py').write_text('CONFIG = '+repr(profile),encoding='utf-8')
             script,count=re.subn(r'(?m)^set "PYTHON=[^"\r\n]*"',lambda m:'set "PYTHON='+sys.executable+'"',script)
             self.assertEqual(count,1)
             def latest_run():
                 runs=sorted((local/'runtime'/'runs').glob('run-*'))
                 self.assertEqual(len(runs),2 if cancelled_console is not None else 1)
                 return runs[-1]
-            (local/'download.bat').write_bytes(script.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8'))
-            result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
+            (user/'download.bat').write_bytes(script.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8'))
+            result=subprocess.run(['cmd.exe','/d','/c',str(user/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
                 env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL=str(int(cancel)),XEH_SKIP_FAULT='0',XEH_LOG_BG_CANCEL=str(int(cancel_background)),XEH_LOG_COMMIT_CANCEL=str(int(cancel_commit))),timeout=50)
             self.check_startup(result)
             console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
@@ -321,7 +322,7 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertNotIn('[DOWNLOAD 2/3]',console if not native_tty else full)
                 self.assertNotIn('Traceback',console if not native_tty else full)
                 cancelled_console=console
-                result=subprocess.run(['cmd.exe','/d','/c',str(local/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
+                result=subprocess.run(['cmd.exe','/d','/c',str(user/'download.bat')],cwd=local,input=b'\r\n',capture_output=not native_tty,
                     env=dict(os.environ,PYTHONPATH=str(local)+os.pathsep+str(REPO),PYTHONUTF8='1',PYTHONIOENCODING='utf-8',XEH_LOG_INJECT_CANCEL='0',XEH_SKIP_FAULT='1',XEH_LOG_BG_CANCEL='0',XEH_LOG_COMMIT_CANCEL='0'),timeout=50)
                 self.check_startup(result)
                 console=(result.stdout or b'').decode('utf-8',errors='replace').replace('\r\n','\n')
@@ -364,7 +365,7 @@ AUDIT_HTTP_BLOCKED=True
                     actual=row['values']
                     for key,expected_value in dict(manifest_auto_compact=False,manifest_compression_level=0,manifest_max_decoded_mib=32,log_path=str(custom_primary),log_mirror=str(custom_mirror),background_precheck_log=str(custom_background),verify_cores=1,verify_prefetch_mib=128,download_timeout=17,download_thread_cnt=2,image_format='original',make_archive=False,image_quality=61,cookie_file=str(cookie_file),auto_update='off').items():
                         self.assertEqual(actual[key],expected_value,(key,actual))
-                        self.assertEqual(row['sources'][key],str(local/'config.py'),key)
+                        self.assertEqual(row['sources'][key],str(user/'config.py'),key)
                     self.assertEqual(actual['background_precheck_enabled'],reuse)
                     self.assertEqual(actual['urls_file'],str(url_file) if reuse else None)
                     self.assertEqual(actual['batch_progress'],reuse)
@@ -551,7 +552,7 @@ AUDIT_HTTP_BLOCKED=True
             self.run_case(Path(root),label='cleanup_warning_summary',cleanup_warning=True)
 
     def test_full_bat_only_passes_launcher_control_arguments(self):
-        text=(REPO/'download.bat').read_text(encoding='utf-8-sig').replace('^\n',' ')
+        text=(REPO/'User'/'download.bat').read_text(encoding='utf-8-sig').replace('^\n',' ')
         commands=[line for line in text.splitlines() if '"%XEH%"' in line and '"%PYTHON%"' in line]
         flags=set(re.findall(r'--[a-z][a-z-]*|(?<!\S)-l(?=\s)', '\n'.join(commands)))
         self.assertEqual(flags,{'--config','--prepare-launcher','--run-directory','--version','--replay-log','--finish-launcher','--run-exit-code'})

@@ -1,4 +1,4 @@
-from manifest_test_support import read_manifest_json
+from tests.manifest_test_support import read_manifest_json
 import hashlib
 import json
 import logging
@@ -17,7 +17,7 @@ from xeHentai import config, integrity, verification, image_names as names
 from xeHentai.check_engine import VerificationSession
 from xeHentai.task import Task
 
-REPO=Path(__file__).parent
+REPO=Path(__file__).resolve().parents[1]
 
 
 class ImageNameTests(unittest.TestCase):

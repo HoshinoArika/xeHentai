@@ -90,3 +90,11 @@ url*.txt
 .originals/
 .partials/
 .convert-*/
+
+# Local user area: only the public launcher and guide belong in Git.
+/User/*
+!/User/download.bat
+!/User/README.md
+!/examples/naming_aliases.json
+!/examples/urls.example.txt
+!/examples/cookie.example.txt

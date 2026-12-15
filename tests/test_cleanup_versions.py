@@ -225,7 +225,7 @@ class CleanupVersions(unittest.TestCase):
         profile.write_text("CONFIG={'advanced':{'runtime_enabled':False,'auto_update':'off'},"
                            "'cleanup':{'cleanup_temp_after_success':True,'legacy_cleanup_policy':'verified'}}",
                            encoding='utf8')
-        repo=Path(__file__).resolve().parent
+        repo=Path(__file__).resolve().parents[1]
         # Only touch the isolated fixture. Never send an HTTP request.
         script="""
 import os,runpy,sys,requests

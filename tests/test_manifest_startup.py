@@ -3,9 +3,9 @@ import copy,hashlib,json,lzma,os,subprocess,sys,tempfile,threading,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 from xeHentai import manifest as m,integrity,configuration,run_history
-import test_compact_manifest as manifest_fixtures
+from tests import test_compact_manifest as manifest_fixtures
 
-REPO=Path(__file__).parent
+REPO=Path(__file__).resolve().parents[1]
 class Log:
     def __init__(self):self.messages=[]
     def info(self,text,*args):self.messages.append(text%args if args else text)
@@ -232,7 +232,7 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
                 root=Path(value);self.assertEqual(root.resolve().parent,Path(parent).resolve());self.native_cancel_recovery(root,boundary,'SMB')
 
     def test_corrupt_unrelated_compact_manifest_does_not_block_normal_local_reuse(self):
-        from test_local_priority import LocalPriorityTests
+        from tests.test_local_priority import LocalPriorityTests
         with tempfile.TemporaryDirectory() as value:
             root=Path(value);helper=LocalPriorityTests();folder,hashes=helper.fixture(root)
             corrupt=root/'unrelated';corrupt.mkdir();payload={'v':1,'g':'124','n':0,'p':{},'m':{'tags':'broken'}}

@@ -1,0 +1,1 @@
+ipb_member_id=<member-id>; ipb_pass_hash=<pass-hash>; igneous=<value>

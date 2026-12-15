@@ -49,13 +49,59 @@ def _expand(path, base, program):
     return str(target if target.is_absolute() else base/target)
 
 
-def load(path=None, *, discover=True):
+def _seed(target, source=None):
+    """Create one missing input without touching existing or concurrent files."""
+    if target.exists() or target.is_symlink():
+        return
+    content = source.read_bytes() if source is not None else b''
+    try:
+        with target.open('xb') as stream:
+            stream.write(content)
+    except FileExistsError:
+        return
+    print('已初始化个人文件：%s' % target.name)
+
+
+def _choose_profile(program, path, discover, launcher):
+    import sys
+    personal = program / 'User' / 'config.py'
+    legacy = program / 'config.py'
+    requested = path or (os.environ.get('XEH_CONFIG_FILE') if discover else None)
+    standard = requested and Path(requested).expanduser().absolute() == personal
+    if requested and not standard:
+        return requested
+    if not requested and not discover:
+        return None
+    if personal.exists() or personal.is_symlink():
+        if legacy.is_file():
+            print('发现两份个人配置，使用 User/config.py，忽略根目录 config.py。', file=sys.stderr)
+        return personal
+    if legacy.is_file() and (not requested or launcher):
+        if launcher:
+            print('沿用旧版根目录 config.py 和原输入路径。', file=sys.stderr)
+        return legacy
+    if launcher and standard:
+        _seed(personal, program / 'examples' / 'config.example.py')
+        return personal
+    return requested
+
+
+def _seed_inputs(program, values):
+    folder = program / 'User'
+    for key, name in (('urls_file', 'urls.txt'), ('cookie_file', 'cookie.txt'),
+                      ('name_aliases_file', 'naming_aliases.local.json')):
+        target = folder / name
+        if not values.get(key) or Path(values[key]) != target:
+            continue  # Do not create files at custom or remote paths.
+        previous = program / name
+        template = program / 'examples' / 'naming_aliases.json' if key == 'name_aliases_file' else None
+        _seed(target, previous if previous.is_file() and not previous.is_symlink() else template)
+
+
+def load(path=None, *, discover=True, launcher=False):
     values=defaults();origins={key:'project-default' for key in values}
     program=Path(__file__).resolve().parent.parent
-    selected=path or (os.environ.get('XEH_CONFIG_FILE') if discover else None) or None
-    if selected is None and discover:
-        candidate=program/'config.py'
-        if candidate.is_file():selected=str(candidate)
+    selected = _choose_profile(program, path, discover, launcher)
     if selected:
         source=Path(selected).expanduser().resolve()
         if not source.is_file():raise ValueError('configuration file does not exist: '+str(source))
@@ -94,6 +140,8 @@ def load(path=None, *, discover=True):
     # Default runtime is anchored to the program, other original defaults keep their semantics.
     values['runtime_dir']=_expand(values['runtime_dir'],program,program)
     validate(values)
+    if launcher and selected and Path(selected) == program / 'User' / 'config.py':
+        _seed_inputs(program, values)
     return values,origins,selected
 
 

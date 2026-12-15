@@ -1,5 +1,5 @@
 """Behavioral acceptance for configuration, bounded records and portable cleanup."""
-from manifest_test_support import read_manifest_json
+from tests.manifest_test_support import read_manifest_json
 import copy
 import hashlib
 import json
@@ -14,7 +14,7 @@ from PIL import Image
 from xeHentai import configuration as cfg, integrity, gallery_cleanup as gc, run_history as rh, verification
 from xeHentai.check_engine import VerificationSession
 
-REPO=Path(__file__).parent
+REPO=Path(__file__).resolve().parents[1]
 class Log:
     def __init__(self):self.messages=[]
     def info(self,*args):self.messages.append(args)

@@ -1,0 +1,1 @@
+# One gallery URL per line. Lines beginning with # are ignored.

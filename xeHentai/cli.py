@@ -361,6 +361,7 @@ def _parse_bool(value):
 def parse_opt():
     bootstrap=argparse.ArgumentParser(add_help=False)
     bootstrap.add_argument('--config',dest='config_file')
+    bootstrap.add_argument('--prepare-launcher')
     bootstrap.add_argument('--run-directory')
     bootstrap.add_argument('--finish-launcher')
     preliminary,_=bootstrap.parse_known_args()
@@ -370,7 +371,8 @@ def parse_opt():
             from .run_history import load_snapshot
             _def,origins,selected=load_snapshot(preliminary.run_directory or preliminary.finish_launcher)
         else:
-            _def,origins,selected=config_loader.load(None if display_only else preliminary.config_file,discover=not display_only)
+            _def,origins,selected=config_loader.load(None if display_only else preliminary.config_file,discover=not display_only,
+                launcher=bool(preliminary.prepare_launcher and not display_only))
     except (ValueError,OSError,SyntaxError) as exc:bootstrap.error(str(exc))
     if not PY3K:
         for k in ('dir', 'log_path'):

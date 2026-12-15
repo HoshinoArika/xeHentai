@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from xeHentai import configuration, filters
 from xeHentai.site_gate import SiteGate, SiteStopped
 from xeHentai.worker import HttpReq
-from test_quality_versions import response
+from tests.test_quality_versions import response
 
 HTML = ('<h1 id="gn">fixture</h1><td>Length:</td><td class="gdt2">1 pages</td>'
         'Showing 1 - 1 of 1 images')
@@ -257,7 +257,7 @@ class Replay(unittest.TestCase):
             self._range_cancel_resume(Path(root))
 
     def _range_cancel_resume(self,parent=None):
-        from test_quality import QualityTests
+        from tests.test_quality import QualityTests
         import io
         fixture=QualityTests()
         self.addCleanup(fixture.doCleanups)
@@ -326,7 +326,7 @@ class Replay(unittest.TestCase):
         from PIL import Image
         from xeHentai import integrity
         root=self.path
-        project=Path(__file__).resolve().parent
+        project=Path(__file__).resolve().parents[1]
         folder=root/'out'/'fixture'
         folder.mkdir(parents=True)
         image=folder/'000001.jpg'

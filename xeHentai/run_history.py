@@ -136,9 +136,10 @@ class Run:
             options['session_path']=str(self.root.parent/'session.json')
         else:options['session_path']=str(self.path/'h.json')
         if not self.joined:
-            from .legacy_records import collect
+            from .legacy_records import collect, PROGRAM
             program=Path(__file__).resolve().parent.parent
-            if options.get("config_file") and Path(options["config_file"]).resolve().parent==program:
+            if (options.get("config_file") and Path(options["config_file"]).resolve().parent in (program, program/'User')
+                    and any((program/name).is_file() for name in PROGRAM)):
                 with output_lock(program):collect(program,options,program=True)
             from .configuration import grouped,redact
             atomic_json(self.path/'configuration.json',dict(config=grouped(redact(options)),sources=options.get('_config_origins',{})))

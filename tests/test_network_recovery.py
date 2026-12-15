@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
-import test_quality as fixture
-from test_quality_versions import response
+from tests import test_quality as fixture
+from tests.test_quality_versions import response
 from xeHentai import configuration, site_gate
 from xeHentai.worker import HttpReq
 
@@ -64,7 +64,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_unknown_retry_starts_a_new_episode_after_success(self):
         self.req._site_kind='gallery'
-        from test_site_recovery import HTML
+        from tests.test_site_recovery import HTML
         for _ in range(2):
             for n in range(self.opts['site_anomaly_threshold']):
                 self.gate.enter(self.req,True)
