@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from concurrent.futures import ThreadPoolExecutor,as_completed
 
-from .integrity import MANIFEST, atomic_json, local_path, verify_manifest, remove_empty_directory
+from .integrity import MANIFEST, atomic_json, verify_manifest, remove_empty_directory
 from .check_engine import signature, VerificationSession, VerificationRuntime
 from . import configuration, cleanup_complete, cleanup_log, cleanup_versions as versions
 
@@ -19,12 +19,22 @@ def _cancel(session):
 
 def _private(folder, relative):
     relative=Path(relative)
-    if relative.is_absolute() or len(relative.parts)!=2 or relative.parts[0] not in ('.originals','.partials'):
+    if (relative.anchor or len(relative.parts)!=2 or relative.parts[0] not in ('.originals','.partials')
+            or relative.name in ('.','..') or ':' in relative.name or relative.name.rstrip(' .') != relative.name):
         raise ValueError('cleanup path is not a recognized private gallery file')
     path=folder/relative
-    if path.is_symlink() or (folder/relative.parts[0]).is_symlink():raise ValueError('cleanup refuses symlinks')
-    if hasattr(path,'is_junction') and ((folder/relative.parts[0]).is_junction() or path.is_junction()):raise ValueError('cleanup refuses junctions')
-    if local_path(folder,str(relative))!=path.resolve():raise ValueError('cleanup path escaped gallery')
+    # Inspect each component once, including broken links and Windows reparse
+    # points. A missing leaf is allowed when replaying a deletion journal.
+    import stat
+    for component in (path.parent, path):
+        try:
+            attrs = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(attrs.st_mode) or getattr(attrs, 'st_file_attributes', 0) & 0x400:
+            raise ValueError('cleanup refuses symlinks or junctions')
+    if path.resolve() != folder.resolve() / relative:
+        raise ValueError('cleanup path escaped gallery')
     return path
 
 
@@ -67,7 +77,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     if versions.present(folder/'.xeh-name-migration.json'):
         return dict(status='deferred',reason='文件改名事务尚未完成')
     if session.options['level']!='full':return dict(status='deferred',reason='需要 full 校验后才能删除副本')
-    policy=opts['original_backup_policy']
+    # Offline evidence cannot authorize a complete sweep or version disposal.
+    strict = opts.get('_unavailable_duplicates', False)
+    policy = 'converted-only' if strict else opts['original_backup_policy']
     previous=data.get('cleanup',{})
     if previous.get('pending') and previous.get('policy')!=policy:
         log.warning('清理策略已改变，保留未完成清理记录和备份，请先检查原清理计划。')
@@ -92,6 +104,15 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     def selected(key):return not ranges or any(a<=int(key)<=b for a,b in ranges)
     review=opts.get('_review') is not None
     notices=cleanup_log.Notices(inventory)
+    if strict:
+        if previous.get('versions') or any(n.endswith(('.resume','.final')) or
+                (n.startswith('.partials/quality-') and n.endswith('.part')) for n in activity):
+            return dict(status='deferred', reason='存在续传、升级或历史版本事务')
+        if previous.get('pending') and previous.get('policy') != policy:
+            return dict(status='deferred', reason='存在其他备份清理计划')
+        if not inventory and not previous.get('pending'):
+            return dict(status='completed', removed_files=0, freed_bytes=0)
+        opts['legacy_cleanup_policy'] = 'duplicates'
     reserved,groups,delayed=versions.prepare(folder,data,good,opts,session,inventory,selected,notices)
     if review and previous.get('pending'):
         return dict(status='deferred',reason='请先恢复之前的清理计划')
@@ -140,7 +161,12 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         parts=normalized.split('/')
         if len(parts)!=2 or parts[0] not in ('.partials','.originals') or parts[1] in ('','.','..'):raise ValueError('unsafe cleanup candidate')
         if normalized in reserved or review:return False
-        if normalized not in inventory:return True
+        if strict and (page not in good or expected != good[page]['sha256']
+                       or cleanup_complete._match(normalized) != page):
+            if normalized in inventory:
+                notices.add(normalized, 'unconfirmed', '缺少与当前成品一致的来源证据', page)
+            return False
+        if normalized not in inventory:return not strict
         if versions.active(activity,int(page)):
             notices.add(normalized,'unconfirmed','活动续传或升级文件仍存在',page)
             return False
@@ -151,7 +177,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
             if isinstance(result,Exception):raise result
             digest,stamp=result
         except FileNotFoundError:return True
-        if digest!=expected and not (path.parent.name=='.partials' and stamp[0]==0):
+        if strict and versions.normal_file(path) != stamp:
+            raise ValueError('暂存副本身份已变化')
+        if digest!=expected and (strict or not (path.parent.name=='.partials' and stamp[0]==0)):
             notices.add(normalized,'unconfirmed','文件哈希与当前清单记录不同',page)
             return False
         pending[str(relative)]=dict(path=str(relative),sha256=digest,signature=stamp,page=str(page),owners=list(owners or [str(page)]))
@@ -168,6 +196,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
             if relative.casefold() not in refs:
                 notices.add(relative,'unconfirmed','旧清理计划路径与页码不符，已忽略',key)
             continue
+        if strict and (key not in good or entry.get('owners') != [key] or
+                       entry.get('sha256') != good[key]['sha256']):
+            return dict(status='deferred', reason='存在无法按当前成品核实的旧计划')
         if relative in inventory:
             try:unchanged=versions.normal_file(_private(folder,relative))==entry.get('signature')
             except (OSError,ValueError):unchanged=False
@@ -206,6 +237,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         if any(pages[owner]['original'].replace('\\','/')!=source.as_posix() for owner in owners):
             notices.add(original,'unconfirmed','多个页面的原件路径大小写或写法冲突',key)
             continue
+        if strict and owners != [key]:
+            notices.add(original,'policy','失效画廊保留多页共享的来源文件',key)
+            continue
         if any(owner not in good or not selected(owner) for owner in owners):continue
         if any((pages[owner].get('original_sha256') or pages[owner]['sha256'])!=source_hash or
                (policy=='converted-only' and pages[owner]['sha256']!=source_hash) for owner in owners):continue
@@ -237,9 +271,15 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     for name in sorted(inventory.keys()-known-reserved):
         notices.add(name,'unconfirmed','未确认归属的文件或目录')
     planned=[record for record,_,_ in groups]
+    if strict:
+        cleanup_complete.check_transactions(folder)
+        cleanup_complete.check_transfers(folder, {})
+        if manifests.load(folder, opts) != data:
+            raise ValueError('失效画廊清单在检查期间发生变化')
+        cleanup_complete._check_finals(folder, good, session)
     if dry_run:
         cleanup_complete.execute(folder,sweep,finals,session,notices,True,log)
-        stage_files,stage_bytes,stage_warnings=(0,0,[]) if review else _clean_stages(folder,good,selected,session,dry_run=True)
+        stage_files,stage_bytes,stage_warnings=(0,0,[]) if review or strict else _clean_stages(folder,good,selected,session,dry_run=True)
         for record,names,_ in groups:
             for name in names:notices.add(name,'candidate','预计清理旧版副本',record['page'],record['files'][name][0])
         for entry in plan:notices.add(entry['path'],'candidate','预计清理暂存或重复副本',entry['page'],entry['signature'][0])
@@ -248,6 +288,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
         result=dict(status='preview',files=len(candidates)+stage_files,bytes=stage_bytes+sum(r['bytes'] for r in candidates),
                     removed_files=0,freed_bytes=0,warnings=warnings)
         return notices.finish(result,opts,warnings)
+    if strict and not plan and not previous.get('pending'):
+        return notices.finish(dict(status='completed',removed_files=0,freed_bytes=0,
+                                   pending=[],warnings=warnings),opts,warnings)
     if review and not groups and not previous.get('versions'):
         return notices.finish(dict(status='completed',removed_files=0,freed_bytes=0,
                                    pending=[],warnings=warnings),opts,warnings)
@@ -256,12 +299,16 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
                                          versions=planned+delayed,warnings=warnings))
     atomic_json(folder/MANIFEST,data)
     cleanup_complete.check_transactions(folder)
+    if strict:
+        committed = versions.normal_file(folder / manifests.NAME)
     versions.execute(folder,data,session,groups,delayed,notices)
     cleanup_complete.execute(folder,sweep,finals,session,notices,False,log)
     remaining=list(deferred)
     for number,entry in enumerate(plan):
         session._filesystem_progress.update('已核对暂存副本处置结果',number,len(plan))
         _cancel(session)
+        if strict and versions.normal_file(folder / manifests.NAME) != committed:
+            raise ValueError('清理期间清单发生变化，停止处置')
         try:
             with session.runtime.io_lease(session.options,session._cancel):
                 path=_private(folder,entry['path'])
@@ -280,6 +327,10 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
                             or versions.normal_file(final)!=list(cached[0])):
                         raise ValueError('成品在核验后变化')
                     versions.require_idle(folder,int(owner))
+                if strict:
+                    cleanup_complete.check_transactions(folder)
+                    if entry['sha256'] != item['sha256']:
+                        raise ValueError('副本与当前成品不一致')
                 _cancel(session)
                 path.unlink()
                 notices.add(entry['path'],'removed','暂存或重复副本已删除',entry['page'],current[0])
@@ -288,14 +339,14 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
             notices.add(entry['path'],'failed','操作未确认（%s）'%type(exc).__name__,entry['page'])
             remaining.append(entry)
     _cancel(session)
-    removed,freed,stage_warnings=(0,0,[]) if review else _clean_stages(folder,good,selected,session)
+    removed,freed,stage_warnings=(0,0,[]) if review or strict else _clean_stages(folder,good,selected,session)
     warnings.extend(stage_warnings)
     for entry in notices.rows.values():
         if entry['state']=='removed':
             removed+=1;freed+=entry['bytes']
     for name in ('.partials','.originals'):
         _cancel(session)
-        if review and not any(r['path'].startswith(name+'/') and r['state']=='removed'
+        if (review or strict) and not any(r['path'].startswith(name+'/') and r['state']=='removed'
                               for r in notices.rows.values()):continue
         directory=folder/name
         if directory.is_dir() and not directory.is_symlink() and not (hasattr(directory,'is_junction') and directory.is_junction()):
@@ -306,10 +357,12 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     summary=dict(status='warning' if warnings or remaining or delayed else 'completed',policy=policy,pending=remaining,
                  versions=delayed,removed_files=removed,freed_bytes=freed,warnings=warnings)
     data['cleanup']=summary
+    if strict and versions.normal_file(folder / manifests.NAME) != committed:
+        raise ValueError('清理期间清单发生变化，保留恢复记录')
     atomic_json(folder/MANIFEST,data)
     # Successful full galleries need no duplicate check cache. Incomplete work keeps it.
     _cancel(session)
-    if not review and not remaining and not delayed and data.get('complete') and not opts['keep_check_cache_after_success']:
+    if not strict and not review and not remaining and not delayed and data.get('complete') and not opts['keep_check_cache_after_success']:
         session.flush_cache()
         cache=folder/'.xeh-check-cache.json'
         try:

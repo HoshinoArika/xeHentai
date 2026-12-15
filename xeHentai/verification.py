@@ -533,6 +533,8 @@ def progress_rows(tasks, status, options):
                  phase=getattr(task,'_last_log_phase',None),quality=quality)
         if status in ('failed','paused','interrupted'):
             row['error']=getattr(task,'_last_error','任务中断，重新运行可恢复')
+        from .unavailable import add_to_row
+        add_to_row(task, row)
         rows.append(row)
     if rows:
         write_report(options['dir'],rows,merge=True,options=options)

@@ -139,6 +139,8 @@ class xeHentai(object):
             "dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
             "manifest_compression_level", "manifest_max_decoded_mib",
             "run_directory", "launcher_joined", "runtime_enabled", "cleanup_temp_after_success", "original_backup_policy", "keep_check_cache_after_success",
+            "verify_scheduler", "verify_background_share_percent", "verify_workload_aware", "verify_memory_pressure_guard",
+            "show_verification_resources", "show_animation_progress",
             "verify_auto_parallel_core_limit", "verify_auto_io_thread_limit", "verify_progress_interval_seconds", "verify_checkpoint_interval_seconds",
             "background_metadata_ttl_seconds", "background_request_retries", "background_timeout_seconds",
             "image_name_mode", "image_index_width", "check_image_names", "rename_existing_images",
@@ -277,6 +279,7 @@ class xeHentai(object):
                 monitor_started = True
 
             if task.state == TASK_STATE_GET_META: # grab meta data
+                task._unavailable_local = None
                 try:
                     prepared=getattr(task,'_prepared_metadata',None)
                     failure=getattr(task,'_prepared_failure',None)
@@ -311,6 +314,15 @@ class xeHentai(object):
                     self.logger.info('%s | URL: %s',i18n.TASK_MIGRATE_EXH % task_guid,task.url)
                     self.tasks.put(task_guid)
                     break
+                elif task.failcode in (ERR_GALLERY_REMOVED, ERR_GALLERY_UNAVAILABLE):
+                    from .unavailable import handle
+                    task._checking_unavailable = True
+                    try:
+                        if self._exit >= XEH_STATE_FULL_EXIT:
+                            raise InterruptedError('local verification cancelled')
+                        handle(task)
+                    finally:
+                        task._checking_unavailable = False
                 elif task.failcode == ERR_IP_BANNED:
                     task.log_error(i18n.c(ERR_IP_BANNED) % r)
                     task.state = TASK_STATE_FAILED
@@ -602,7 +614,8 @@ class xeHentai(object):
             for p in l:
                 p._exit = lambda x:True
         for task in list(self._all_tasks.values()):
-            if task.state in (TASK_STATE_FINISHED,TASK_STATE_FAILED): continue
+            if task.state in (TASK_STATE_FINISHED,TASK_STATE_FAILED) and not getattr(task, '_checking_unavailable', False):
+                continue
             task._verification_cancel_requested=True
             if self._user_cancelled: task._cancelled_by_user=True
             if hasattr(task, '_verifier'):

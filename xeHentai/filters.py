@@ -40,7 +40,7 @@ def flt_metadata(r, suc, fail):
         return fail(ERR_CONNECTION_ERROR)
     if r.status_code == 404:
         return fail(ERR_GALLERY_REMOVED)
-    if not re.search(r'id=["\x27]gn["\x27]', r.text or '') and re.search(r'This gallery has been removed or is unavailable\.', r.text or '', re.I):
+    if r.status_code == 200 and not re.search(r'id=["\x27]gn["\x27]', r.text or '') and re.search(r'This gallery has been removed or is unavailable\.', r.text or '', re.I):
         return fail(ERR_GALLERY_UNAVAILABLE)
     if re.match("This gallery is pining for the fjords", r.text):
         return fail(ERR_ONLY_VISIBLE_EXH)

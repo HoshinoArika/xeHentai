@@ -29,12 +29,20 @@ def task_rows(engine,options,interrupted=False):
             row.update(status='warning',error=row.get('error') or '图片已验证，'+issue,cleanup=cleanup)
         if getattr(task,'_pending_status',None):
             row.update(status=task._pending_status,error=task._last_error)
+        from .unavailable import add_to_row
+        add_to_row(task, row)
         rows.append(row)
     return rows
 
 def print_summary(log,rows):
     from .cleanup_log import log_groups,totals as cleanup_totals
     cleanup_totals(log,rows)
+    offline = [row['local_gallery'] for row in rows if row.get('local_gallery')]
+    if offline:
+        log.info('线上失效 %d 本，按清单本地通过 %d 本，缺失或损坏 %d 本，未确认或关闭 %d 本。线上仍计为失败。',
+                 len(offline), sum(x['status']=='verified' for x in offline),
+                 sum(x['status']=='partial' for x in offline),
+                 sum(x['status'] in ('unresolved','off') for x in offline))
     quality=[r['quality'] for r in rows if r.get('quality')]
     if quality:
         log.info('本轮画质：共 %d 页，确认原图 %d，升级 %d，回退 %d，待处理 %d',
@@ -70,6 +78,11 @@ def print_summary(log,rows):
         if status=='warning' and cleanup.get('retained_files') and not cleanup.get('failed_files'):
             default='图片已验证，保留 %d 个文件，未执行这些文件的删除'%cleanup['retained_files']
         emit('原因：%s',row.get('error') or default)
+        local = row.get('local_gallery')
+        if local:
+            from .unavailable import LABELS
+            emit('失效画廊本地检查：%s，%s/%s 页；线上画质未知。%s',
+                 LABELS.get(local['status'],local['status']), local.get('valid',0), local.get('total') or '?', local.get('reason',''))
         if row.get('quality'):
             by_reason={}
             for page,reason in row['quality'].get('issues',{}).items():

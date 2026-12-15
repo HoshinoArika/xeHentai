@@ -226,7 +226,9 @@ def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
             quality=getattr(t,'_quality_result',None),
             errors=getattr(t,'_verification',{}).get('errors',{}),
             source_errors=getattr(t,'_verification',{}).get('source_errors',{})) for t in failed]
+        from .unavailable import add_to_row
         for task,row in zip(failed,rows):
+            add_to_row(task, row)
             if getattr(task,'_pending_status',None):
                 row.update(status=task._pending_status,error=task._last_error)
         if rows:write_report(opt.dir,rows,merge=True,options=vars(opt))
@@ -481,6 +483,14 @@ def parse_opt():
     parser.add_argument('--verify-io-threads',type=int,default=_def.get('verify_io_threads'))
     parser.add_argument('--verify-prefetch-mib',type=int,default=_def['verify_prefetch_mib'],
         help='In-flight compressed image RAM budget in MiB (1..4096); default 512; not total process memory')
+    parser.add_argument('--verify-scheduler', choices=('adaptive','legacy'), help='shared rolling or exclusive batch verification')
+    parser.add_argument('--verify-background-share-percent', type=int, help='target background share when both queues are ready (0..100)')
+    parser.add_argument('--verify-workload-aware', type=_parse_bool, help='interleave expensive images and small files')
+    parser.add_argument('--verify-memory-pressure-guard', type=_parse_bool, help='reduce concurrency on low available RAM')
+    parser.add_argument('--show-verification-resources', type=_parse_bool, help='show shared worker activity')
+    parser.add_argument('--show-animation-progress', type=_parse_bool, help='show decoded frame count')
+    parser.add_argument('--unavailable-gallery-local-policy', choices=('off','check','verified-duplicates'),
+                        help='local handling after confirmed gallery removal')
     parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def['verify_pipeline'])
     parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
     parser.add_argument('--live-download-status',dest='live_download_status',type=_parse_bool,

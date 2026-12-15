@@ -519,10 +519,10 @@ class Prechecker:
                 task.logger.info('后台接管等待：%s；阶段：%s；已等待%.1f秒（尚未开始图片校验）。',reason,phase,now-started)
             else:
                 state=session.progress_snapshot()
-                task.logger.info('后台接管等待：%s；阶段：%s/%s；已检查 %d/%d；读取 %d，执行 %d/%d；RAM %.1f/%d MiB；已等待%.1f秒，最近完成%.1f秒前。',
+                task.logger.info('后台接管等待：%s；阶段：%s/%s；已检查 %d/%d；读取 %d，执行 %d/%d；RAM %.1f/%d MiB；已等待%.1f秒，最近完成%.1f秒前。%s',
                     reason,phase,state.get('phase','准备'),state.get('completed',0),state.get('total',0),
                     state['reading'],state['executing'],session.options['cores'],state['prefetch_bytes']/(1024*1024),
-                    session.options['prefetch_mib'],now-started,state['since_complete'])
+                    session.options['prefetch_mib'],now-started,state['since_complete'],session.resource_text(state))
             next_progress=now+interval
         if self.stop.is_set():raise InterruptedError('precheck handoff/reservation cancelled')
 
@@ -590,7 +590,7 @@ class Prechecker:
             task.logger.info('后台网页信息已过期，将重新获取；本轮图片校验结果保留并核对文件状态。')
         else:
             task.logger.info('后台预检查暂未得到可靠结果，按原流程处理。')
-        if job.session and job.code:
+        if job.session and job.code and job.code not in (ERR_GALLERY_REMOVED, ERR_GALLERY_UNAVAILABLE):
             job.session.close()
             job.session=None
         if job.session and job.folder:
