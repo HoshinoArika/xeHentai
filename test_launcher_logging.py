@@ -68,6 +68,8 @@ class FullLauncherLoggingTests(unittest.TestCase):
                     for relative in ('.partials/000006.part','.originals/000006.source'):
                         (folder/relative).parent.mkdir(exist_ok=True)
                         shutil.copyfile(target,folder/relative)
+                    (folder/'.originals/000098.source').write_bytes(b'unmapped legacy copy')
+                    (folder/'.partials/000099.part').write_bytes(b'unmapped legacy part')
                     pages['6'].update(original='.originals/000006.source',original_sha256=pages['6']['sha256'])
                 saved=dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6)
                 if startup_legacy:(folder/manifest_store.LEGACY).write_text(json.dumps(saved),encoding='utf-8')
@@ -373,7 +375,9 @@ AUDIT_HTTP_BLOCKED=True
                     if upgrade:
                         self.assertIn('[已删除]',view)
                         self.assertIn('[画廊清理汇总]',full)
-                        for relative in ('.partials/000006.part','.originals/000006.source'):
+                        self.assertIn('[历史副本清理]',view)
+                        for relative in ('.partials/000006.part','.originals/000006.source',
+                                         '.partials/000099.part','.originals/000098.source'):
                             self.assertFalse((root/'fixture0'/relative).exists())
                 self.assertNotIn('selected pages need download',full)
                 self.assertIn('本轮画质',full)

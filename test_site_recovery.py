@@ -293,6 +293,18 @@ class Replay(unittest.TestCase):
             fixture.execute()
         self.assertEqual(old,(fixture.folder/fixture.pages()['1']['file']).read_bytes())
         self.assertTrue(list(fixture.folder.glob('.partials/*.resume')))
+        # Run real complete-mode cleanup between two independent transfer
+        # attempts. Neither the range bytes nor their validator may change.
+        from xeHentai.gallery_cleanup import cleanup_existing
+        import logging
+        scratch=fixture.folder/'.partials'
+        saved={path.name:path.read_bytes() for path in scratch.iterdir()}
+        self.assertEqual(saved['quality-000001.part'],raw[:pos])
+        self.assertEqual(fixture.opts['legacy_cleanup_policy'],'complete')
+        with patch('requests.sessions.Session.request',side_effect=AssertionError('cleanup HTTP')):
+            rows=cleanup_existing(fixture.root,fixture.opts,logging.getLogger('range-test'))
+        self.assertEqual(rows[0]['cleanup']['removed_files'],0)
+        self.assertEqual(saved,{path.name:path.read_bytes() for path in scratch.iterdir()})
         first=False
         # execute() installs its own HTTP guard. Inspect outgoing headers before dispatch.
         from xeHentai.partial import Partial
