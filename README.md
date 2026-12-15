@@ -1,6 +1,8 @@
 ﻿# E-Hentai Dōjinshi Downloader
 
-[![Build Status](https://travis-ci.org/fffonion/xeHentai.svg?branch=master)](https://travis-ci.org/fffonion/xeHentai)
+Enhanced fork · [Release and update guide](docs/RELEASE.zh.md) · Updates default to off. Git checkouts and installed packages only notify.
+
+[![Build Status](https://github.com/HoshinoArika/xeHentai/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/HoshinoArika/xeHentai/actions/workflows/tests.yml)
 
 [简体中文](README.chs.md) [繁體中文](README.cht.md)
 
@@ -62,8 +64,8 @@ Configuration keys：
  - **download_timeout** Timeout of download images. Default to `10`s.
  - **low_speed_threshold** Retry download if speed is lower than specified value. Default to `10` KB/s.
  - **ignored_errors** Set the error codes to ignore and continue downloading. Default to *empty*. Error codes can be obtained from [const.py](xeHentai/const.py).
- - **auto_update** turn on auto update of program `check` for check only and `download` for download; `off` to turn off. Default to `download`.
- - **update_beta_channel** set to true to update to dev branch
+ - **auto_update** turn on auto update of program `check` for check only and `download` for download; `off` to turn off. Default to `off`.
+ - **update_beta_channel** include prereleases from this fork
  - **log_path** Set log file path. Default to `eh.log`.
  - **log_verbose** Set log level with integer from 1 to 3. Bigger value means more verbose output. Default to `2`.
  - **save_tasks** Set to save uncompleted tasks in `h.json`. Default to `False`.
@@ -140,7 +142,7 @@ optional arguments:
                         (default: False)
   --auto-update {check,download,off}
                         check or download update automatically
-                        (default: download)
+                        (default: off)
   --update-beta-channel BOOL
                         check update upon beta channel
                         (default: True)

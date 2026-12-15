@@ -1,8 +1,16 @@
 # Version history
 
-Current fork additions, compatibility notes, configuration and regression scope are documented in [CHANGE_RECORD.zh.md](CHANGE_RECORD.zh.md). The entries below retain the original upstream release history.
+Current fork additions, compatibility notes, configuration and regression scope are documented in [CHANGE_RECORD.zh.md](CHANGE_RECORD.zh.md). The upstream section retains the original upstream release history.
 
 # Changelog
+
+## 3.0.0 (enhanced fork, unpublished)
+
+- Preserve the original flat package layout, Windows launcher and command-line entry points. Share startup logic across source and installed commands.
+- Default updates to off. Check this fork's versioned GitHub releases on request, validate downloaded assets and pin the version across one launcher run.
+- Add offline CI, release file checks and package installation tests. See the [release guide](docs/RELEASE.zh.md).
+
+## Upstream history
 
 ## 2.023
 - 自动更新

@@ -1,6 +1,8 @@
 # 绅♂士♂站♂小♂爬♂虫
 
-[![Build Status](https://travis-ci.org/fffonion/xeHentai.svg?branch=master)](https://travis-ci.org/fffonion/xeHentai)
+增强版 · [发布与更新说明](docs/RELEASE.zh.md) · 默认关闭更新。Git 工作区和安装版仅提示新版本。
+
+[![Build Status](https://github.com/HoshinoArika/xeHentai/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/HoshinoArika/xeHentai/actions/workflows/tests.yml)
 
 [English](README.md) [繁體中文](README.cht.md)
 
@@ -73,7 +75,7 @@
  - **download_timeout** 设置下载图片的超时，默认为`10`秒
  - **low_speed_threshold** 设置最低下载速度，低于此值将换源重新下载，单位为KB/s，默认为`10`
  - **ignored_errors** 设置忽略的错误码，默认为空，错误码可以从`const.py`中获得
- - **auto_update** 自动检查更新，`check` 仅检查更新，`download` 下载更新，`off` 关闭检查；默认为`download`
+ - **auto_update** 自动检查更新，`check` 仅检查更新，`download` 下载更新，`off` 关闭检查；默认为`off`
  - **update_beta_channel** 设置是否更新到测试版，默认为否
  - **log_path** 日志路径，默认为`eh.log`
  - **log_verbose** 日志等级，可选1-3，值越大输出越详细，默认为`2`
@@ -134,7 +136,7 @@
   --timeout N           设置下载图片的超时 (默认: 10秒)
   -f, --force           忽略配额判断, 继续下载 (默认: False)
   --auto-update {check,download,off}
-                        检查并自动下载更新 (默认: download)
+                        检查并自动下载更新 (默认: off)
   --update-beta-channel BOOL
                         是否更新到测试分支 (默认: True)
   -l /path/to/eh.log, --logpath /path/to/eh.log

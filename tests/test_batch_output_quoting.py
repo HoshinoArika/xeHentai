@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 
+@unittest.skipUnless(os.name == 'nt', 'requires Windows cmd.exe')
 class BatchOutputQuotingTests(unittest.TestCase):
     def test_raw_quoted_trailing_backslash_breaks_arguments(self):
         broken=self.run_batch(r'\\server\share\downloads\GalleryDownload'+'\\',False)

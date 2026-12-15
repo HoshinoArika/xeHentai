@@ -2,24 +2,21 @@
 
 本分支的新增功能、Python 3.10+ 需求、統一設定及恢復方式請先參閱 [使用說明](docs/features/SAFE_DOWNLOAD.zh.md) 與 [完整改動記錄](CHANGE_RECORD.zh.md)。首次執行 `User/download.bat` 初始化 `User/config.py`、`User/urls.txt` 與 `User/cookie.txt`，保留既有私人設定；以下原版參考中的舊設定與安裝步驟以新版說明為準。
 
-[![Build Status](https://travis-ci.org/fffonion/xeHentai.svg?branch=master)](https://travis-ci.org/fffonion/xeHentai)
+增強版 · [發行與更新說明](docs/RELEASE.zh.md) · 預設關閉更新。Git 工作區和安裝版僅提示新版本。
 
-[English](README.md) [繁體中文](README.cht.md)
+[![Build Status](https://github.com/HoshinoArika/xeHentai/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/HoshinoArika/xeHentai/actions/workflows/tests.yml)
+
+[English](README.md) [简体中文](README.chs.md)
 
 [xeHentai Web界面](https://github.com/fffonion/xeHentai-webui)
 
 ## 快速入門
 
-windows用戶可以下載可執行文件 [這裡](https://github.com/fffonion/xeHentai/releases) [或這裡](http://dl.yooooo.us/share/xeHentai/)
-
-或者可以運行源碼
+本分支可下載[正式發行包](https://github.com/HoshinoArika/xeHentai/releases)，或在原始碼目錄執行以下命令。
 
 ```shell
-pip install -U requests[socks]
-git clone https://github.com/fffonion/xeHentai.git
-cd xeHentai
-python ./setup.py install
-xeH
+python -m pip install -r requirements.txt
+python xeH.py --help
 ```
 
 新版本默認為命令行模式，如果需要使用交互模式，請運行`xeH.py -i`

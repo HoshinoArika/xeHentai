@@ -1,0 +1,33 @@
+name: Build and inspect packages
+on: [push, pull_request, workflow_dispatch, workflow_call]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install build
+      - run: python tools/check_privacy.py
+      - run: python tools/check_docs.py
+      - run: python -m build
+      - run: python tools/build_release.py
+      - run: python tools/check_privacy.py dist/*
+      - name: Test the installed command outside the checkout
+        run: |
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          xeH --version
+          xeH --help
+          python -c "import xeHentai.manifest, xeHentai.verify_scheduler, xeHentai.unavailable"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-packages
+          path: dist/
+          if-no-files-found: error

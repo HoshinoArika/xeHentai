@@ -6,7 +6,7 @@
 ## 本机使用
 
 1. 运行 User/download.bat，填写 User/config.py 的下载路径、User/urls.txt 和 User/cookie.txt。
-2. 私有别名可放 naming_aliases.local.json，并在 config.py 的 name_aliases_file 指向该文件。
+2. 私有别名可放 User/naming_aliases.local.json，并在 config.py 的 name_aliases_file 指向该文件。
 3. Cookie、URL 列表、私有配置、别名、下载内容、日志和运行报告均留在本机，不属于公开代码。
 4. 使用 SMB 时自行设置共享路径；测试通过 XEH_TEST_SMB_PARENT 读取自己的隔离目录。示例服务器不能直接访问。
 
@@ -18,3 +18,8 @@
 此次已清理尚未发布的本地开发历史，不修改上游公开历史；没有执行远端推送。
 
 模板默认设置仅为通用示例，不对应开发者的设备、账号或图库。
+
+
+## 自动检查
+
+用 `python tools/check_privacy.py` 扫描 Git 跟踪的当前文件；指定一个或多个本地 ZIP、wheel 或 tar.gz 路径时改为检查附件内容。报告只给出文件名和规则，不回显敏感内容。程序不会扫描 Git 历史，也不能保证识别全部自定义格式。仅在已审查的干净检出中[生成发布文件](../RELEASE.zh.md)。不要直接上传工作目录。

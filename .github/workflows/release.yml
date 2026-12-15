@@ -1,0 +1,11 @@
+name: Prepare release (manual, no publishing)
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    uses: ./.github/workflows/tests.yml
+  validate:
+    needs: regression
+    uses: ./.github/workflows/package.yml
