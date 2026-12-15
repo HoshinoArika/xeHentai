@@ -129,6 +129,13 @@ class GalleryIndex:
                 if parent==folder.parent:
                     self.container_names[parent]=tuple(sorted(set(self.container_names[parent])|{folder.name}))
 
+    def directory_hints(self, gids):
+        """A bounded snapshot for speculative work, never authoritative for downloads."""
+        with self.lock:
+            self._ensure()
+            return {gid:self.folders[gid][0] for gid in gids
+                    if len(self.folders.get(gid,()))==1 and gid not in self.orphan_conflicts}
+
     def locate(self, meta, options=None):
         with self.lock:
             if options is not None and options.get('make_archive', self.archives) != self.archives:

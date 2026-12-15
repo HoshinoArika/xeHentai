@@ -7,7 +7,7 @@ import json
 from . import manifest as manifests
 from pathlib import Path
 from queue import Queue, Empty
-from threading import Event, RLock, Thread
+from threading import Event, RLock, Thread, Lock
 import time
 
 from . import filters, naming, image_names, util
@@ -99,6 +99,27 @@ class Job:
     evidence: dict = field(default_factory=dict)
     listing_html: str = ''
     phase: str = '等待网页信息'
+    scheduled: bool = False
+    web_started: bool = False
+    web_done: bool = False
+    local_started: bool = False
+    local_done: bool = False
+    quality_started: bool = False
+    quality_running: bool = False
+    priority: bool = False
+    request: object = None
+    hint: object = None
+    timing: dict = field(default_factory=dict)
+
+
+class WorkQueue(Queue):
+    """FIFO, except for a gallery that the foreground has just reached."""
+    def _get(self):
+        for index,job in enumerate(self.queue):
+            if job.priority:
+                del self.queue[index]
+                return job
+        return super()._get()
 
 
 class Prechecker:
@@ -109,7 +130,16 @@ class Prechecker:
         self.stop=Event();self.lock=RLock()
         self.jobs={};self.metadata_cache=OrderedDict();self.local_cache=OrderedDict()
         self.foreground_gid=None;self.foreground_folder=None;self.foreground_guid=None;self.local_active={}
-        self.meta_queue=Queue();self.local_queue=Queue()
+        from .configuration import resolve
+        self.options=resolve(engine.cfg)
+        self.web_window=min(self.lookahead,self.options['background_metadata_lookahead'])
+        self.meta_queue=WorkQueue();self.local_queue=WorkQueue();self.quality_queue=WorkQueue()
+        self.hints_changed=Event()
+        self.hint_window=[]
+        self.hints={}
+        # Reclaim locks when the last caller releases the URL.
+        from weakref import WeakValueDictionary
+        self.meta_locks=WeakValueDictionary()
         self.log=Logger(console=False)
         target=engine.cfg.get('background_precheck_log') or str(Path(engine.cfg['log_path']).with_name('background_precheck.log'))
         self.log.set_logfile(target)
@@ -117,8 +147,13 @@ class Prechecker:
         self.log.info('后台预检查开始；仅元数据/本地读取；前台日志不写入此文件。')
         self.index=GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set,engine.cfg)
         self.stats=dict(scheduled=0,checked=0,missing_directory=0,unavailable=0,temporary=0,taken=0,metadata_reused=0)
-        self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata')]
-        self.threads += [Thread(target=self._local_loop,name='xeh-precheck-local-%d'%n) for n in range(min(2,self.lookahead))]
+        self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata-%d'%n)
+                      for n in range(min(self.options['background_metadata_workers'],self.web_window))]
+        self.threads += [Thread(target=self._local_loop,name='xeh-precheck-local-%d'%n)
+                         for n in range(min(self.options['background_local_workers'],self.lookahead))]
+        if self.options['background_independent_local_check']:
+            self.threads.append(Thread(target=self._hint_loop,name='xeh-precheck-index'))
+        self.threads.append(Thread(target=self._quality_loop,name='xeh-precheck-quality'))
         for thread in self.threads:thread.start()
 
     def _auth(self):return fingerprint(dict(headers=dict(self.engine.headers),has_login=self.engine.has_login))
@@ -132,80 +167,178 @@ class Prechecker:
         tasks=list(self.engine._all_tasks.values())
         try:position=tasks.index(current)
         except ValueError:return
-        candidates=[task for task in tasks[position+1:] if task.state==TASK_STATE_WAITING][:self.lookahead]
+        candidates=[task for task in tasks[position+1:] if task.state==TASK_STATE_WAITING]
         with self.lock:
-            for task in candidates:
-                if task.guid in self.jobs:continue
-                if len(self.jobs)>=self.lookahead:break
-                if Path(task.config['dir']).resolve()!=self.index.root or not task.config.get('verify_images',True):continue
-                job=Job(task.guid,task.url,copy.deepcopy(task.config),self._auth())
-                self.jobs[task.guid]=job;self.stats['scheduled']+=1
-                self.meta_queue.put(job)
+            if self.options['background_independent_local_check']:
+                self.hint_window=[str(t.gid) for t in candidates[:self.options['background_directory_lookahead']]
+                                  if getattr(t,'gid',None) and t.config.get('verify_images',True)
+                                  and t.config['dir']==self.engine.cfg['dir']]
+            for offset,task in enumerate(candidates[:self.lookahead]):
+                if task.guid not in self.jobs:
+                    if len(self.jobs)>=self.lookahead:break
+                    if Path(task.config['dir']).resolve()!=self.index.root or not task.config.get('verify_images',True):continue
+                    self.jobs[task.guid]=Job(task.guid,task.url,copy.deepcopy(task.config),self._auth(),scheduled=True)
+                    self.stats['scheduled']+=1
+                job=self.jobs[task.guid]
+                if offset<self.web_window:self._start_web(job)
+                if str(task.gid) in self.hint_window[:self.options['background_manifest_lookahead']]:
+                    job.hint=self.hints.get(str(task.gid))
+                    self._advance(job)
+            self.hints_changed.set()
+
+    def _start_web(self,job):
+        if not job.web_started:
+            job.web_started=True
+            self.meta_queue.put(job)
+
+    def _advance(self,job):
+        """Under self.lock, join two independent branches exactly once."""
+        if job.ready.is_set():return
+        if self.stop.is_set():
+            if job.local_done and (job.web_done or not job.web_started):job.ready.set()
+            return
+        if not job.local_started:
+            if job.web_done and not job.metadata:
+                job.local_done=True
+            elif job.web_done or job.hint:
+                if (not self.options['background_local_check_during_site_wait']
+                        and self.engine.site_gate.until and not job.web_done):
+                    return
+                job.local_started=True
+                self.local_queue.put(job)
+        if not (job.web_done and job.local_done):return
+        if job.code:job.result['status']='unavailable'
+        if (job.metadata and job.config.get('background_quality_check') and job.result.get('valid')
+                and not job.promoted and self.engine.has_login and not job.error
+                and job.metadata['total']==job.result['total']):
+            if not job.quality_started:
+                job.quality_started=True
+                self.quality_queue.put(job)
+            return
+        job.checked_at=time.monotonic()
+        job.ready.set()
+
+    def _hint_loop(self):
+        while not self.stop.is_set():
+            if not self.hints_changed.wait(.1):continue
+            self.hints_changed.clear()
+            with self.lock:
+                window=self.hint_window
+            try:
+                folders=self.index.directory_hints(window)
+            except (OSError,ValueError,InterruptedError) as exc:
+                self.log.warning('目录预查暂不可用，保留前台核对：%s',type(exc).__name__)
+                continue
+            hints={}
+            for gid in dict.fromkeys(window[:self.options['background_manifest_lookahead']]):
+                if self.stop.is_set() or window is not self.hint_window:break
+                folder=folders.get(gid)
+                if not folder or gid==self.foreground_gid:continue
+                previous=self.hints.get(gid)
+                if previous and previous[0]==folder:
+                    # Retain only identity hints. locate() and inspect_local()
+                    # reopen the actual manifest when a gallery reaches the window.
+                    hints[gid]=previous
+                    continue
+                try:
+                    if folder.is_symlink() or not folder.resolve().is_relative_to(self.index.root):continue
+                    if any((folder/name).exists() for name in (manifests.MIGRATION,manifests.STATE,
+                            image_names.JOURNAL,'.xeh-original-commit.json','.xeh-quality-commit.json')):continue
+                    data=manifests.load(folder,self.engine.cfg)
+                    if str(data['gid'])!=gid or not data.get('total'):continue
+                    hints[gid]=(folder,dict(gid=gid,total=data['total'],title=data.get('title','')))
+                except (OSError,KeyError,ValueError,TypeError):
+                    continue
+                with self.lock:
+                    for job in self.jobs.values():
+                        task=self.engine._all_tasks.get(job.guid)
+                        if str(getattr(task,'gid',None))==gid and not job.local_started:
+                            job.hint=hints[gid]
+                            self._advance(job)
+            with self.lock:
+                if window is self.hint_window:self.hints=hints
 
     def _metadata_loop(self):
         while not self.stop.is_set():
             try:job=self.meta_queue.get(timeout=.1)
             except Empty:continue
-            task=Task(job.url,job.config,self.log)
-            log=self.log.bind_task(task)
-            try:
-                existing=self.engine._all_tasks.get(job.guid)
-                if existing is None or existing.state!=TASK_STATE_WAITING and not job.promoted:
-                    job.result['status']='deferred';job.ready.set();continue
-                if job.auth!=self._auth():raise ValueError('credentials changed; defer metadata to foreground')
-                key=(job.url,job.auth,fingerprint(job.config))
-                cached=self.metadata_cache.get(key)
-                if cached and time.monotonic()-cached[0]<self.ttl:
-                    job.metadata,job.resolved_url,job.code=copy.deepcopy(cached[1]),cached[2],cached[3]
-                    job.metadata_at=cached[0]  # reuse must not extend the age of the original HTTP response
-                    self.stats['metadata_reused']+=1
-                    if job.code:
-                        job.result['status']='unavailable';self.stats['unavailable']+=1
-                        job.ready.set();continue
-                else:
-                    job.phase='读取画廊信息'
-                    log.info('后台读取画廊信息 | URL: %s',job.url)
-                    request=self.engine._get_httpreq(util.get_proxy_policy(job.config))
-                    from .configuration import resolve
-                    selected=resolve(job.config)
-                    request._background=True
-                    request.logger=log;request.retry=selected["background_request_retries"];request.timeout=min(job.config['download_timeout'],selected["background_timeout_seconds"])
-                    request.session.headers=dict(self.engine.headers)
-                    request._exit=lambda unused:self.stop.is_set()
-                    try:
-                        for attempt in range(2):
-                            if self.stop.is_set():raise InterruptedError('precheck cancelled')
-                            def metadata_response(response,suc,fail):
-                                if response.status_code==200 and job.config.get('background_quality_check'):
-                                    job.listing_html=response.text
-                                return filters.flt_metadata(response,suc,fail)
-                            request.request('GET',task.url,metadata_response,task.update_meta,task.set_fail)
-                            if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE) and self.engine.has_login and task.migrate_exhentai():continue
-                            break
-                    finally:request.session.close()
-                    if task.failcode:
-                        if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE):
-                            job.code=task.failcode;job.resolved_url=task.url;job.result['status']='unavailable';self.stats['unavailable']+=1
-                            log.warning('后台链接不可用，跳过图片检查 | URL: %s',task.url)
-                            job.metadata_at=time.monotonic()
-                            self.metadata_cache[key]=(job.metadata_at,None,job.resolved_url,job.code)
-                            while len(self.metadata_cache)>self.lookahead*2:self.metadata_cache.popitem(last=False)
-                            job.ready.set();continue
-                        raise ValueError('temporary metadata failure: %s'%task.failcode)
-                    if not task.meta:raise InterruptedError('precheck metadata stopped')
-                    job.metadata=copy.deepcopy(task.meta);job.resolved_url=task.url
-                    job.metadata_at=time.monotonic()
-                    self.metadata_cache[key]=(job.metadata_at,copy.deepcopy(job.metadata),job.resolved_url,0)
-                    while len(self.metadata_cache)>self.lookahead*2:self.metadata_cache.popitem(last=False)
-                if not job.metadata_at:job.metadata_at=time.monotonic()
-                job.phase='等待本地准备'
-                self.local_queue.put(job)
-            except InterruptedError:
-                job.error='precheck interrupted';job.ready.set()
-            except Exception as exc:
-                job.error=str(exc);self.stats['temporary']+=1
-                log.warning('后台预检查暂不能确定，留待前台处理：%s | URL: %s',exc,job.url)
-                job.ready.set()
+            key=(job.url,job.auth,fingerprint(job.config))
+            with self.lock:
+                lock=self.meta_locks.setdefault(key,Lock())
+            with lock:
+                if self.stop.is_set():return
+                started=time.monotonic()
+                try:
+                    self._fetch_metadata(job,key)
+                finally:
+                    with self.lock:
+                        job.timing['web']=time.monotonic()-started
+                        job.web_done=True
+                        if not job.local_started:job.phase='等待本地准备'
+                        self._advance(job)
+
+    def _cache_metadata(self,key,value):
+        with self.lock:
+            self.metadata_cache[key]=value
+            while len(self.metadata_cache)>self.lookahead*2:self.metadata_cache.popitem(last=False)
+
+    def _fetch_metadata(self,job,key):
+        task=Task(job.url,job.config,self.log)
+        log=self.log.bind_task(task)
+        try:
+            existing=self.engine._all_tasks.get(job.guid)
+            if existing is None or existing.state!=TASK_STATE_WAITING and not job.promoted:
+                job.result['status']='deferred';return
+            if job.auth!=self._auth():raise ValueError('credentials changed; defer metadata to foreground')
+            with self.lock:cached=self.metadata_cache.get(key)
+            if cached and time.monotonic()-cached[0]<self.ttl:
+                job.metadata,job.resolved_url,job.code=copy.deepcopy(cached[1]),cached[2],cached[3]
+                job.metadata_at=cached[0]  # reuse must not extend the age of the original HTTP response
+                self.stats['metadata_reused']+=1
+                if job.code:
+                    job.result['status']='unavailable';self.stats['unavailable']+=1
+                    return
+            else:
+                if not job.local_started:job.phase='读取画廊信息'
+                log.info('后台读取画廊信息 | URL: %s',job.url)
+                request=self.engine._get_httpreq(util.get_proxy_policy(job.config))
+                from .configuration import resolve
+                selected=resolve(job.config)
+                request._background=True
+                job.request=request
+                request._foreground_priority=lambda:job.priority
+                request.logger=log;request.retry=selected["background_request_retries"];request.timeout=min(job.config['download_timeout'],selected["background_timeout_seconds"])
+                request.session.headers=dict(self.engine.headers)
+                request._exit=lambda unused:self.stop.is_set()
+                try:
+                    for attempt in range(2):
+                        if self.stop.is_set():raise InterruptedError('precheck cancelled')
+                        def metadata_response(response,suc,fail):
+                            if response.status_code==200 and job.config.get('background_quality_check'):
+                                job.listing_html=response.text
+                            return filters.flt_metadata(response,suc,fail)
+                        request.request('GET',task.url,metadata_response,task.update_meta,task.set_fail)
+                        if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE) and self.engine.has_login and task.migrate_exhentai():continue
+                        break
+                finally:request.session.close()
+                if task.failcode:
+                    if task.failcode in (ERR_ONLY_VISIBLE_EXH,ERR_GALLERY_REMOVED,ERR_GALLERY_UNAVAILABLE):
+                        job.code=task.failcode;job.resolved_url=task.url;job.result['status']='unavailable';self.stats['unavailable']+=1
+                        log.warning('后台链接不可用，跳过图片检查 | URL: %s',task.url)
+                        job.metadata_at=time.monotonic()
+                        self._cache_metadata(key,(job.metadata_at,None,job.resolved_url,job.code))
+                        return
+                    raise ValueError('temporary metadata failure: %s'%task.failcode)
+                if not task.meta:raise InterruptedError('precheck metadata stopped')
+                job.metadata=copy.deepcopy(task.meta);job.resolved_url=task.url
+                job.metadata_at=time.monotonic()
+                self._cache_metadata(key,(job.metadata_at,copy.deepcopy(job.metadata),job.resolved_url,0))
+            if not job.metadata_at:job.metadata_at=time.monotonic()
+        except InterruptedError:
+            job.error='precheck interrupted'
+        except Exception as exc:
+            job.error=str(exc);self.stats['temporary']+=1
+            log.warning('后台预检查暂不能确定，留待前台处理：%s | URL: %s',exc,job.url)
 
     def _claim_local(self,job,gid):
         while not self.stop.is_set():
@@ -214,19 +347,19 @@ class Prechecker:
                 active=[other for other in self.local_active.values() if other.local_gid==gid]
                 if not active:
                     job.local_gid=gid;self.local_active[job.guid]=job;return True
-            for other in active:
-                while not other.ready.wait(.1):
-                    if self.stop.is_set():raise InterruptedError('background reservation cancelled')
+            if self.stop.wait(.05):raise InterruptedError('background reservation cancelled')
         raise InterruptedError('background reservation cancelled')
 
     def _local_loop(self):
         while not self.stop.is_set():
             try:job=self.local_queue.get(timeout=.1)
             except Empty:continue
+            started=time.monotonic()
             task=Task(job.resolved_url or job.url,job.config,self.log)
             log=self.log.bind_task(task)
             try:
                 if self.stop.is_set():raise InterruptedError('precheck cancelled')
+                if job.code:continue
                 # A duplicate URL/ID must never read a directory concurrently being changed by foreground.
                 active=[other for other in list(self.engine._all_tasks.values()) if other.guid!=job.guid and
                         getattr(other,'gid',None)==task.gid and TASK_STATE_WAITING<other.state<TASK_STATE_FINISHED]
@@ -238,9 +371,17 @@ class Prechecker:
                 job.phase='等待同作品准备'
                 if not self._claim_local(job,task.gid):
                     job.result['status']='deferred-same-gallery';continue
-                meta=dict(job.metadata,gid=task.gid,url=task.url)
+                speculative=not job.web_done
+                if speculative:
+                    expected,local_meta=job.hint
+                    meta=dict(local_meta,url=task.url)
+                elif job.metadata:
+                    meta=dict(job.metadata,gid=task.gid,url=task.url)
+                else:continue
                 job.phase='识别本地目录'
                 job.folder=self.index.locate(meta,job.config)
+                if speculative and (job.folder!=expected or not manifests.path(job.folder).is_file()):
+                    job.result['status']='deferred-identity';continue
                 with self.lock:
                     if self.foreground_folder==job.folder and self.foreground_guid!=job.guid:
                         job.result['status']='deferred-same-directory';continue
@@ -252,6 +393,9 @@ class Prechecker:
                     log.info('本地目录不存在，跳过图片检查 | URL: %s',job.url);continue
                 if any((job.folder/name).exists() for name in (image_names.JOURNAL,'.xeh-original-commit.json','.xeh-quality-commit.json')):
                     job.result['status']='pending-rename-recovery';continue
+                if job.code:continue
+                if speculative and any((job.folder/name).exists() for name in (manifests.STATE,manifests.MIGRATION)):
+                    job.result['status']='deferred-recovery';continue
                 session=VerificationSession(job.config,job.folder/'.xeh-check-cache.json',log.info,resume=True,runtime=self.engine._verification_runtime)
                 with self.lock:
                     job.session=session;session.background=not job.promoted
@@ -264,8 +408,44 @@ class Prechecker:
                     session._run_validated.update(session.cache)
                 job.phase='核验本地图片及命名'
                 job.result=inspect_local(job.folder,meta,job.config,session,log)
-                if (job.config.get('background_quality_check') and job.result.get('valid')
-                        and not job.promoted and self.engine.has_login):
+                with self.lock:
+                    self.local_cache[cache_key]=copy.deepcopy(session.cache)
+                    while len(self.local_cache)>self.lookahead*2:self.local_cache.popitem(last=False)
+                    self.stats['checked']+=1
+                job.phase='保存检查点'
+                session.flush_cache()
+                log.info('后台检查完成：%d/%d，有待命名 %d；仍需前台接管确认 | URL: %s',
+                         job.result.get('valid',0),meta['total'],job.result.get('pending_names',0),job.url)
+            except InterruptedError:
+                job.error='precheck interrupted'
+            except Exception as exc:
+                job.error=str(exc);log.warning('后台本地检查暂未完成：%s | URL: %s',exc,job.url)
+            finally:
+                with self.lock:
+                    self.local_active.pop(job.guid,None)
+                    job.phase='本地准备完成' if not job.error else '本地准备待复核'
+                    job.timing['local']=time.monotonic()-started
+                    job.local_done=True
+                    self._advance(job)
+
+    def _quality_loop(self):
+        # Never occupy a local coordinator while waiting for website quota.
+        while not self.stop.is_set():
+            try:job=self.quality_queue.get(timeout=.1)
+            except Empty:continue
+            with self.lock:
+                if job.ready.is_set():continue
+                job.quality_running=True
+            task=Task(job.resolved_url or job.url,job.config,self.log)
+            log=self.log.bind_task(task)
+            try:
+                if job.promoted or not self._claim_local(job,task.gid):continue
+                with self.lock:
+                    if self.foreground_folder==job.folder and self.foreground_guid!=job.guid:continue
+                    if any(j is not job and j.folder==job.folder for j in self.local_active.values()):continue
+                meta=dict(job.metadata,gid=task.gid,url=task.url)
+                session=job.session
+                if not job.promoted:
                     from .quality import active, Pipeline
                     from .quality_policy import needs_check
                     from .verification import selected
@@ -302,23 +482,17 @@ class Prechecker:
                             except InterruptedError:
                                 if self.stop.is_set():raise
                             log.info('后台画质检查：取得 %d 页元数据，未请求图片',len(job.quality_pages))
-                with self.lock:
-                    self.local_cache[cache_key]=copy.deepcopy(session.cache)
-                    while len(self.local_cache)>self.lookahead*2:self.local_cache.popitem(last=False)
-                    self.stats['checked']+=1
-                job.phase='保存检查点'
-                session.flush_cache()
-                log.info('后台检查完成：%d/%d，有待命名 %d；仍需前台接管确认 | URL: %s',
-                         job.result.get('valid',0),meta['total'],job.result.get('pending_names',0),job.url)
             except InterruptedError:
-                job.error='precheck interrupted'
+                if self.stop.is_set():job.error='precheck interrupted'
             except Exception as exc:
-                job.error=str(exc);log.warning('后台本地检查暂未完成：%s | URL: %s',exc,job.url)
+                job.error=str(exc)
+                log.warning('后台画质检查暂未完成：%s | URL: %s',exc,job.url)
             finally:
                 with self.lock:
                     self.local_active.pop(job.guid,None)
-                job.phase='准备完成'
-                job.checked_at=time.monotonic();job.ready.set()
+                    job.phase='准备完成'
+                    job.checked_at=time.monotonic()
+                    job.ready.set()
 
     def _wait_ready(self, job, task, reason):
         # This foreground wait exists before a verification session may be created.
@@ -328,15 +502,25 @@ class Prechecker:
         started=time.monotonic();next_progress=started+interval
         while not job.ready.wait(min(.1,interval)):
             if self.stop.is_set():raise InterruptedError('precheck handoff/reservation cancelled')
+            if job.scheduled and job.guid!=task.guid:
+                with self.lock:
+                    if job.guid not in self.local_active:return
             now=time.monotonic()
             if now<next_progress:continue
             session=job.session
-            if session is None:
-                task.logger.info('后台接管等待：%s；阶段：%s；已等待%.1f秒（尚未开始图片校验）。',reason,job.phase,now-started)
+            phase=job.phase
+            if job.web_started and not job.web_done:
+                web=getattr(job.request,'_gate_state','等待网页响应' if job.request else '排队')
+                phase='读取画廊信息：%s，%s'%(web,job.phase)
+            if job.local_done and session and job.result.get('status')=='checked':
+                task.logger.info('后台接管等待：%s；阶段：%s；本地有效 %d/%d，已等待%.1f秒。',
+                    reason,phase,job.result['valid'],job.result['total'],now-started)
+            elif session is None:
+                task.logger.info('后台接管等待：%s；阶段：%s；已等待%.1f秒（尚未开始图片校验）。',reason,phase,now-started)
             else:
                 state=session.progress_snapshot()
                 task.logger.info('后台接管等待：%s；阶段：%s/%s；已检查 %d/%d；读取 %d，执行 %d/%d；RAM %.1f/%d MiB；已等待%.1f秒，最近完成%.1f秒前。',
-                    reason,job.phase,state.get('phase','准备'),state.get('completed',0),state.get('total',0),
+                    reason,phase,state.get('phase','准备'),state.get('completed',0),state.get('total',0),
                     state['reading'],state['executing'],session.options['cores'],state['prefetch_bytes']/(1024*1024),
                     session.options['prefetch_mib'],now-started,state['since_complete'])
             next_progress=now+interval
@@ -363,13 +547,26 @@ class Prechecker:
             job=self.jobs.get(task.guid)
             if job is None:return None
             job.promoted=True
+            job.priority=self.options['foreground_precheck_priority']
+            if job.quality_started and not job.quality_running:
+                # Optional quality work must not hold a ready foreground gallery
+                # behind another gallery's long network wait.
+                job.checked_at=time.monotonic()
+                job.ready.set()
+            if not job.web_started and not job.ready.is_set() and job.scheduled:self._start_web(job)
             if job.session:
                 job.session.background=False
         if not job.ready.is_set():task.logger.info('正在接管后台预检查；等待当前画廊准备完成。')
         handoff=time.perf_counter()
         self._wait_ready(job,task,'当前画廊预检查')
         wait_seconds=time.perf_counter()-handoff
+        waits=getattr(job.request,'_gate_totals',{})
+        if job.scheduled:
+            task.logger.info('接管计时：前台等待 %.2f 秒，网页总计 %.2f 秒（限速 %.2f，站点 %.2f，网络退避 %.2f，排队 %.2f，HTTP %.2f），本地 %.2f 秒（可与网页重叠）。',
+                wait_seconds,job.timing.get('web',0),waits.get('rate',0),waits.get('site',0),
+                waits.get('network',0),waits.get('queue',0),waits.get('http',0),job.timing.get('local',0))
         if job.session:
+            job.session.stats.update({'precheck_'+k+'_seconds':v for k,v in {**waits,**job.timing}.items()})
             job.session.stats['foreground_handoff_wait_seconds']=wait_seconds
             job.session.stats['background_ready_wait_seconds']=max(0.,time.monotonic()-job.checked_at) if job.checked_at else 0.
         with self.lock:
@@ -379,6 +576,8 @@ class Prechecker:
             if job.session:job.session.close()
             task.logger.info('后台准备结果配置或认证变化，按原流程重新确认。')
             return None
+        if job.metadata and job.result.get('total') and job.result['total']!=job.metadata['total']:
+            task.logger.info('网页页数与本地清单不同，将按当前网页范围重新核对，未变化的文件保留校验结果。')
         self._checkpoint_quality(job)
         metadata_fresh=time.monotonic()-job.metadata_at<self.ttl
         if metadata_fresh:
@@ -391,6 +590,9 @@ class Prechecker:
             task.logger.info('后台网页信息已过期，将重新获取；本轮图片校验结果保留并核对文件状态。')
         else:
             task.logger.info('后台预检查暂未得到可靠结果，按原流程处理。')
+        if job.session and job.code:
+            job.session.close()
+            job.session=None
         if job.session and job.folder:
             # Normal scan reopens the manifest and checks every file signature. Changed files are decoded again.
             job.session.background=False;job.session.progress=task.logger.info;job.session.interrupted=False
@@ -445,5 +647,6 @@ class Prechecker:
             self._checkpoint_quality(job)
             if job.session:job.session.close()
         self.jobs.clear()
+        self.meta_locks.clear()
         self.log.info('后台预检查结束：%s',self.stats)
         self.log.cleanup()

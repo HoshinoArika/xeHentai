@@ -33,7 +33,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
         self.assertNotIn('is not recognized as an internal or external command', output)
         self.assertNotIn('不是内部或外部命令', output)
 
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,overlap=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -206,7 +206,7 @@ AUDIT_HTTP_BLOCKED=True
                 download=dict(download_thread_cnt=1,download_timeout=30),
                 verification=dict(verify_mode='parallel',verify_cores=min(2,len(allowed_cpus())),verify_prefetch_mib=2048),
                 image_naming=dict(image_name_mode='id-index-original',image_index_width=6,check_image_names=True,rename_existing_images=True),
-                background_precheck=dict(background_precheck_enabled=True),
+                background_precheck=dict(background_precheck_enabled=True,background_independent_local_check=overlap or not handoff_wait),
                 logging=dict(log_console_details=details,replay_diagnostics=replay),
                 cleanup=dict(cleanup_temp_after_success=True),
                 launcher=dict(batch_reuse=reuse),
@@ -341,7 +341,7 @@ AUDIT_HTTP_BLOCKED=True
             if reuse and not cancel and not cancel_background and not cancel_commit:
                 background_done=next(row['time'] for row in events if row['kind']=='background_done' and row['gid']=='1')
                 foreground_done=next(row['time'] for row in events if row['kind']=='foreground_finished' and row['gid']=='0')
-                if handoff_wait:
+                if handoff_wait and not overlap:
                     self.assertGreater(background_done,foreground_done,'delayed metadata must force a real foreground handoff wait')
                 else:
                     self.assertLess(background_done,foreground_done,'background must actually finish while the first gallery is still running')
@@ -403,6 +403,10 @@ AUDIT_HTTP_BLOCKED=True
                 self.assertTrue(waits,'real full BAT must print handoff heartbeat even in compact mode')
                 self.assertTrue(all('[GID:1]' in line and '读取画廊信息' in line for line in waits))
                 self.assertGreaterEqual(float(re.search(r'已等待([0-9.]+)秒',waits[0])[1]),4.8)
+                if overlap:
+                    self.assertIn('本地准备完成',waits[0])
+                    self.assertIn('接管计时',view)
+                    self.assertIn('HTTP',view)
                 self.assertNotIn('后台接管等待',background_path.read_text(encoding='utf-8'))
                 self.assertNotIn('后台接管等待',view[view.rfind('程序循环已完成'):])
             retry_view=cancelled_console if (cancel or cancel_commit) and not native_tty else view
@@ -464,6 +468,10 @@ AUDIT_HTTP_BLOCKED=True
     def test_full_bat_handoff_wait_before_session_prints_default_five_second_status(self):
         with tempfile.TemporaryDirectory() as root:
             self.run_case(Path(root),label='local_handoff_wait',handoff_wait=True)
+
+    def test_full_bat_local_done_while_http_still_waiting(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.run_case(Path(root),label='local_independent_wait',handoff_wait=True,overlap=True)
 
     def test_legacy_script_details_and_replay_remain_available(self):
         with tempfile.TemporaryDirectory() as parent:self.run_case(Path(parent),reuse=False,details=True,replay=True,label='local_legacy_verbose')

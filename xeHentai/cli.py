@@ -480,6 +480,13 @@ def parse_opt():
     parser.add_argument('--live-download-status',dest='live_download_status',type=_parse_bool,
                         help='Refresh one download status line in an interactive terminal (true/false)')
     parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def['log_console_details'])
+    parser.add_argument('--adaptive-recovery-mode',choices=('immediate','gradual'))
+    for key in ('background-independent-local-check','background-local-check-during-site-wait',
+                'foreground-precheck-priority'):
+        parser.add_argument('--'+key,type=_parse_bool)
+    for key in ('background-directory-lookahead','background-manifest-lookahead','background-metadata-lookahead',
+                'background-local-workers','background-metadata-workers'):
+        parser.add_argument('--'+key,type=int)
     parser.add_argument('--background-precheck-enabled',type=_parse_bool,default=_def['background_precheck_enabled'])
     parser.add_argument('--background-precheck-lookahead',type=int,default=_def['background_precheck_lookahead'])
     parser.add_argument('--background-precheck-log',default=_def.get('background_precheck_log'),help='Separate background log; never foreground/mirror log')

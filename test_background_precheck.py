@@ -187,6 +187,87 @@ class BackgroundTests(unittest.TestCase):
         integrity.atomic_json(other/integrity.MANIFEST,dict(gid='3',total=1,pages={}))
         with self.assertRaisesRegex(ValueError,'multiple directories'):index.locate(dict(gid='3',title='x',gjname=''))
 
+    def test_full_check_while_metadata_blocked(self):
+        self.fixture(2)
+        engine,tasks=self.engine(gids=('1','2'))
+        manager,calls=self.attach(engine)
+        start,release,decoded=Event(),Event(),Event()
+        original=engine._get_httpreq
+        inspect=precheck.inspect_local
+        def slow(policy):
+            req=original(policy)
+            run=req.request
+            def waiting(*args):
+                start.set()
+                if not release.wait(10):raise AssertionError('metadata timeout')
+                return run(*args)
+            req.request=waiting
+            return req
+        def checked(*args,**kw):
+            result=inspect(*args,**kw)
+            if result['valid']==3:decoded.set()
+            return result
+        engine._get_httpreq=slow
+        with patch.object(precheck,'inspect_local',checked):
+            try:
+                manager.schedule_after(tasks[0])
+                self.assertTrue(start.wait(2))
+                self.assertTrue(decoded.wait(5),'web wait blocked local full decoding')
+                self.assertFalse(manager.jobs[tasks[1].guid].ready.is_set())
+            finally:release.set()
+            job=manager.take(tasks[1])
+        self.assertEqual(len(calls),1)
+        self.assertEqual(job.session.stats['checked'],3)
+        self.assertTrue(tasks[1]._prepared_metadata)
+
+    def test_metadata_workers_overlap_and_honor_window(self):
+        engine,tasks=self.engine(gids=('1','2','3','4'),background_metadata_workers=2,
+                                 background_metadata_lookahead=2)
+        manager,calls=self.attach(engine)
+        first,release=Event(),Event()
+        original=engine._get_httpreq
+        def slow(policy):
+            req=original(policy)
+            run=req.request
+            def waiting(method,url,*args):
+                if '/g/2/' in url:
+                    first.set()
+                    if not release.wait(8):raise AssertionError('test timeout')
+                return run(method,url,*args)
+            req.request=waiting
+            return req
+        engine._get_httpreq=slow
+        try:
+            manager.schedule_after(tasks[0])
+            self.assertTrue(first.wait(3))
+            self.wait(manager,tasks[2].guid)
+            self.assertFalse(manager.jobs[tasks[3].guid].web_started)
+        finally:release.set()
+        manager.take(tasks[1])
+        manager.schedule_after(tasks[1])
+        self.wait(manager,tasks[3].guid)
+        self.assertCountEqual(calls,[t.url for t in tasks[1:]])
+
+    def test_local_lookahead_without_metadata_and_foreground_take(self):
+        self.fixture(3)
+        engine,tasks=self.engine(background_metadata_lookahead=1)
+        manager,calls=self.attach(engine)
+        done=Event()
+        real=precheck.inspect_local
+        def inspect(*args,**kwargs):
+            result=real(*args,**kwargs)
+            done.set()
+            return result
+        with patch.object(precheck,'inspect_local',inspect):
+            manager.schedule_after(tasks[0])
+            self.assertTrue(done.wait(5))
+            self.wait(manager,tasks[1].guid)
+            self.assertEqual(calls,[tasks[1].url])
+            job=manager.take(tasks[2])
+        self.assertEqual(job.result['valid'],3)
+        self.assertTrue(job.priority)
+        self.assertEqual(calls,[tasks[1].url,tasks[2].url])
+
     def test_slow_local_preparation_does_not_block_another_gallery(self):
         self.fixture(2);self.fixture(3)
         engine,tasks=self.engine(gids=('1','2','3'))
@@ -219,7 +300,7 @@ class BackgroundTests(unittest.TestCase):
 
     def test_lookahead_and_duplicate_url_reuse_both_metadata_and_full_results(self):
         self.fixture(2)
-        engine,tasks=self.engine(gids=('1','2','2','2','4'))
+        engine,tasks=self.engine(gids=('1','2','2','2','4'),background_metadata_workers=2)
         manager,calls=self.attach(engine)
         manager.take(tasks[0]);manager.schedule_after(tasks[0])
         jobs=[self.wait(manager,task.guid) for task in tasks[1:4]]
@@ -499,7 +580,8 @@ class RealSMBBackgroundTests(unittest.TestCase):
     def test_real_smb_readonly_reuse_and_cancel_resume(self):
         parent=os.environ.get('XEH_TEST_SMB_PARENT')
         if not parent:self.skipTest('real SMB not configured')
-        for method in ('test_real_full_readonly_while_foreground_active_then_reuse_and_changed_file_recheck',
+        for method in ('test_full_check_while_metadata_blocked',
+                       'test_real_full_readonly_while_foreground_active_then_reuse_and_changed_file_recheck',
                        'test_cancel_background_checkpoint_and_restart_decodes_remaining_pages'):
             with self.subTest(method=method),integrity.staging_directory(Path(parent),prefix='_background-check-') as folder:
                 test=BackgroundTests(method);test.setUp()
