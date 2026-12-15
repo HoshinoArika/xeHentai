@@ -64,6 +64,11 @@ class FullLauncherLoggingTests(unittest.TestCase):
                     Image.new('RGB',(48,48),'blue').save(target,'JPEG')
                     pages['6']=dict(integrity.inspect_image(target),file=target.name,source_name=name,
                                     source_quality={'s':'r','v':2,'d':[96,96]})
+                    # Older downloads kept two raw copies in addition to the reading copy.
+                    for relative in ('.partials/000006.part','.originals/000006.source'):
+                        (folder/relative).parent.mkdir(exist_ok=True)
+                        shutil.copyfile(target,folder/relative)
+                    pages['6'].update(original='.originals/000006.source',original_sha256=pages['6']['sha256'])
                 saved=dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6)
                 if startup_legacy:(folder/manifest_store.LEGACY).write_text(json.dumps(saved),encoding='utf-8')
                 else:integrity.atomic_json(folder/integrity.MANIFEST,saved)
@@ -365,6 +370,11 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertIn(reason,view)
                     self.assertIn(reason,full)
                     self.assertIn('已升级 1' if upgrade else '已补缺 1',full)
+                    if upgrade:
+                        self.assertIn('[已删除]',view)
+                        self.assertIn('[画廊清理汇总]',full)
+                        for relative in ('.partials/000006.part','.originals/000006.source'):
+                            self.assertFalse((root/'fixture0'/relative).exists())
                 self.assertNotIn('selected pages need download',full)
                 self.assertIn('本轮画质',full)
                 self.assertNotIn('后台画质检查',full)

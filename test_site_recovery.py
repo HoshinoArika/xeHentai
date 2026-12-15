@@ -246,11 +246,23 @@ class Replay(unittest.TestCase):
             manifest.pack(dict(record,unknown=1))
 
     def test_existing_full_quality_range_cancel_and_resume(self):
+        self._range_cancel_resume()
+
+    def test_smb_range_cancel_and_resume(self):
+        import os
+        from xeHentai.integrity import staging_directory
+        parent=os.getenv('XEH_TEST_SMB_PARENT')
+        if not parent:self.skipTest('requires isolated SMB parent')
+        with staging_directory(Path(parent),prefix='_xeh-range-') as root:
+            self._range_cancel_resume(Path(root))
+
+    def _range_cancel_resume(self,parent=None):
         from test_quality import QualityTests
         import io
         fixture=QualityTests()
         self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        if parent:fixture.prepare(parent)
+        else:fixture.setUp()
         fixture.total=1
         fixture.opts.update(request_rate_limit_enabled=False)
         fixture.seed()

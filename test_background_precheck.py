@@ -307,7 +307,15 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(len(manager.jobs),3)
         self.assertNotIn(tasks[4].guid,manager.jobs)
         self.assertEqual(len(calls),1)
-        self.assertEqual([job.session.stats['checked'] for job in jobs],[3,0,0])
+        # Two metadata workers and directory hints may enqueue identical URLs
+        # out of order. Exactly one job must decode all three frames, and the
+        # other two must reuse exactly those validated files.
+        self.assertEqual([job.result['valid'] for job in jobs],[3,3,3])
+        self.assertCountEqual([(job.session.stats['checked'],job.session.stats['frames_checked'])
+                               for job in jobs],[(3,3),(0,0),(0,0)])
+        self.assertEqual(len(jobs[0].session.cache),3)
+        for job in jobs[1:]:
+            self.assertEqual(job.session.cache,jobs[0].session.cache)
         self.assertEqual([job.metadata_at for job in jobs],[jobs[0].metadata_at]*3)
 
     def test_config_or_credentials_changed_discards_metadata_and_session(self):
