@@ -98,7 +98,8 @@ class Partial:
         if not current or (current.st_ino,current.st_size,current.st_mtime_ns) != (info.st_ino,size,info.st_mtime_ns):
             raise Conflict('临时文件变化，取消清理')
         self.discard()
-        log.activity('续传','[文件恢复] 第 %d 页无可验证断点，已清理本页失效临时文件 %d 字节',fid,size)
+        self.discarded_bytes=size
+        log.activity('已删除','[文件恢复] 第 %d 页无可验证断点，已清理本页失效临时文件 %d 字节',fid,size)
 
     def _new_hash(self):
         self.hash = hashlib.sha256()

@@ -72,6 +72,9 @@ def log_statistics(log, values):
         return
     def count(key):
         return int(values.get(key,0))
+    if count('recovery_removed_files'):
+        log.info('[下载恢复清理] 已删除 %d 个失效断点文件（%d 字节），单独统计，不计入画廊清理',
+                 count('recovery_removed_files'),count('recovery_removed_bytes'))
     total = sum(count(kind+'_requests') for kind in ('gallery','listing','mpv','page','image','other'))
     log.info('[网络统计] 请求 %d · 图片 %d · 重定向 %d · 重试 %d · 地址刷新 %d · 续传 %d · 复用 %d 字节',
              total,count('image_requests'),count('redirects'),count('retry_requests'),

@@ -568,6 +568,9 @@ class Pipeline:
         if str(self.data.get('gid')) != str(self.task.gid):
             raise Conflict('本地画廊身份不一致')
         partial = Partial(self.folder,self.task.gid,fid,page,url,self.opts,self.check,self.log)
+        if getattr(partial,'discarded_bytes',None) is not None:
+            self.engine.site_gate.add('recovery_removed_files')
+            self.engine.site_gate.add('recovery_removed_bytes',partial.discarded_bytes)
         raw = partial.raw
         slow = speed_checker()
         sha1 = partial.sha1

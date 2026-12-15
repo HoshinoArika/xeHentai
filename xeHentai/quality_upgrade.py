@@ -85,6 +85,8 @@ def recover(folder, data, session, *, restarting=True):
             verified(raw, item['original_sha256'], session)
             raw.unlink()
     item.update(info)
+    from .cleanup_versions import publish
+    publish(data,entry)
     data['pages'][key] = item
     data.setdefault('known_files', {})[key] = target.name
     atomic_json(folder/MANIFEST, data)
@@ -153,7 +155,10 @@ def commit(task, fid, name, evidence, session):
         item.update(original='.originals/%06d-%s.source' % (fid, info['sha256'][:12]), original_info=info)
     else:
         item.update(original=filename, original_retention='same-as-final', conversion={'target':'original'})
+    from .cleanup_versions import capture
+    evidence_for_cleanup=capture(folder,data,fid,prior,item,opts)
     atomic_json(marker, dict(version=1, gid=str(task.gid), page=fid, prior=prior, item=item,
+                             superseded=evidence_for_cleanup,
                              keep=opts['keep_previous_image'], converted=converted))
     recover(folder, data, session, restarting=False)
     return True

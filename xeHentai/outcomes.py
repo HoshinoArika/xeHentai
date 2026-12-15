@@ -23,13 +23,18 @@ def task_rows(engine,options,interrupted=False):
         elif row.get('status') not in ('partial','warning'):row['status']='passed'
         cleanup=verification.get('cleanup',row.get('cleanup',{}));naming=verification.get('image_naming',{})
         if task.state==TASK_STATE_FINISHED and (cleanup.get('status') in ('warning','deferred') or naming.get('unmapped')):
-            row.update(status='warning',error='图片已验证；清理/命名仍需处理',cleanup=cleanup)
+            issue=('有文件页序未确定' if naming.get('unmapped') else
+                   '清理操作未完成' if cleanup.get('error') or cleanup.get('failed_files') else
+                   '有旧文件保留，未删除' if cleanup.get('retained_files') else '清理需复核')
+            row.update(status='warning',error=row.get('error') or '图片已验证，'+issue,cleanup=cleanup)
         if getattr(task,'_pending_status',None):
             row.update(status=task._pending_status,error=task._last_error)
         rows.append(row)
     return rows
 
 def print_summary(log,rows):
+    from .cleanup_log import log_groups,totals as cleanup_totals
+    cleanup_totals(log,rows)
     quality=[r['quality'] for r in rows if r.get('quality')]
     if quality:
         log.info('本轮画质：共 %d 页，确认原图 %d，升级 %d，回退 %d，待处理 %d',
@@ -60,18 +65,22 @@ def print_summary(log,rows):
     for index,row in enumerate(problems,1):
         status=row.get('status','failed');emit=log.error if status=='failed' else log.warning
         emit('[%d/%d %s] GID:%s | %s',index,len(problems),labels.get(status,status),row.get('gid',''),row.get('title') or '未取得作品标题')
-        emit('原因：%s',row.get('error') or ('图片已验证，清理/命名有待处理' if status=='warning' else '任务未完成'))
+        cleanup=row.get('cleanup') or {}
+        default='图片已验证，清理或命名需复核' if status=='warning' else '任务未完成'
+        if status=='warning' and cleanup.get('retained_files') and not cleanup.get('failed_files'):
+            default='图片已验证，保留 %d 个文件，未执行这些文件的删除'%cleanup['retained_files']
+        emit('原因：%s',row.get('error') or default)
         if row.get('quality'):
             by_reason={}
             for page,reason in row['quality'].get('issues',{}).items():
                 by_reason.setdefault(reason,[]).append(int(page))
             for reason,pages in by_reason.items():
                 emit('画质：%s（%d 页）%s%s',reason,len(pages),'、'.join(map(str,sorted(pages)[:16])), '…详见报告' if len(pages)>16 else '')
-        if row.get('images_complete'):emit('图片已验证完整；剩余步骤仍需恢复。')
+        if row.get('images_complete'):
+            emit('图片已验证完整。' if status=='warning' else '图片已验证完整；剩余步骤仍需恢复。')
         if row.get('valid') is not None and row.get('total') is not None:emit('已验证：%s/%s；未检查不等同于缺失。',row['valid'],row['total'])
         if row.get('errors'):emit('确认有问题的页码：%s','、'.join(sorted(row['errors'],key=lambda key:int(key) if str(key).isdigit() else -1)))
-        for warning in row.get('cleanup',{}).get('warnings',[]):emit('清理提示：%s',warning)
-        if row.get('cleanup',{}).get('error'):emit('清理提示：%s',row['cleanup']['error'])
+        if row.get('cleanup'):log_groups(row['cleanup'],log)
         if row.get('image_naming',{}).get('unmapped'):emit('存在未确定页序的额外文件；保留，不猜测或重下。')
         emit('URL：%s',row.get('url',''))
         if row.get('input_url') and row['input_url']!=row.get('url'):emit('输入URL：%s',row['input_url'])

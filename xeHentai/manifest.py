@@ -15,10 +15,10 @@ MIGRATION='.xeh-manifest-migration.json'
 STATE='.xeh-manifest-state.json.xz'
 _lock=RLock()
 INFO_FIELDS=('format','size','frames','bytes','sha256','validation')
-PAGE_FIELDS=set(INFO_FIELDS)|{'source_quality','file','source_name','source_name_origin','identity_origin','conversion','download_ori','original','original_sha256','original_info','original_retention'}
+PAGE_FIELDS=set(INFO_FIELDS)|{'retained_source_sha256','source_quality','file','source_name','source_name_origin','identity_origin','conversion','download_ori','original','original_sha256','original_info','original_retention'}
 META_FIELDS={'gid','url','total','title_main','title_jpn','title_selected','tags','tags_raw','category','posted','uploader'}
 TOP_FIELDS={'gid','url','title','total','metadata','pages','known_files','complete','selected_complete','download_range','errors','source_errors','image_naming','naming','last_verification','cleanup','pending_original_commits'}
-COLUMNS={'source_quality':'z','file':'f','sha256':'h','bytes':'b','size':'s','format':'e','frames':'a','source_name':'n','source_name_origin':'k','download_ori':'q'}
+COLUMNS={'retained_source_sha256':'l','source_quality':'z','file':'f','sha256':'h','bytes':'b','size':'s','format':'e','frames':'a','source_name':'n','source_name_origin':'k','download_ori':'q'}
 
 class Record(dict):
     """Configuration is process-local, never serialized as library metadata."""
@@ -272,7 +272,8 @@ def save(folder,data,options=None):
         # Recovery evidence stays with the gallery until its operation commits.
         state={'version':1,'gid':str(data['gid'])}
         cleanup=data.get('cleanup',{})
-        if cleanup.get('pending'):state['cleanup']={k:copy.deepcopy(cleanup[k]) for k in ('status','policy','pending') if k in cleanup}
+        if cleanup.get('pending') or cleanup.get('versions'):
+            state['cleanup']={k:copy.deepcopy(cleanup[k]) for k in ('status','policy','pending','versions') if k in cleanup}
         if data.get('pending_original_commits'):state['pending_original_commits']=copy.deepcopy(data['pending_original_commits'])
         state_path=folder/STATE
         if len(state)>2:atomic_bytes(state_path,lzma.compress(_json(state),preset=6))

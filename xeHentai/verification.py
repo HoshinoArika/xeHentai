@@ -553,7 +553,16 @@ def write_report(root, results, merge=False, options=None):
             keys = {str(row.get('gid') or row.get('url') or row.get('path')) for row in results}
             results = [row for row in previous if str(row.get('gid') or row.get('url') or row.get('path')) not in keys] + results
         atomic_json(root / 'check_report.json', results)
-        (root / 'check_report.html').write_text('<meta charset="utf-8"><p>每条记录按 checked_at 标识实际检查时间；下载模式仅更新当前画廊。</p><pre>' +
+        summaries=[]
+        for row in results:
+            clean=row.get('cleanup',{})
+            if 'removed_files' not in clean:continue
+            summaries.append('<tr>'+''.join('<td>'+html.escape(str(v))+'</td>' for v in
+                (row.get('gid',''),clean['removed_files'],clean.get('retained_files','未知'),
+                 clean.get('failed_files','未知'),len(clean.get('versions',[]))+len(clean.get('pending',[]))))+'</tr>')
+        table=('<h2>画廊清理</h2><table border="1"><tr><th>画廊 ID</th><th>已删除</th><th>已保留</th>'
+               '<th>删除失败或待核</th><th>待恢复记录</th></tr>'+''.join(summaries)+'</table>') if summaries else ''
+        (root / 'check_report.html').write_text('<meta charset="utf-8">'+table+'<p>每条记录按 checked_at 标识实际检查时间；下载模式仅更新当前画廊。</p><pre>' +
             html.escape(json.dumps(results, ensure_ascii=False, indent=2)) + '</pre>', encoding='utf-8')
         failed_path(source_root,options).write_text(''.join(row['url'] + '\n' for row in results
             if row.get('url') and row['status'] in ('failed','interrupted','unmapped')), encoding='utf-8')

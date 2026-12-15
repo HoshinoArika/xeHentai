@@ -5,6 +5,7 @@
 
 from __future__ import absolute_import
 import os
+import sys
 import time
 import argparse
 from threading import Thread, Event
@@ -69,16 +70,21 @@ def _start(opt):
         from contextlib import nullcontext
         try:
             with (nullcontext() if opt.dry_run else output_lock(Path(opt.dir))):
-                if not opt.dry_run:
+                if not opt.dry_run and not opt.legacy_cleanup_audit:
                     from .legacy_records import collect
                     collect(opt.dir,vars(opt))
                 rows=cleanup_existing(opt.dir,vars(opt),log,set(opt.gallery_id or []),opt.dry_run)
             if not opt.dry_run:write_report(opt.dir,rows,options=vars(opt))
+            from .cleanup_log import totals
+            totals(log,rows)
+        except (OSError,ValueError) as exc:
+            log.error('清理未完成：%s',exc)
+            sys.exit(1)
         except (KeyboardInterrupt,InterruptedError):
             log.warning('清理已取消；画廊中的清理记录和校验进度保留，下次可恢复。')
             sys.exit(130)
         finally:log.cleanup()
-        print(json.dumps(rows,ensure_ascii=False,indent=2))
+        if not sys.stdout.isatty():print(json.dumps(rows,ensure_ascii=False,indent=2))
         sys.exit(0 if rows and all(row['status'] in ('passed','partial') for row in rows) else 1)
     if opt.preview_image_names or opt.rename_existing:
         from .image_names import preview_directory, migrate_directory
@@ -519,6 +525,11 @@ def parse_opt():
     parser.add_argument('--clean-temp-after-success',dest='cleanup_temp_after_success',type=_parse_bool)
     parser.add_argument('--original-backup-policy',choices=('always','converted-only','never'))
     parser.add_argument('--compact-manifests',action='store_true',help='Offline metadata-only manifest compaction; no image reads or HTTP')
+    parser.add_argument('--cleanup-superseded-images',type=_parse_bool)
+    parser.add_argument('--legacy-cleanup-policy',choices=('report','duplicates','verified'))
+    parser.add_argument('--cleanup-log-examples',type=int)
+    parser.add_argument('--legacy-cleanup-audit',metavar='CSV',
+                        help='Reviewed page hashes for --cleanup-existing --gallery-id; use --dry-run first')
     parser.add_argument('--cleanup-existing',action='store_true',help='Offline full validation and manifest-owned temporary cleanup')
     parser.add_argument('--gallery-id',action='append',help='Limit offline cleanup to these gallery IDs')
     parser.add_argument('--dry-run',action='store_true',help='Preview cleanup; no gallery/image/cache writes')
@@ -550,6 +561,8 @@ def parse_opt():
         origins['download_ori'] = 'command-line'
     if args.replay_log:
         return args  # Historical display must not read Cookie/URL files or validate download settings.
+    if args.legacy_cleanup_audit and (not args.cleanup_existing or not args.gallery_id):
+        parser.error('--legacy-cleanup-audit requires --cleanup-existing and --gallery-id')
     if (args.dry_run or args.gallery_id) and not args.cleanup_existing and not args.compact_manifests:
         parser.error('--dry-run and --gallery-id require --cleanup-existing or --compact-manifests')
     from .check_engine import settings
