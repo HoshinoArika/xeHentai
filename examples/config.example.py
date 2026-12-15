@@ -405,7 +405,7 @@ CONFIG = {
         'sequential_galleries': True,
         # 直接运行 xeH.py 时启用按轮次记录，完整版脚本始终按整批保存。
         'runtime_enabled': True,
-        # 程序自动更新方式，off 关闭，check 仅检查，download 下载更新。
+        # 程序更新默认 off。check 仅提示本分支发布，download 仅在独立源码包中下载并校验，Git 和安装版只提示。
         'auto_update': 'off',
 
         # 后台服务模式开关。日常使用完整版下载脚本时保持 False。

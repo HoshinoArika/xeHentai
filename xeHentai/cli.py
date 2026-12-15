@@ -12,13 +12,13 @@ from threading import Thread, Event
 from .i18n import i18n
 from .core import xeHentai
 from .const import *
-from .const import __version__
+from .version import display
 from .util import logger
 
 from . import configuration as config_loader
 
-def start():
-    opt=parse_opt()
+def start(profile=None):
+    opt=parse_opt(profile) if profile is not None else parse_opt()
     if opt.show_config:
         import json
         print(json.dumps(dict(config=config_loader.grouped(config_loader.redact(vars(opt))),sources=opt._config_origins,file=opt.config_file),ensure_ascii=False,indent=2))
@@ -358,12 +358,14 @@ def _parse_bool(value):
     raise argparse.ArgumentTypeError('expected true/false, yes/no or 1/0')
 
 
-def parse_opt():
+def startup_profile():
     bootstrap=argparse.ArgumentParser(add_help=False)
     bootstrap.add_argument('--config',dest='config_file')
     bootstrap.add_argument('--prepare-launcher')
     bootstrap.add_argument('--run-directory')
     bootstrap.add_argument('--finish-launcher')
+    bootstrap.add_argument('--auto-update', choices=('check','download','off'))
+    bootstrap.add_argument('--update-beta-channel', type=_parse_bool)
     preliminary,_=bootstrap.parse_known_args()
     display_only=any(arg in ('-h','--help','--version','--replay-log') or arg.startswith('--replay-log=') for arg in sys.argv[1:])
     try:
@@ -374,6 +376,11 @@ def parse_opt():
             _def,origins,selected=config_loader.load(None if display_only else preliminary.config_file,discover=not display_only,
                 launcher=bool(preliminary.prepare_launcher and not display_only))
     except (ValueError,OSError,SyntaxError) as exc:bootstrap.error(str(exc))
+    return preliminary,_def,origins,selected
+
+
+def parse_opt(profile=None):
+    preliminary,_def,origins,selected=profile or startup_profile()
     if not PY3K:
         for k in ('dir', 'log_path'):
             _def[k] = _def[k].decode('utf-8')
@@ -462,7 +469,7 @@ def parse_opt():
                         help = i18n.XEH_OPT_v)
     parser.add_argument('-h','--help', action = 'help', help = i18n.XEH_OPT_h)
     parser.add_argument('--version', action = 'version',
-                        version = '%s v%.3f%s' % (SCRIPT_NAME, __version__, '-dev' if DEVELOPMENT else ""),
+                        version = '%s v%s' % (SCRIPT_NAME, display()),
                         help = i18n.XEH_OPT_version)
     parser.add_argument('--urls-file', help='Read additional URLs, one per line')
     parser.add_argument('--no-urls-file',dest='urls_file',action='store_const',const=None,help='Ignore configured URL list; use explicit URLs only')

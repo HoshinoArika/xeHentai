@@ -1,67 +1,56 @@
-# coding:utf-8
-# Contributor:
-#      fffonion        <fffonion@gmail.com>
+"""Opt-in fork updates. No updates are written to Git or installed environments."""
+from urllib.parse import urlparse
 
-import os
 import requests
-import zipfile
-import json
+
+from ..const import SRC_UPDATE_FILE
 from ..i18n import i18n
 from ..util import logger
-from ..const import *
-from .. import const
 from .github import GithubUpdater
-from . import UpdateInfo
+from .archive import LIMIT, standalone, stage, validate
 
-if PY3K:
-    from io import BytesIO as StringIO
-else:
-    from cStringIO import StringIO 
 
-def check_update(l=None, config={}):
-    if not l:
-        l = logger.Logger()
-    dev = "update_beta_channel" in config and config["update_beta_channel"]
-    download_update = "auto_update" in config and config["auto_update"] == "download"
-    l.debug(i18n.UPDATE_CHANNEL % (dev and i18n.UPDATE_DEV_CHANNEL or i18n.UPDATE_RELEASE_CHANNEL))
-    s = requests.Session()
-    g = GithubUpdater(s)
+def fetch(session, info):
+    url = info.download_link
+    with session.get(url, timeout=(5, 30), stream=True) as response:
+        response.raise_for_status()
+        final = urlparse(response.url)
+        if final.scheme != 'https' or final.hostname not in (
+                'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'):
+            raise ValueError('Unexpected release host')
+        data = bytearray()
+        for part in response.iter_content(65536):
+            if len(data) + len(part) > LIMIT:
+                raise ValueError('Release exceeds size limit')
+            data.extend(part)
+    stage(data, info)
+
+
+def check_update(l=None, config=None):
+    config = config or {}
+    mode = config.get('auto_update', 'off')
+    if mode not in ('check', 'download'):
+        return
+    l = l or logger.Logger()
+    dev = config.get('update_beta_channel', False)
+    l.debug(i18n.UPDATE_CHANNEL % (i18n.UPDATE_DEV_CHANNEL if dev else i18n.UPDATE_RELEASE_CHANNEL))
     try:
-        info = g.get_latest_release(dev)
-        if hasattr(const, "VERSION_UPDATE") and VERSION_UPDATE == info.update_id:
-            l.debug(i18n.UPDATE_NO_UPDATE)
-            return
-        l.info(i18n.UPDATE_AVAILABLE % (info.ts, info.message, info.update_id))
-        if not download_update:
-            l.info(i18n.UPDATE_DOWNLOAD_MANUALLY)
-            return
-        resp = s.get(info.download_link)
-        z = resp.content
-        with zipfile.ZipFile(StringIO(z)) as zf:
-            make_src_update_file(zf, g.get_src_path_in_archive(info), info)
-        l.info(i18n.UPDATE_COMPLETE)
+        with requests.Session() as session:
+            info = GithubUpdater(session).get_latest_release(dev)
+            if not info:
+                l.debug(i18n.UPDATE_NO_UPDATE)
+                return
+            l.info(i18n.UPDATE_AVAILABLE % (info.ts, info.message, info.update_id))
+            if mode != 'download' or not standalone() or not info.download_link:
+                l.info(i18n.UPDATE_DOWNLOAD_MANUALLY)
+                return
+            fetch(session, info)
+            l.info(i18n.UPDATE_COMPLETE)
     except Exception as ex:
         l.warn(i18n.UPDATE_FAILED % str(ex))
 
 
 def make_src_update_file(infile, path, info):
-    if not path.endswith("/"):
-        path += "/"
-    
-    required = {path + 'integrity.py', path + 'verification.py', path + 'check_engine.py', path + 'naming.py', path + 'manifest.py',
-                path + 'verify_scheduler.py', path + 'unavailable.py'}
-    if not required.issubset(set(infile.namelist())):
-        raise ValueError('Update package lacks local verification extensions; not activated. Update this fork via Git.')
-    with zipfile.ZipFile(SRC_UPDATE_FILE, "w") as z:
-        z.writestr(
-            "info.json",
-            json.dumps({
-                "v": SRC_UPDATE_VERSION,
-                "update_id": info.update_id,
-            }),
-            zipfile.ZIP_STORED,
-        )
-
-        for f in infile.namelist():
-            if f.startswith(path) and not f.endswith("/"):
-                z.writestr("xeHentai/%s" % f[len(path):], infile.read(f), zipfile.ZIP_STORED)
+    """Legacy API refuses an unverified ZIP, even when its file list looks correct."""
+    validate(infile, path, info.update_id)
+    raise ValueError('Use a release with a verified SHA-256 digest')

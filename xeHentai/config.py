@@ -279,7 +279,7 @@ CONFIG = {
      'rpc_open_browser': True,
      'save_tasks': False,
      'delete_task_files': False,
-     'auto_update': 'download',
+     'auto_update': 'off',
      'update_beta_channel': False,
      'sequential_galleries': False,
      'runtime_enabled': True,

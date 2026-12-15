@@ -100,7 +100,8 @@ def _seed_inputs(program, values):
 
 def load(path=None, *, discover=True, launcher=False):
     values=defaults();origins={key:'project-default' for key in values}
-    program=Path(__file__).resolve().parent.parent
+    from .version import ARCHIVE, ROOT
+    program=ROOT if ARCHIVE else Path(__file__).resolve().parent.parent
     selected = _choose_profile(program, path, discover, launcher)
     if selected:
         source=Path(selected).expanduser().resolve()

@@ -1,55 +1,14 @@
 #!/usr/bin/env python
-
-import os
-import sys
-import json
-import zipfile
-from threading import Thread
-import xeHentai.const as const
+from xeHentai import const
+from xeHentai.bootstrap import main, legacy_warning
 
 SRC_UPDATE_FILE = const.SRC_UPDATE_FILE
-if const.PY3K:
-    from importlib import reload
+
 
 def load_update():
-    if os.path.exists(SRC_UPDATE_FILE):
-        try:
-            need_remove = False
-            update_id = ""
-            with zipfile.ZipFile(SRC_UPDATE_FILE, 'r') as z:
-                if not {'xeHentai/integrity.py', 'xeHentai/verification.py', 'xeHentai/check_engine.py', 'xeHentai/manifest.py',
-                        'xeHentai/verify_scheduler.py', 'xeHentai/unavailable.py'}.issubset(set(z.namelist())):
-                    sys.stderr.write('Ignoring incompatible upstream update: local verification extensions would be lost.\n')
-                    return
-                try:
-                   r = json.loads(z.read("info.json"))
-                except:
-                    need_remove = True
-                else:
-                    if 'v' not in r or r['v'] != const.SRC_UPDATE_VERSION:
-                        # ignoring legacy file
-                        need_remove = True
-                    else:
-                        update_id = r["update_id"]
-            if need_remove:
-                os.remove(SRC_UPDATE_FILE)
-                return
-            v = const.__version__
-            sys.path.insert(0, SRC_UPDATE_FILE)
-            import xeHentai
-            reload(xeHentai)
-            xeHentai.const.VERSION_UPDATE = update_id
-            xeHentai.const.VERSION_UPDATE_LOADER = v
-        except:
-            if sys.path[0] == SRC_UPDATE_FILE:
-                sys.path.pop(0)
-                os.remove(SRC_UPDATE_FILE)
+    """Compatibility hook. Never inject an unverified legacy ZIP."""
+    legacy_warning(SRC_UPDATE_FILE)
 
 
 if __name__ == "__main__":
-    from multiprocessing import freeze_support
-    freeze_support()
-    load_update()
-
-    from xeHentai import cli, i18n
-    cli.start()
+    main()

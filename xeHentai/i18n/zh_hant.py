@@ -145,6 +145,6 @@ UPDATE_FAILED = "更新時遇到錯誤: %s"
 UPDATE_COMPLETE = "更新完成，請重新啟動程序應用更新"
 UPDATE_NO_UPDATE = "沒有可用更新"
 UPDATE_AVAILABLE = "發現可用的更新: 發布於 %s \"%s\" (%s)"
-UPDATE_DOWNLOAD_MANUALLY = "可以從 https://dl.yooooo.us/share/xeHentai/ 下載更新"
+UPDATE_DOWNLOAD_MANUALLY = "可以從 https://github.com/HoshinoArika/xeHentai/releases 下載更新"
 
 EXH_GALLERY_UNAVAILABLE = '里站返回 HTTP 404：該畫廊已被移除或無法使用'

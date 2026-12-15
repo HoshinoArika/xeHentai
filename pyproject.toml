@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xeHentai"
+dynamic = ["version", "dependencies"]
+description = "xeHentai enhanced downloader with verification and resumable local libraries"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+license-files = ["LICENSE.txt"]
+authors = [{name = "fffonion", email = "fffonion@gmail.com"}]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Repository = "https://github.com/HoshinoArika/xeHentai"
+Issues = "https://github.com/HoshinoArika/xeHentai/issues"
+
+[project.scripts]
+xeH = "xeHentai.bootstrap:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["xeHentai", "xeHentai.*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+version = {attr = "xeHentai.version.__version__"}
+dependencies = {file = ["requirements.txt"]}

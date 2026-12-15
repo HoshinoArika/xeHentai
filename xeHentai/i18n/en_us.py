@@ -147,7 +147,7 @@ UPDATE_FAILED = "Failure when updating program: %s"
 UPDATE_COMPLETE = "Update is complete, it will take effect on next run"
 UPDATE_NO_UPDATE = "Program is up-to-date"
 UPDATE_AVAILABLE = "Update available: %s \"%s\" (%s)"
-UPDATE_DOWNLOAD_MANUALLY = "You can download update from https://dl.yooooo.us/share/xeHentai/"
+UPDATE_DOWNLOAD_MANUALLY = "You can download update from https://github.com/HoshinoArika/xeHentai/releases"
 
 
 EXH_GALLERY_UNAVAILABLE = 'ExHentai returned HTTP 404: this gallery has been removed or is unavailable'

@@ -122,7 +122,8 @@ class Run:
             stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
             self.path=self.root/('run-'+stamp+'-'+uuid.uuid4().hex[:12]);self.path.mkdir()
             owner=os.getppid() if launcher else os.getpid()
-            self.meta=dict(format=FORMAT,status='running',operation=operation,launcher=launcher,
+            from .version import identity
+            self.meta=dict(build=identity(),format=FORMAT,status='running',operation=operation,launcher=launcher,
                 owner_pid=owner,owner_token=_identity(owner),started_at=datetime.now(timezone.utc).isoformat())
             atomic_json(self.path/'run.json',self.meta)
             if not launcher:
