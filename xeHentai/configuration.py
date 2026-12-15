@@ -147,6 +147,12 @@ def validate(values):
         if values[key]<1:raise ValueError('%s must be positive'%key)
     for key in ('verify_checkpoint_interval_seconds','verify_progress_interval_seconds','background_metadata_ttl_seconds'):
         if not isinstance(values[key],(int,float)) or isinstance(values[key],bool) or values[key]<=0:raise ValueError('%s must be positive seconds'%key)
+    if values['verify_scheduler'] not in ('adaptive', 'legacy'):
+        raise ValueError('verify_scheduler must be adaptive or legacy')
+    if not 0 <= values['verify_background_share_percent'] <= 100:
+        raise ValueError('verify_background_share_percent must be 0..100')
+    if values['unavailable_gallery_local_policy'] not in ('off', 'check', 'verified-duplicates'):
+        raise ValueError('invalid unavailable_gallery_local_policy')
     if values['legacy_cleanup_policy'] not in ('report','duplicates','verified','complete'):
         raise ValueError('legacy_cleanup_policy must be report, duplicates, verified or complete')
     if not 0 <= values['cleanup_log_examples'] <= 20:

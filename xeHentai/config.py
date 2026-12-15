@@ -176,6 +176,14 @@ CONFIG = {
      'verify_io_threads': None,
      'verify_prefetch_mib': 512,
      'verify_pipeline': True,
+     # 校验调度。adaptive 让并行校验跨画廊共享进程池，legacy 恢复原来的独占分批调度。串行模式仍逐张处理。
+     'verify_scheduler': 'adaptive',
+     # 前后台都有就绪任务时，后台可用的目标比例（0–100）。空闲资源允许借用，0 表示优先前台。
+     'verify_background_share_percent': 15,
+     # 根据清单中的帧数、像素和文件大小优先安排耗时图片，穿插小图。不会改变页序、文件名或校验强度。
+     'verify_workload_aware': True,
+     # 可用物理内存偏低时收紧并行预读和解码，恢复后自动放开。预读预算仅计算压缩输入，不是进程总内存。
+     'verify_memory_pressure_guard': True,
      'verify_auto_parallel_core_limit': 4,
      'verify_auto_io_thread_limit': 8,
      'verify_progress_interval_seconds': 5.0,
@@ -225,6 +233,10 @@ CONFIG = {
         'log_path': 'eh.log',
      'log_mirror': None,
      'log_console_details': False,
+     # 在校验和接管进度中附加全局前后台执行数、等待原因和内存压力信息，不混入其他作品详情。
+     'show_verification_resources': True,
+     # 在进度中显示本轮已完成图片的累计解码帧数。关闭只隐藏显示，full 仍逐帧解码。
+     'show_animation_progress': True,
      'live_download_status': True,
      'log_verbose': 2,
      'log_keep_recent_runs': 10,
@@ -243,6 +255,9 @@ CONFIG = {
      # report 只报告历史残留。duplicates 和 verified 需显式指定历史核查表和画廊 ID，
      # 前者只清除重复暂存，后者清除核实的两份旧副本。--cleanup-existing --dry-run 可只读预览。
      'legacy_cleanup_policy': 'complete',
+     # 在线确认画廊失效后如何处理本地清单。off 跳过，check 仅 full 核验，verified-duplicates 仅清理逐字节哈希相同的受管副本。
+     # 必须整本本地校验通过并满足备份、续传和清理开关；不会套用 complete 扫尾，线上结果仍报告失败。
+     'unavailable_gallery_local_policy': 'verified-duplicates',
      # 每类清理警告在终端最多展示的文件示例数（0～20），0 只展示统计。完整明细仍写入报告。
      'cleanup_log_examples': 3,
      'keep_check_cache_after_success': False},

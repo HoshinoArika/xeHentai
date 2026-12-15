@@ -96,7 +96,10 @@ def settings(options=None):
     if type(readers) is not int or not 1<=readers<=64:raise ValueError('verify-io-threads must be 1..64')
     if type(budget) is not int or not 1<=budget<=4096:raise ValueError('verify-prefetch-mib must be 1..4096')
     if type(pipeline) is not bool:raise ValueError('verify-pipeline must be a boolean')
-    return dict(mode=mode,level=level,cores=cores,cpus=cpus,affinity_enforced=supported,
+    return dict(scheduler=options['verify_scheduler'], background_share=options['verify_background_share_percent'],
+        workload_aware=options['verify_workload_aware'], memory_guard=options['verify_memory_pressure_guard'],
+        show_resources=options['show_verification_resources'], show_frames=options['show_animation_progress'],
+        mode=mode,level=level,cores=cores,cpus=cpus,affinity_enforced=supported,
         originals=originals,io_threads=readers,prefetch_mib=budget,pipeline=pipeline and mode=='parallel')
 
 
@@ -134,7 +137,7 @@ def trusted(info):
 
 def _job(job):
     # Advisory execution counts; submitted futures also include IPC/queue waits.
-    if _worker_activity is not None: _worker_activity[_worker_slot] = 1
+    if _worker_activity is not None: _worker_activity[_worker_slot] = job[5] if len(job)>5 else 1
     try:
         return _verify_job(job)
     finally:
@@ -197,10 +200,12 @@ def _verify_job(job):
 
 
 class VerificationRuntime:
-    """One process pool per active CPU configuration; batches lease it exclusively."""
+    """One pool shared by compatible sessions. Legacy and serial leases remain exclusive."""
     def __init__(self):
         self.lock = RLock()
         self.admission=Condition(RLock())
+        self.scheduler = self.shared_key = None
+        self.participants = 0
         self.active=False
         self.foreground_waiters=0
         self.background_queue=deque()
@@ -209,13 +214,16 @@ class VerificationRuntime:
         self.key = None
         self.closed = False
         self._io_gate=None
+        self._io_width=None
         self.created = 0
 
     @contextmanager
     def io_lease(self,options,cancel):
         from threading import BoundedSemaphore
         with self.admission:
-            if self._io_gate is None:self._io_gate=BoundedSemaphore(options['io_threads'])
+            if self._io_gate is None or (not self.participants and not self.active and self._io_width != options['io_threads']):
+                self._io_width = options['io_threads']
+                self._io_gate = BoundedSemaphore(self._io_width)
             gate=self._io_gate
         while not gate.acquire(timeout=.1):
             if cancel.is_set():raise InterruptedError('I/O admission cancelled')
@@ -235,7 +243,7 @@ class VerificationRuntime:
             else:self.foreground_waiters+=1
             admitted=False
             try:
-                while self.active or (background and (self.foreground_waiters or self.background_queue[0] is not token)):
+                while self.active or self.participants or (background and (self.foreground_waiters or self.background_queue[0] is not token)):
                     if cancel is not None and cancel.is_set():raise InterruptedError('verification cancelled while waiting for pool')
                     self.admission.wait(.05)
                 if cancel is not None and cancel.is_set():raise InterruptedError('verification cancelled while waiting for pool')
@@ -253,6 +261,36 @@ class VerificationRuntime:
                 self.admission.notify_all()
 
     @contextmanager
+    def shared(self, session):
+        from .verify_scheduler import Scheduler
+        options = session.options
+        key = (tuple(options['cpus']), options['io_threads'], options['prefetch_mib'],
+               options['memory_guard'], options['background_share'])
+        start = time.perf_counter()
+        with self.admission:
+            while self.active or (self.participants and self.shared_key != key):
+                if session._cancel.is_set():
+                    raise InterruptedError('verification cancelled during admission')
+                self.admission.wait(.05)
+            with self._exclusive_lease(options, start) as lease:
+                if self.shared_key != key:
+                    if self._io_width != options['io_threads']:
+                        self._io_gate = None
+                    if self.scheduler:
+                        self.scheduler.close()
+                    self.scheduler = Scheduler(options, lease[0], _ReadBudget(options['prefetch_mib'] * 1024**2))
+                    self.shared_key = key
+                self.participants += 1
+        try:
+            yield lease, self.scheduler
+        finally:
+            with self.admission:
+                self.participants -= 1
+                if not self.participants and getattr(lease[0], '_broken', False):
+                    self.invalidate(lease[0])
+                self.admission.notify_all()
+
+    @contextmanager
     def _exclusive_lease(self, options, start):
         with self.lock:
             waited = time.perf_counter()-start
@@ -265,14 +303,18 @@ class VerificationRuntime:
                 context = mp.get_context('spawn')
                 self.tokens = context.Queue()
                 for slot,cpu in enumerate(key): self.tokens.put((cpu,slot))
-                self.activity = context.RawArray('b',len(key))
+                self.activity = context.RawArray('i',len(key))
                 self.pool = ProcessPoolExecutor(len(key), mp_context=context,
                     initializer=_initialize_worker, initargs=(self.tokens,self.activity))
                 self.key = key
                 self.created += 1
-            yield self.pool, reused, time.perf_counter()-setup, waited
+            result = self.pool, reused, time.perf_counter()-setup, waited
+        yield result
 
     def _shutdown(self, terminate=False):
+        if self.scheduler:
+            self.scheduler.close()
+            self.scheduler = self.shared_key = None
         pool, self.pool = self.pool, None
         if pool:
             if terminate and hasattr(pool,'terminate_workers'): pool.terminate_workers()
@@ -349,6 +391,7 @@ class VerificationSession:
     def __init__(self, options=None, cache_path=None, progress=None, resume=False, runtime=None):
         self.options = settings(options)
         self.manifest_options={k:v for k,v in (options or {}).items() if k.startswith('manifest_')}
+        self._lane_token = None
         self.background=False
         self._progress_interval=(options or {}).get("verify_progress_interval_seconds")
         self.checkpoint_interval=config_values(options)["verify_checkpoint_interval_seconds"]
@@ -384,7 +427,7 @@ class VerificationSession:
             pool_setup_seconds=0.,queue_wait_seconds=0.,pool_creations=0,pool_reuses=0,
             cache_read_seconds=0.,cache_write_seconds=0.,cache_read_bytes=0,cache_write_bytes=0,
             prefetch_peak_bytes=0,prefetch_bypassed=0,shutdown_seconds=0.,
-            budget_wait_seconds=0.,budget_wait_peak=0,submitted_peak=0,executing_peak=0,
+            concurrent_galleries_peak=0,first_submit_seconds=0.,budget_wait_seconds=0.,budget_wait_peak=0,submitted_peak=0,executing_peak=0,
             ready_peak=0,reader_peak=0,dispatch_seconds=0.,parent_cpu_seconds=0.,frames_checked=0)
         history_started=time.perf_counter()
         if self.cache_path and self.cache_path.exists():
@@ -461,7 +504,8 @@ class VerificationSession:
 
     def _sample_execution(self):
         activity=self._activity
-        running=sum(activity[:]) if activity is not None else 0
+        running=sum(bool(n) and (self._lane_token is None or n == self._lane_token)
+                    for n in activity[:]) if activity is not None else 0
         self.stats['executing_peak']=max(self.stats['executing_peak'],running)
         return running
 
@@ -478,7 +522,27 @@ class VerificationSession:
             budget_bytes=self.options['prefetch_mib']*1024*1024,
             errors=self.stats['errors'],elapsed=now-state.get('started',now),
             since_complete=now-state.get('last_complete',now))
+        state['frames_checked'] = self.stats['frames_checked']
+        scheduler = self.runtime.scheduler
+        if scheduler and self._activity is not None:
+            tokens = {x.token: x.session.background for x in tuple(scheduler.lanes)}
+            slots = [n for n in self._activity[:] if n]
+            bg = sum(bool(tokens.get(n)) for n in slots)
+            state.update(global_foreground=len(slots)-bg, global_background=bg)
         return state
+
+    def resource_text(self, state):
+        text = ''
+        if self.options['show_resources'] and 'global_foreground' in state:
+            cause = ('内存压力限流' if state.get('memory_pressure') else
+                     '预读预算等待' if state['waiting_budget'] else
+                     '解码校验' if state['executing'] else
+                     '读取文件' if state['reading'] else
+                     '等待调度' if state.get('ready') or state.get('queued') else state.get('phase','准备'))
+            text += ' | 全局执行 前台 %d 后台 %d | %s' % (state['global_foreground'], state['global_background'], cause)
+        if self.options['show_frames']:
+            text += ' | 本轮已完成图片累计 %d 帧' % state['frames_checked']
+        return text
 
     def _heartbeat(self):
         previous=0
@@ -494,7 +558,7 @@ class VerificationSession:
                 state['reader_state'],state['waiting_budget'],state.get('ready',0),
                 state.get('submitted',0),state['executing'],self.options['cores'],
                 state['prefetch_bytes']/(1024*1024),self.options['prefetch_mib'],completed-previous)
-            try: self.progress(message)
+            try: self.progress(message + self.resource_text(state))
             except Exception: self.stats['progress_callback_errors']=self.stats.get('progress_callback_errors',0)+1
             previous=completed
 
@@ -557,7 +621,27 @@ class VerificationSession:
             self._reader_phase(native_id,None)
             with self._reader_lock:self._active_readers.discard(native_id)
 
+    @property
+    def adaptive(self):
+        return self.options['scheduler'] == 'adaptive' and self.options['mode'] == 'parallel'
+
     def _run_jobs(self, jobs, error):
+        if not self.adaptive:
+            return self._legacy_jobs(jobs, error)
+        self._phase('pool-wait/start')
+        with self.runtime.shared(self) as (lease, scheduler):
+            pool, reused, setup, waited = lease
+            self._activity, self._pool, self._budget = self.runtime.activity, pool, scheduler.budget
+            self.stats['pool_reuses' if reused else 'pool_creations'] += 1
+            self.stats['pool_setup_seconds'] += setup
+            self.stats['queue_wait_seconds'] += waited
+            self._phase('read/verify')
+            try:
+                scheduler.run(self, jobs, _job, error)
+            finally:
+                self._activity = self._pool = self._budget = None
+
+    def _legacy_jobs(self, jobs, error):
         self._phase('pool-wait/start')
         with self.runtime.lease(self.options,background=self.background,cancel=self._cancel) as lease:
             pool,reused,setup,waited=lease
@@ -666,7 +750,9 @@ class VerificationSession:
                     if self._cancel.is_set():return path,InterruptedError('verification cancelled')
                     native_id=get_native_id()
                     with self._reader_lock:self._active_readers.add(native_id)
-                    try:return path,signature(path)
+                    try:
+                        with self.runtime.io_lease(self.options, self._cancel):
+                            return path,signature(path)
                     except OSError as exc:return path,exc
                     finally:
                         with self._reader_lock:self._active_readers.discard(native_id)
@@ -701,6 +787,8 @@ class VerificationSession:
                     except OSError:sig=None
                     self.errors[key]=(sig,'%s: %s'%(type(exc).__name__,exc));self.stats['errors']+=1;self._completed()
                 try:
+                    if self.adaptive:
+                        return self._run_jobs(jobs, error)
                     entries=list(jobs.items())
                     batches=[];batch=[];size=0
                     limit=max(1,self.options['prefetch_mib']*1024*1024//max(1,self.options['io_threads']))
@@ -773,7 +861,8 @@ class VerificationSession:
 
     def summary(self):
         active=self.stats.get('filesystem_overhead_seconds',0.)+sum(self.stats[k] for k in ('check_wall_seconds','directory_seconds','preparation_seconds','path_seconds','cache_read_seconds','cache_write_seconds','shutdown_seconds'))
-        return dict(self.stats, **self.options, active_seconds=active,session_age_seconds=time.perf_counter()-self.started,
+        return dict(self.stats, **self.options, active_seconds=active,
+                    average_worker_cpus=self.stats['worker_cpu_seconds']/max(.000001,self.stats['check_wall_seconds']),session_age_seconds=time.perf_counter()-self.started,
                     elapsed_seconds=time.perf_counter()-self.started,
                     content_check_seconds=max(0.,self.stats['check_wall_seconds']-self.stats['queue_wait_seconds']),
                     background_ready_wait_seconds=self.stats.get('background_ready_wait_seconds',0.),
@@ -789,7 +878,7 @@ class VerificationSession:
         self.interrupted=True
         self._cancel.set();self._cancel_readers()
         pool=self._pool
-        if pool:self.runtime.invalidate(pool)
+        if pool and not self.adaptive:self.runtime.invalidate(pool)
         elif self._owns_runtime:self.runtime.invalidate()
         self._pool=None
         self.close()
@@ -808,16 +897,16 @@ class VerificationSession:
             self.flush_cache()
             self._stop_heartbeat()
 
-    def flush_cache(self):
+    def flush_cache(self, in_progress=False):
         with self._lock:
             if self.cache_path and not self.cache_path.parent.is_dir():
                 self.stats['cache_skipped_missing_directory']=True
                 return
-            checkpoint=(self.interrupted,tuple(sorted(self._run_validated)))
+            checkpoint=(self.interrupted or in_progress,tuple(sorted(self._run_validated)))
             if self.cache_path and (self._dirty or self._retired_keys or (self.resume_enabled and checkpoint!=self._saved_checkpoint)):
                 start=time.perf_counter()
                 try:
-                    self._save_history()
+                    self._save_history(in_progress)
                     self._saved_checkpoint=checkpoint
                 except OSError as exc:
                     self.stats['cache_write_error']=str(exc)
@@ -837,7 +926,7 @@ class VerificationSession:
                     self._resume_paths.update(checkpoint.get('files',[]))
             except (OSError,ValueError,AttributeError,TypeError):pass
 
-    def _save_gallery_history(self):
+    def _save_gallery_history(self, in_progress=False):
         # Existing global check caches are read as a compatibility fallback, never rewritten here.
         with _json_write_lock:
             for folder,path in self._gallery_cache_routes.items():
@@ -852,16 +941,16 @@ class VerificationSession:
                 for key in self._retired_keys:files.pop(key,None)
                 files.update({key:value for key,value in self._dirty.items() if belongs(key)})
                 output=dict(version=2,files=files)
-                if self.resume_enabled and self.interrupted:
+                if self.resume_enabled and (self.interrupted or in_progress):
                     retained=(self._run_validated|self._resume_paths)-self.errors.keys()
                     output['interrupted']=dict(level=self.options['level'],originals=self.options['originals'],files=sorted(key for key in retained if belongs(key)))
                 if path.parent.is_dir():
                     atomic_json(path,output);self.stats['cache_write_bytes']+=path.stat().st_size
             self.history.update(self._dirty);self._dirty.clear();self._retired_keys.clear()
 
-    def _save_history(self):
+    def _save_history(self, in_progress=False):
         if hasattr(self,"_gallery_cache_routes"):
-            return self._save_gallery_history()
+            return self._save_gallery_history(in_progress)
         with _json_write_lock:
             current = {}
             try:
@@ -874,7 +963,7 @@ class VerificationSession:
             files.update(self._dirty)
             output = dict(version=2, files=files)
             if self.resume_enabled:
-                if self.interrupted:
+                if self.interrupted or in_progress:
                     retained=(self._run_validated | self._resume_paths)-self.errors.keys()
                     output['interrupted'] = dict(level=self.options['level'], originals=self.options['originals'], files=sorted(retained))
             elif current.get('interrupted'):
