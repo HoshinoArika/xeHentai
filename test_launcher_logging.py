@@ -33,7 +33,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
         self.assertNotIn('is not recognized as an internal or external command', output)
         self.assertNotIn('不是内部或外部命令', output)
 
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,overlap=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,overlap=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False,removed=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -71,6 +71,11 @@ class FullLauncherLoggingTests(unittest.TestCase):
                     (folder/'.originals/000098.source').write_bytes(b'unmapped legacy copy')
                     (folder/'.partials/000099.part').write_bytes(b'unmapped legacy part')
                     pages['6'].update(original='.originals/000006.source',original_sha256=pages['6']['sha256'])
+                if removed and gid=='1':
+                    for relative in ('.partials/000001.part','.originals/000001.source'):
+                        (folder/relative).parent.mkdir(exist_ok=True)
+                        shutil.copyfile(folder/pages['1']['file'], folder/relative)
+                    pages['1'].update(original='.originals/000001.source', original_sha256=pages['1']['sha256'])
                 saved=dict(gid=gid,title='fixture'+gid,total=6,pages=pages,complete=total==6)
                 if startup_legacy:(folder/manifest_store.LEGACY).write_text(json.dumps(saved),encoding='utf-8')
                 else:integrity.atomic_json(folder/integrity.MANIFEST,saved)
@@ -106,6 +111,10 @@ def request(self,method,url,**kw):
             r._content=b'x'*243
             return r
         gid=meta[1]
+        if REMOVED_GALLERY and gid=='1':
+            r.status_code=404
+            r._content=b'unavailable'
+            return r
         if gid=='1' and HANDOFF_DELAY:time.sleep(19)
         html='<h1 id="gn">fixture'+gid+'</h1><h1 id="gj">fixture'+gid+'</h1><td>Length:</td><td class="gdt2">6 pages</td>Showing 1 - 6 of 6 images'
         for n in range(1,7):html+='<a href="https://exhentai.org/s/%010x/%s-%d"><img alt="%d" title="Page %d">'%(n,gid,n,n,n)
@@ -203,7 +212,7 @@ if CLEANUP_WARNING:
         return result
     gallery_cleanup.clean=clean
 AUDIT_HTTP_BLOCKED=True
-'''.replace('SITE_PAUSE',repr(site_pause)).replace('QUALITY_MODE',repr(quality)).replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
+'''.replace('REMOVED_GALLERY',repr(removed)).replace('SITE_PAUSE',repr(site_pause)).replace('QUALITY_MODE',repr(quality)).replace('SLOW_DOWNLOAD',repr(slow_download)).replace('CLEANUP_WARNING',repr(cleanup_warning)).replace('HANDOFF_DELAY',repr(handoff_wait)).replace('IMAGE',repr(str(source))).replace('TRACE',repr(str(local/'image_requests.txt'))).replace('COLORS',repr(str(local/'native_colors.jsonl'))).replace('EVENTS',repr(str(local/'background_events.jsonl'))).replace('OBSERVED',repr(str(local/'observed_configuration.jsonl')))
             compile(custom,'launcher HTTP guard','exec');(local/'sitecustomize.py').write_text(custom,encoding='utf-8')
             bootstrap="import sitecustomize as guard\nassert guard.AUDIT_HTTP_BLOCKED\nimport runpy\nif __name__=='__main__':runpy.run_path("+repr(str(REPO/'xeH.py'))+",run_name='__main__')\n"
             (local/'xeH.py').write_text(bootstrap,encoding='utf-8')
@@ -218,6 +227,9 @@ AUDIT_HTTP_BLOCKED=True
                 cleanup=dict(cleanup_temp_after_success=True),
                 launcher=dict(batch_reuse=reuse),
                 advanced=dict(runtime_enabled=True,sequential_galleries=True,auto_update='off'))
+            if removed:
+                urls=urls[:2]
+                url_file.write_text(''.join(u+'\n' for u in urls),encoding='utf8')
             if site_pause:
                 profile['request_control']=dict(auto_resume_after_site_limit=False,quality_request_interval=.02)
                 profile['background_precheck']['background_precheck_enabled']=False
@@ -256,6 +268,29 @@ AUDIT_HTTP_BLOCKED=True
             run=latest_run()
             full=(run/'launcher.log').read_text(encoding='utf-8')
             background_path=custom_background if custom_config else run/'background_precheck.log'
+            if removed:
+                if os.environ.get('XEH_TEST_LOG_ARTIFACT_DIR'):
+                    shutil.copytree(run,Path(os.environ['XEH_TEST_LOG_ARTIFACT_DIR'])/label,dirs_exist_ok=True)
+                self.assertEqual(result.returncode,1,console[-2000:])
+                self.assertEqual((run/'failed_urls.txt').read_text().splitlines(), [urls[1]])
+                self.assertNotIn('Traceback', full)
+                self.assertIn('失效画廊', full)
+                self.assertIn('线上画质未知', full)
+                self.assertEqual((local/'image_requests.txt').read_text().splitlines(), ['1','2'])
+                rows=json.loads((run/'check_report.json').read_text(encoding='utf8'))
+                row=next(r for r in rows if r['gid']=='1')
+                self.assertEqual(row['status'], 'failed')
+                self.assertEqual(row['local_gallery']['valid'],6)
+                self.assertEqual(row['cleanup']['removed_files'],2)
+                if reuse:
+                    batch=json.loads((run/'batch_result.json').read_text(encoding='utf8'))
+                    self.assertEqual((batch['successful'],batch['failed']), (1,1))
+                    self.assertEqual(batch['outcomes'][1]['local_gallery']['status'], 'verified')
+                for n in range(1,7):
+                    self.assertEqual(hashlib.sha256((root/'fixture1'/('%06d.jpg'%n)).read_bytes()).hexdigest(),expected['1',n])
+                for name in ('.partials','.originals'):
+                    self.assertFalse((root/'fixture1'/name).exists())
+                return
             if site_pause:
                 self.assertEqual(result.returncode,3,console[-2000:])
                 self.assertEqual((local/'image_requests.txt').read_text().splitlines(),['0']*3)
@@ -457,6 +492,11 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
+
+    def test_final_404_local_report_in_batch_and_legacy(self):
+        for reuse in (True,False):
+            with self.subTest(reuse=reuse),tempfile.TemporaryDirectory() as parent:
+                self.run_case(Path(parent),reuse=reuse,removed=True,label='removed_'+str(reuse))
 
     def test_site_pause_full_and_legacy(self):
         for reuse in (True,False):
