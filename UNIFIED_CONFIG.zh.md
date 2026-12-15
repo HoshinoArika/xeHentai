@@ -204,7 +204,11 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 | `quality_request_min_interval` | 1.1 | 自适应模式的最短间隔（秒） |
 | `quality_request_max_interval` | 10.0 | 常规退避上限（秒），不缩短网站指定的等待 |
 
-以上四项支持同名长参数，将下划线换成连字符，例如 `--quality-adaptive-rate true --quality-request-interval 1.2`。自适应模式要求最小值 ≤ 初始值 ≤ 最大值。普通图片连接失败默认不提高网页间隔。自适应模式在稳定观察期内至少取得三个成功响应后，将高于起始值的间隔乘以 0.65，最低降到起始值。其后每个稳定窗口可再缩短 0.05 秒，直到最短间隔。站点要求等待时暂停发起新请求，等待后只允许一次恢复探测，沿用原重试上限。没有任何固定间隔能保证网站不会限流。
+以上四项支持同名长参数，将下划线换成连字符，例如 `--quality-adaptive-rate true --quality-request-interval 1.2`。自适应模式要求最小值 ≤ 基础值 ≤ 最大值。普通图片连接失败默认不提高网页间隔。
+
+默认的 `immediate` 模式在退避后的首次有效响应或恢复探测成功时，直接恢复配置的基础间隔，并重新计算下一次允许发出请求的时间。图片只有响应头、传输中断、异常网页、登录提示、重定向和退避前发出的旧请求均不能解除限制。明确的站点等待到期后只放行一个恢复请求。恢复成功会清空连续失败记录，保留累计次数和本轮重试上限。关闭程序的时间不会算入新一轮暂停时长。
+
+要保留旧策略，可选 `--adaptive-recovery-mode gradual`。稳定窗口内至少有三个成功响应，且从首个成功响应起已达到窗口时长，才将高于基础值的间隔乘以 0.65，最低回到基础值。两种模式在正常运行时均可按稳定窗口缩短 0.05 秒，直到最小间隔。将最小间隔和基础间隔设为相同值即可避免继续加速。分类型最小间隔、服务退避、网站要求的等待和额外安全等待仍有效。没有固定间隔能保证网站不会限流。
 
 画质网页和图片传输可同时进行。后台准备优先查未知来源，已知需要升级的页面由前台临近传输时取有效地址。前台优先获得空闲网页查询名额，下载任务总排队量上限为下载线程数加上 `min(quality_check_lookahead, 32)`。按页完整校验和提交由前台串行完成。重复页仍生成独立文件。
 
@@ -229,16 +233,38 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 | request_control | `separate_image_network_errors` | True | 将普通图片连接失败与网页速度调整分开，保留全局保护 |
 | request_control | `network_retry_wait_seconds` | 5 | 普通故障的初始等待秒数 |
 | request_control | `network_retry_max_wait_seconds` | 60 | 局部退避最大秒数，不能缩短站点要求的等待 |
-| request_control | `adaptive_rate_recovery_enabled` | True | 自适应限速开启时允许逐步恢复 |
+| request_control | `adaptive_rate_recovery_enabled` | True | 自适应限速开启时允许恢复 |
+| request_control | `adaptive_recovery_mode` | `immediate` | 首次有效恢复直接回到基础值，`gradual` 保留渐进恢复 |
 | request_control | `adaptive_recovery_window_seconds` | 60 | 稳定观察时间，需有有效成功响应 |
 | logging | `network_host_statistics` | True | 按本轮匿名服务标识统计请求，隐藏主机名 |
 | logging | `network_stage_diagnostics` | True | 记录阶段耗时和错误类别，不保存敏感地址 |
+
+### 后台预检查与前台接管
+
+在 `background_precheck` 组中设置。项目默认关闭 `background_precheck_enabled`，公开示例已启用。只有同一进程处理多条链接时，才能提前准备后续任务。各项可用同名长参数覆盖，下划线换成连字符。无需修改完整版 `download.bat`。
+
+| 字段 | 项目默认 | 作用 |
+|---|---|---|
+| `background_independent_local_check` | True | 本地目录和清单能确认归属时，允许在等待网页期间提前校验 |
+| `background_directory_lookahead` | 16 | 从共享目录索引中预查的后续链接数，1～128 |
+| `background_manifest_lookahead` | 8 | 提前核对清单的链接数，1～64，受目录窗口约束 |
+| `background_precheck_lookahead` | 3 | 本地图片任务窗口，1～32 |
+| `background_metadata_lookahead` | 3 | 网页任务窗口，1～32，最多等于本地图片任务窗口 |
+| `background_local_workers` | 2 | 本地协调线程数，1～8，共用现有 CPU 校验池与 RAM 预算 |
+| `background_metadata_workers` | 1 | 网页准备线程数，1～4，仍经过请求调度器 |
+| `background_local_check_during_site_wait` | True | 站点等待时允许提前开始本地校验，不发额外请求 |
+| `foreground_precheck_priority` | True | 接管时优先处理当前画廊排队中的网页和本地任务 |
+
+首次建立共享索引可能需要读取整个下载根目录的清单。提前检查只采用唯一目录和身份匹配的清单，遇到冲突、未完成的迁移或缺少清单就保留原流程。确认失效的链接跳过尚未开始的图片检查。若失效响应在本地工作开始后才到达，已开始的工作可能完成，但不会据此下载或重命名。后台允许写入可恢复的校验检查点，正式提交和命名仍由前台处理。接管时核对网页、清单、文件状态及配置变化，变动文件重新走原校验。
+
+`接管计时` 中的网页与本地准备可以重叠。前台等待是用户实际等待接管的时间。网页总计包含限速、排队、网络退避、站点等待、HTTP 请求和处理开销。接管期间按 `verify_progress_interval_seconds` 刷新当前画廊状态，默认 5 秒。详细后台日志仍写入独立文件。
 
 ### 等待状态和网络报告
 
 - **局部重试**针对单页。画质下载的延迟重试在队列中等待，其他页面可以继续。相同服务的集中故障可产生临时等待。
 - **网络等待**用于跨服务、跨请求类型的连接故障或重复代理故障。该等待与持久化的网站冷却分开。
 - **全局暂停**用于明确限流或持续异常的网页响应保护。登录、人工验证和配额另行处理。有效等待期间禁止通过刷新地址发起新请求，恢复检查只放行一个请求。
+- `waiting_seconds` 统计本次运行内的站点暂停时间。`request_rate_wait_seconds`、`request_queue_wait_seconds`、`request_network_wait_seconds` 和 `request_site_wait_seconds` 分别累计每个请求等待间隔、排队、网络退避与站点放行的时间。多个请求可能同时等待，不能相加估算运行总时长。
 - `network_summary.json` 汇总实际 HTTP 请求、正常跳转、重试、刷新、连接故障、续传和等待。原图及展示图计数包含各自的重定向请求。文件总页数和已升级页数以画廊报告为准。终端的近 5 秒速度与任务平均速度可能受等待影响，分析网络读取时可对照 `stream_read_seconds` 和 `downloaded_bytes`。并发读取时间为各流耗时之和。
 
 ### 临时文件恢复、额外补救及异常诊断
