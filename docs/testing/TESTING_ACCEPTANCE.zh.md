@@ -5,7 +5,7 @@
 ## 改动前与提交前
 
 1. 先写用户现象的反例：旧代码为什么会失败，预期哪些终端文本、文件、状态或网络请求会变化。
-2. 确认实际入口。校验引擎、原xeH.py、完整版download.bat和原逐URL后备模式分别验证；不能把离线resume=True当作下载入口接线证明，也不能把Logger颜色测试当作BAT回放证明。
+2. 确认实际入口。校验引擎、原xeH.py、完整版 User/download.bat和原逐URL后备模式分别验证；不能把离线resume=True当作下载入口接线证明，也不能把Logger颜色测试当作BAT回放证明。
 3. 记录源码提交/dirty状态、脚本版本、Python/系统及关键配置；测试图逐页不同，避免同一图片掩盖错页。保存终端、完整日志、JSON状态、哈希和请求记录，检查实际产物。
 4. 所有已有测试必须继续运行；新增测试应保护用户行为与故障恢复，不靠删除断言、只查退出码或只查某行出现来“通过”。行为改变导致断言更新时写明依据。
 5. 仅对跑过的组合给结论；SKIP属于未验证，不得写成SMB/颜色/全部功能正常。发现遗漏要记录来源，不能把所有历史问题都归咎于最后一轮。
@@ -43,7 +43,7 @@ $env:XEH_CONFIG_FILE = Join-Path $testRun 'isolated.py'
 Set-Content -LiteralPath $env:XEH_CONFIG_FILE -Encoding utf8 -Value "CONFIG={'advanced':{'runtime_enabled':False},'paths':{'runtime_dir':'./runtime'}}"
 Push-Location $testRun
 try {
-    py -m unittest discover -s $repo -p 'test_*.py' -v *> (Join-Path $testRun 'tests.log')
+    py -B -m unittest discover -s (Join-Path $repo tests) -t $repo -p 'test_*.py' -v *> (Join-Path $testRun 'tests.log')
     $testExit = $LASTEXITCODE
 } finally { Pop-Location; $env:XEH_CONFIG_FILE = $previousConfig }
 Get-Content (Join-Path $testRun 'tests.log') -Tail 10
@@ -54,7 +54,7 @@ Get-Content (Join-Path $testRun 'tests.log') -Tail 10
 ```powershell
 Set-Location 'C:\path\to\xeHentai'
 $env:XEH_LOG_NATIVE_TTY = '1'
-py -m unittest -v test_launcher_logging.FullLauncherLoggingTests.test_full_batch_compact_ordered_retry_and_summary test_launcher_logging.FullLauncherLoggingTests.test_legacy_script_details_and_replay_remain_available
+py -B -m unittest -v tests.test_launcher_logging.FullLauncherLoggingTests.test_full_batch_compact_ordered_retry_and_summary tests.test_launcher_logging.FullLauncherLoggingTests.test_legacy_script_details_and_replay_remain_available
 Remove-Item Env:XEH_LOG_NATIVE_TTY
 ```
 
@@ -118,7 +118,7 @@ test_local_priority.py覆盖无历史/无Manifest混合新旧名字、原名网�
 - 当前精简记录再次启动后内容及mtime不变；关闭开关不扫描；未知字段、活动事务和恢复文件不被删除。
 - 完整BAT批量和旧逐URL模式均验证整轮一次、阶段独立、原实时日志及原生TTY颜色保留；只读配置快照实际继承开关。
 - 本地及真实SMB隔离副本验证启动迁移、迁移中断后同轮重试、标记收尾清除、状态线程停止后不晚到打印；安装wheel后验证原CLI同样生效。
-- 自动启动接入时331项及该轮复查336项完整回归、现有61份清单的隔离实测及边界见 [改动记录](CHANGE_RECORD.zh.md)。
+- 自动启动接入时331项及该轮复查336项完整回归、现有61份清单的隔离实测及边界见 [改动记录](../../CHANGE_RECORD.zh.md)。
 
 ## 自动精简取消边界复查
 
@@ -129,7 +129,7 @@ test_local_priority.py覆盖无历史/无Manifest混合新旧名字、原名网�
 - 运行原入口和 test_duplicate_pages.py。覆盖源页保存前后、并发扫描、重启、同大小不同内容、完整哈希仅前十位相同、保留转换源、选页与 ZIP。每一页都要有自己的文件名、正确字节及清单记录。短标识不得用于跨次猜测。
 - 使用受控响应测试多次重定向后地址缺少哈希、流截短、原图请求失败及重新选源。核对 WARN 页码、所有等待页重新入队、成功后的实际内容。另测源文件变化与磁盘错误，不把错误当作成功或请求失败。
 - 在本地及真实 SMB 独立目录，从仅有一页的画廊开始。禁止图片请求，允许模拟页面信息。在复制中途及文件移名后清单提交前分别取消，原 CLI 应退出 130。新进程应复用已完成内容，核对 checked、resumed、独立页名、源文件时间和哈希、最终报告与临时文件清理。
-- 对旧短哈希会话、显式暂停、关闭图片校验时的写入中断单独验证。关闭校验也不能让半成品占用正式页名。真实终端 Ctrl+C 另记原 CLI 和外层终端各自的退出状态。验收结果见 [改动记录](CHANGE_RECORD.zh.md) 第 14 节。
+- 对旧短哈希会话、显式暂停、关闭图片校验时的写入中断单独验证。关闭校验也不能让半成品占用正式页名。真实终端 Ctrl+C 另记原 CLI 和外层终端各自的退出状态。验收结果见 [改动记录](../../CHANGE_RECORD.zh.md) 第 14 节。
 
 ## SMB 目录长度与重试
 

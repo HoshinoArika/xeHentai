@@ -2,7 +2,7 @@
 
 ## 配置与默认值
 
-继续使用原 `xeH.py` / `xeH` 和完整版 `download.bat`。当前版本只在根目录 `config.py` 的 `image_naming` 分组修改业务设置；旧 BAT 变量说明已过时，不要把它们重新加回脚本。项目默认值与公开模板分别如下：
+继续使用原 `xeH.py` / `xeH` 和完整版 `User/download.bat`。当前版本只在 `User/config.py` 的 `image_naming` 分组修改业务设置；旧 BAT 变量说明已过时，不要把它们重新加回脚本。项目默认值与公开模板分别如下：
 
 | 字段 | 项目默认 | 公开模板 |
 |---|---|---|
@@ -65,7 +65,7 @@ py xeH.py --rename-existing --check-image-names True --rename-existing-images Tr
 
 ## 正常下载流程的本地优先与半途改名恢复（2026-12-11）
 
-继续运行原来的完整版 download.bat。命名功能接入原正常下载流程，配置统一读取根目录 config.py。已有 check_image_names / rename_existing_images 仍控制命名检查和新迁移；未完成事务不受这两个开关关闭影响，必须先恢复，才能判断哪些页实际缺失。
+继续运行原来的完整版 User/download.bat。命名功能接入原正常下载流程，配置统一读取 User/config.py。已有 check_image_names / rename_existing_images 仍控制命名检查和新迁移；未完成事务不受这两个开关关闭影响，必须先恢复，才能判断哪些页实际缺失。
 
 本地处理顺序如下：
 
@@ -90,7 +90,7 @@ py xeH.py --rename-existing --check-image-names True --rename-existing-images Tr
 
 自定义 {title_enriched} {compact_meta}超限时，ID、已知分类、已知语言和页数先占预算，原标题主体和作者段随后分配，parody逐项填剩余空间并用+N标识剩余项。不会因作者过长把分类/语言整块扔掉；原题语言标记被截掉会回补语言短码，无元数据不猜语言。默认{title}不改变。完整作品信息与原始名留在Manifest；显示字段与预算只属于本轮诊断，不再长期保存。MISC代表misc其他分类，与省略符…无关。
 
-日志新增完整亮青色作品标题栏，不依赖是否需要下载；结果仍按当前画廊顺序显示。性能、事务取消及真实 SMB 的验收范围见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。
+日志新增完整亮青色作品标题栏，不依赖是否需要下载；结果仍按当前画廊顺序显示。性能、事务取消及真实 SMB 的验收范围见 [改动记录](../../CHANGE_RECORD.zh.md) 和 [验收要求](../testing/TESTING_ACCEPTANCE.zh.md)。
 
 
 压缩清单与旧格式兼容见 [Manifest格式说明](MANIFEST_FORMAT.zh.md)。图片迁移协议不因存储格式改变，未完成事务仍优先恢复；长期清单不保存命名计数和绝对路径。

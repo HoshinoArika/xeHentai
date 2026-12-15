@@ -5,7 +5,7 @@
 
 ## 本机使用
 
-1. 将 config.example.py 复制为 config.py，填写自己的下载路径、urls.txt 和 cookie.txt。
+1. 运行 User/download.bat，填写 User/config.py 的下载路径、User/urls.txt 和 User/cookie.txt。
 2. 私有别名可放 naming_aliases.local.json，并在 config.py 的 name_aliases_file 指向该文件。
 3. Cookie、URL 列表、私有配置、别名、下载内容、日志和运行报告均留在本机，不属于公开代码。
 4. 使用 SMB 时自行设置共享路径；测试通过 XEH_TEST_SMB_PARENT 读取自己的隔离目录。示例服务器不能直接访问。

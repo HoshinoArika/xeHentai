@@ -6,19 +6,21 @@
 
 [xeHentai Web界面](https://github.com/fffonion/xeHentai-webui)
 
+[用户目录与首次启动说明](User/README.md)
+
 ## 遇到异常时如何继续
 
-仍然运行原来的 `download.bat` 或 `xeH.py`。网站出现明确的等待提示，或短时间连续返回无法使用的内容时，前后台会一同暂停发出新请求。收到 HTTP 200 仍需验证内容。等待结束后只放行一个必要请求，验证通过才继续。看到登录或验证提示时，请先在浏览器处理，再运行原入口。
+仍然运行原来的 `User/download.bat` 或 `xeH.py`。网站出现明确的等待提示，或短时间连续返回无法使用的内容时，前后台会一同暂停发出新请求。收到 HTTP 200 仍需验证内容。等待结束后只放行一个必要请求，验证通过才继续。看到登录或验证提示时，请先在浏览器处理，再运行原入口。
 
 - `request_control` 控制请求间隔、异常阈值和恢复次数。默认前后台共享请求时间线，图片传输可以并行。单独指定的元数据和图片间隔不能缩短公共间隔。
-- `logging` 控制终端堆栈、异常诊断和网络统计。建议保留默认值，完整示例见 [config.example.py](config.example.py)。
+- `logging` 控制终端堆栈、异常诊断和网络统计。建议保留默认值，完整示例见 [config.example.py](examples/config.example.py)。
 - `failed_urls.txt` 列出明确失败的链接，`pending_urls.txt` 列出暂停、取消、未执行及需要继续核对画质的链接。再次运行原链接列表即可复用已完成的页面。运行目录中的 `network_summary.json` 和 `diagnostic.log` 用于排查异常。
 - 全局暂停后返回 3。CLI 用户取消返回 130，完整版批处理沿用取消时的非零结果，详细状态见 `run.json`。单个任务失败返回 1。
 - 画质下载具有可信的强 ETag 和匹配的部分文件时可尝试字节续传。若服务器不支持或文件身份发生改变，重新获取该页。保留原有完整性和画质验证，校验完成前不覆盖旧图片。
 
 ## 本分支增加了什么
 
-在原入口和完整版 `download.bat` 上增加：图片full完整性校验、本地优先复用及补缺、Manifest、可恢复的已有图片/目录改名、跨平台名称预算、后台预检查、SMB性能优化、按画廊分隔的日志及失败链接汇总、统一配置和近期记录清理。
+在原入口和完整版 `User/download.bat` 上增加：图片full完整性校验、本地优先复用及补缺、Manifest、可恢复的已有图片/目录改名、跨平台名称预算、后台预检查、SMB性能优化、按画廊分隔的日志及失败链接汇总、统一配置和近期记录清理。
 
 正常启动默认自动精简下载目录中已有Manifest，已精简跳过，不额外读取图片或访问网站。
 
@@ -26,23 +28,23 @@
 
 ## 快速入门
 
-下载质量默认沿用普通模式。可以分别选择缩放版和同尺寸转码版的处理方式，允许三项预算独立设为无限，遇到网站临时限制可自动等待。详见[画质配置与升级规则](UNIFIED_CONFIG.zh.md#图片来源质量和已有图片升级)。
+下载质量默认沿用普通模式。可以分别选择缩放版和同尺寸转码版的处理方式，允许三项预算独立设为无限，遇到网站临时限制可自动等待。详见[画质配置与升级规则](docs/configuration/UNIFIED_CONFIG.zh.md#图片来源质量和已有图片升级)。
 
-本分支需要 Python 3.10+ 与 Pillow 12+。在本仓库源码目录建立虚拟环境、安装 `requirements.txt`，首次将 `config.example.py` 复制为根目录 `config.py`，填写自己的 Cookie、URL文件和下载目录后，运行完整版 `download.bat`。原 `xeH.py` / 安装后的 `xeH` 入口继续可用；交互模式为 `xeH.py -i`。
+本分支需要 Python 3.10+ 与 Pillow 12+。在本仓库源码目录建立虚拟环境、安装 `requirements.txt`，首次运行 `User/download.bat` 自动创建个人文件，填写自己的 Cookie、URL文件和下载目录后，运行完整版 `User/download.bat`。原 `xeH.py` / 安装后的 `xeH` 入口继续可用；交互模式为 `xeH.py -i`。
 
-逐步命令与配置差异见 [增强版使用说明](SAFE_DOWNLOAD.zh.md)。上游发布页的旧可执行包不包含这里的增强功能。
+逐步命令与配置差异见 [增强版使用说明](docs/features/SAFE_DOWNLOAD.zh.md)。上游发布页的旧可执行包不包含这里的增强功能。
 
-- [精简压缩Manifest、字段取舍与旧格式迁移](MANIFEST_FORMAT.zh.md)
-- [统一配置、10轮日志与暂存清理](UNIFIED_CONFIG.zh.md)
-- [图片命名、页序识别与取消恢复](IMAGE_NAMING.zh.md)
-- [多链接后台预检查](BACKGROUND_PRECHECK.zh.md)
-- [测试验收要求](TESTING_ACCEPTANCE.zh.md) / [隐私与公开说明](PRIVACY.zh.md)
+- [精简压缩Manifest、字段取舍与旧格式迁移](docs/features/MANIFEST_FORMAT.zh.md)
+- [统一配置、10轮日志与暂存清理](docs/configuration/UNIFIED_CONFIG.zh.md)
+- [图片命名、页序识别与取消恢复](docs/features/IMAGE_NAMING.zh.md)
+- [多链接后台预检查](docs/features/BACKGROUND_PRECHECK.zh.md)
+- [测试验收要求](docs/testing/TESTING_ACCEPTANCE.zh.md) / [隐私与公开说明](docs/configuration/PRIVACY.zh.md)
 
 ## 详细说明
 
 ### 配置文件
 
-首次将 `config.example.py` 复制为程序根目录 `config.py`；已有配置保留。`xeHentai/config.py` 为项目默认值来源，日常不修改。
+首次运行 `User/download.bat` 初始化 `User/config.py`；已有配置保留。`xeHentai/config.py` 为项目默认值来源，日常不修改。
 
 配置的优先级为 交互模式 > 命令行参数 > 用户config.py > 内置config.py。
 
@@ -217,4 +219,4 @@ GPLv3
 
 ## 增强功能的进一步说明
 
-性能、RAM及动画校验原理见 [性能说明](PERFORMANCE_OPTIMIZATION.zh.md) 和 [动画校验说明](ANIMATION_VERIFICATION.zh.md)；取消与日志要求见 [取消恢复](CANCELLATION_REVIEW.zh.md)、[日志说明](LOGGING_REVIEW.zh.md)。具体改动和最新验证范围统一记录在 [CHANGE_RECORD.zh.md](CHANGE_RECORD.zh.md)，个人原始运行记录不公开。
+性能、RAM及动画校验原理见 [性能说明](docs/performance/PERFORMANCE_OPTIMIZATION.zh.md) 和 [动画校验说明](docs/features/ANIMATION_VERIFICATION.zh.md)；取消与日志要求见 [取消恢复](docs/testing/CANCELLATION_REVIEW.zh.md)、[日志说明](docs/testing/LOGGING_REVIEW.zh.md)。具体改动和最新验证范围统一记录在 [CHANGE_RECORD.zh.md](CHANGE_RECORD.zh.md)，个人原始运行记录不公开。

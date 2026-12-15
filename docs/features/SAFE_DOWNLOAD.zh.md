@@ -1,6 +1,6 @@
 # 增强版使用说明
 
-本分支在原 xeHentai 入口上增加本地完整性校验、已有文件复用、命名恢复、后台准备和近期运行记录。完整改动见 [改动记录](CHANGE_RECORD.zh.md)。原代理、范围、原图分辨率、交互/RPC 和可选 ZIP 等功能继续保留。
+本分支在原 xeHentai 入口上增加本地完整性校验、已有文件复用、命名恢复、后台准备和近期运行记录。完整改动见 [改动记录](../../CHANGE_RECORD.zh.md)。原代理、范围、原图分辨率、交互/RPC 和可选 ZIP 等功能继续保留。
 
 ## 首次启动
 
@@ -9,16 +9,16 @@
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path .\config.py)) { Copy-Item .\config.example.py .\config.py }
+.\User\download.bat
 ```
 
-填写根目录 `config.py` 的下载位置、`urls_file` 和 `cookie_file`；`urls.txt` 每行一个自己的画廊 URL，空行和 `#` 注释忽略，`cookie.txt` 放自己的 Cookie 字符串。仓库不提供可用凭据或真实画廊清单。已有配置不要用模板覆盖。
+填写 `User/config.py` 的下载位置、`urls_file` 和 `cookie_file`；`urls.txt` 每行一个自己的画廊 URL，空行和 `#` 注释忽略，`cookie.txt` 放自己的 Cookie 字符串。仓库不提供可用凭据或真实画廊清单。已有配置不要用模板覆盖。
 
-运行完整版 `download.bat`。它优先项目 `.venv`，否则查找 `py`。命令行继续使用 `xeH.py` 或安装后的 `xeH`；简化脚本只是同入口的参考。下文 `py` 命令应使用已安装依赖的解释器；使用上述 venv 时可替换为 `.\.venv\Scripts\python.exe`。
+运行完整版 `User/download.bat`。它优先项目 `.venv`，否则查找 `py`。命令行继续使用 `xeH.py` 或安装后的 `xeH`；简化脚本只是同入口的参考。下文 `py` 命令应使用已安装依赖的解释器；使用上述 venv 时可替换为 `.\.venv\Scripts\python.exe`。
 
 ## 配置在哪里改
 
-日常改根目录 `config.py`，不改完整版 BAT 的桥接变量。`xeHentai/config.py` 是项目默认值，`config.example.py` 是公开模板，两者有意不同：
+日常改 `User/config.py`，不改完整版 BAT 的桥接变量。`xeHentai/config.py` 是项目默认值，`examples/config.example.py` 是公开模板，两者有意不同：
 
 | 项目 | 项目默认 | 公开模板 |
 |---|---|---|
@@ -36,11 +36,11 @@ if (-not (Test-Path .\config.py)) { Copy-Item .\config.example.py .\config.py }
 | 近期轮次保留 | 10 | 10 |
 | 自动更新 | download | off |
 
-省略的配置继承项目默认；本次显式 CLI 参数覆盖用户配置。`--config` 指定文件优先于环境变量 `XEH_CONFIG_FILE`，否则读取程序根目录 `config.py`。相对路径以配置文件所在目录为基准。详细分组和别名见 [统一配置](UNIFIED_CONFIG.zh.md)。
+省略的配置继承项目默认；本次显式 CLI 参数覆盖用户配置。`--config` 指定文件优先于环境变量 `XEH_CONFIG_FILE`，否则优先读取 `User/config.py`，缺失时兼容旧根目录配置。相对路径以配置文件所在目录为基准。详细分组和别名见 [统一配置](../configuration/UNIFIED_CONFIG.zh.md)。
 
 ```powershell
 py xeH.py --show-config
-py xeH.py --config config.py --show-config
+py xeH.py --config User/config.py --show-config
 ```
 
 这两个命令显示有效设置与来源，并隐藏凭据，不下载、不读取 Cookie/URL 内容、不创建运行目录；输出仍可能包含自己的文件路径，不要直接公开整份输出。
@@ -77,7 +77,7 @@ py xeH.py --check-only -d temp_downloads --verify-mode parallel --verify-cores 4
 
 后台开关为 `background_precheck.background_precheck_enabled`，窗口为 `background_precheck_lookahead`。当前画廊下载时准备后续元数据、本地图片校验及命名计划；缺目录/明确不可用链接不读图片。后台不执行改名、修复或下载，正式收尾由前台完成。资源共享、前台优先，细节见 [后台预检查](BACKGROUND_PRECHECK.zh.md)。
 
-Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不等于永久免检；正常 full 完成后下一次 full 仍重新检查。恢复边界见 [取消说明](CANCELLATION_REVIEW.zh.md)。
+Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不等于永久免检；正常 full 完成后下一次 full 仍重新检查。恢复边界见 [取消说明](../testing/CANCELLATION_REVIEW.zh.md)。
 
 ## SMB、日志与暂存文件
 
@@ -85,13 +85,13 @@ Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不�
 
 长期信息在画廊 Manifest；短期日志/报告在程序 `runtime/runs/`。`logging.log_keep_recent_runs` 默认保留最近 10 个已结束轮次，活跃轮次额外保留；一次完整 BAT 的所有 URL 算一轮。前后台日志分开，终端保留作品标题、阶段与失败链接汇总；需要明细可设 `logging.log_console_details=True`。
 
-`.partials` 是接收暂存，`.originals` 可能是转换原图备份，不能直接全部删除。默认启用 [complete 整本清理](UNIFIED_CONFIG.zh.md#整本通过后自动清理历史文件)。当整本通过 full 且画质达标时，无引用的程序命名旧副本也会被移除，包括已无对应页面的文件。请勿在这两个专用目录中按程序命名规则存放私人文件。不要手删未完成的 `.xeh-name-migration.json` 或 `.xeh-original-commit.json`。
+`.partials` 是接收暂存，`.originals` 可能是转换原图备份，不能直接全部删除。默认启用 [complete 整本清理](../configuration/UNIFIED_CONFIG.zh.md#整本通过后自动清理历史文件)。当整本通过 full 且画质达标时，无引用的程序命名旧副本也会被移除，包括已无对应页面的文件。请勿在这两个专用目录中按程序命名规则存放私人文件。不要手删未完成的 `.xeh-name-migration.json` 或 `.xeh-original-commit.json`。
 
 ## 验证与公开
 
-最新功能代码已通过 336 项 Windows/Python 3.14 回归，包含真实 SMB 隔离目录和原完整启动流程；真实 HTTP 被拦截，没有重下用户图片。具体范围与未测边界见 [改动记录](CHANGE_RECORD.zh.md) 和 [验收要求](TESTING_ACCEPTANCE.zh.md)。
+最新功能代码已通过 336 项 Windows/Python 3.14 回归，包含真实 SMB 隔离目录和原完整启动流程；真实 HTTP 被拦截，没有重下用户图片。具体范围与未测边界见 [改动记录](../../CHANGE_RECORD.zh.md) 和 [验收要求](../testing/TESTING_ACCEPTANCE.zh.md)。
 
-本机 `config.py`、Cookie、URL、私有别名、下载内容和运行资料均被忽略。不要公开运行目录或仓库外回滚备份。见 [隐私说明](PRIVACY.zh.md)。
+本机 `config.py`、Cookie、URL、私有别名、下载内容和运行资料均被忽略。不要公开运行目录或仓库外回滚备份。见 [隐私说明](../configuration/PRIVACY.zh.md)。
 
 
 ## 精简压缩的作品清单

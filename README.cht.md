@@ -1,6 +1,6 @@
 ﻿# 紳♂士♂站♂小♂爬♂蟲
 
-本分支的新增功能、Python 3.10+ 需求、統一設定及恢復方式請先參閱 [使用說明](SAFE_DOWNLOAD.zh.md) 與 [完整改動記錄](CHANGE_RECORD.zh.md)。首次複製 `config.example.py` 為程式根目錄的 `config.py`，保留既有私人設定；以下原版參考中的舊設定與安裝步驟以新版說明為準。
+本分支的新增功能、Python 3.10+ 需求、統一設定及恢復方式請先參閱 [使用說明](docs/features/SAFE_DOWNLOAD.zh.md) 與 [完整改動記錄](CHANGE_RECORD.zh.md)。首次執行 `User/download.bat` 初始化 `User/config.py`、`User/urls.txt` 與 `User/cookie.txt`，保留既有私人設定；以下原版參考中的舊設定與安裝步驟以新版說明為準。
 
 [![Build Status](https://travis-ci.org/fffonion/xeHentai.svg?branch=master)](https://travis-ci.org/fffonion/xeHentai)
 
@@ -28,7 +28,7 @@ xeH
 
 ### 配置文件
 
-使用源碼運行的用戶請先將`xeHentai/config.py`複製到當前目錄。
+在 Windows 啟動 `User/download.bat` 建立個人設定，日常修改 `User/config.py`。
 
 配置的優先級為 交互模式 > 命令行參數 > 用戶config.py > 內置config.py。
 

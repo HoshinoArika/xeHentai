@@ -1,10 +1,16 @@
 # 统一配置、近期运行记录与画廊清理
 
-日常仍运行完整版 `download.bat`。配置集中在程序根目录 `config.py`，公开模板按功能分组并有中文注释；`config.example.py` 是可提交、不含凭据的示例，`xeHentai/config.py` 是项目默认值的唯一来源。完整版的解释器/源码自检、Cookie字段检查、逐链接或批量模式、终端颜色、画廊分隔、失败汇总、诊断回放和暂停结束流程仍在。简版仅作调用同一配置的参考，不再维护另一套默认值。
+日常仍运行完整版 `User/download.bat`。配置集中在 `User/config.py`，公开模板按功能分组并有中文注释；`examples/config.example.py` 是可提交、不含凭据的示例，`xeHentai/config.py` 是项目默认值的唯一来源。完整版的解释器/源码自检、Cookie字段检查、逐链接或批量模式、终端颜色、画廊分隔、失败汇总、诊断回放和暂停结束流程仍在。简版仅作调用同一配置的参考，不再维护另一套默认值。
+
+## 用户目录
+
+完整启动脚本在 `User/download.bat`。首次运行会在同一目录初始化个人配置、网址、Cookie 和别名；已有文件不会被覆盖。旧根目录有配置时优先沿用旧配置，直到建立 `User/config.py`。两份配置同时存在时会提示并使用新配置。显式参数仍优先。自定义输入路径由用户管理，不会在任意外部目录自动生成凭据。
+
+普通相对路径和 `{config_dir}` 都以当前配置文件所在目录为基准。使用 `{program_dir}/runtime` 保留程序根目录的运行记录，使用 `{program_dir}/temp_downloads` 选择项目内的临时下载目录。SMB 绝对路径可直接沿用。手动跨目录迁移配置时先核对每个相对路径。
 
 ## 配置优先级和分类
 
-优先级为：项目默认值 → 指定的用户配置 → 本次显式命令参数。`--config` 优先于 `XEH_CONFIG_FILE`，省略时查找程序根目录 `config.py`。一个完整 BAT 批次使用启动时的配置快照，旧逐 URL 子进程不会中途读到编辑后的另一套设置；下次启动生效。快照在本轮结束后删除，长期保留的有效配置记录已脱敏。
+优先级为：项目默认值 → 指定的用户配置 → 本次显式命令参数。`--config` 优先于 `XEH_CONFIG_FILE`，省略时优先查找 `User/config.py`，缺失时回退到旧根目录配置。一个完整 BAT 批次使用启动时的配置快照，旧逐 URL 子进程不会中途读到编辑后的另一套设置；下次启动生效。快照在本轮结束后删除，长期保留的有效配置记录已脱敏。
 
 | 配置分组 | 主要内容 |
 |---|---|
@@ -25,7 +31,7 @@
 
 ```powershell
 py .\xeH.py --show-config
-py .\xeH.py --config .\config.py --show-config
+py .\xeH.py --config .\User\config.py --show-config
 py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 ```
 
@@ -33,15 +39,15 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 
 ## 公开模板与项目默认
 
-`config.example.py` 供首次复制；已有 `config.py` 不被模板覆盖。模板启用原标题补缺/紧凑后缀、通用单名 240 字节、SMB 目录 210 字节、完整路径 240 个 UTF-16 编码单元、ID保留、6位图片前缀、已有名称检查及迁移、full并行、后台窗口3和成功清理，保存原编码且不打包。它使用临时下载目录及虚构别名，核心数自动、读取线程8、预读取预算512 MiB，不包含使用者的机器或图库信息。
+`examples/config.example.py` 供首次启动初始化；已有 `config.py` 不被模板覆盖。模板启用原标题补缺/紧凑后缀、通用单名 240 字节、SMB 目录 210 字节、完整路径 240 个 UTF-16 编码单元、ID保留、6位图片前缀、已有名称检查及迁移、full并行、后台窗口3和成功清理，保存原编码且不打包。它使用临时下载目录及虚构别名，核心数自动、读取线程8、预读取预算512 MiB，不包含使用者的机器或图库信息。
 
-项目默认仍为原标题 `{title}`、已有名称检查关闭、串行full、后台预检查关闭，成功清理开启。两套设置区别详见 [使用说明](SAFE_DOWNLOAD.zh.md)。需要更大 RAM 输入预算可自行设 `verification.verify_prefetch_mib=2048`，无需在BAT里补参数。
+项目默认仍为原标题 `{title}`、已有名称检查关闭、串行full、后台预检查关闭，成功清理开启。两套设置区别详见 [使用说明](../features/SAFE_DOWNLOAD.zh.md)。需要更大 RAM 输入预算可自行设 `verification.verify_prefetch_mib=2048`，无需在BAT里补参数。
 
 预算按需使用，约束压缩图片输入 RAM，不是磁盘缓存，也不包含解码后像素、进程池或系统缓存。转换/接收阶段原有暂存文件是另一用途。自己的 UNC、核心数和凭据只写本机配置。
 
 ## 图片来源质量和已有图片升级
 
-保持使用原入口。根目录 `config.py` 的 `quality` 分组控制网站源文件选择。`images.image_format='original'` 保留接收文件的实际编码。选择 JPG 等输出格式会按原有规则转换，不能提升原始画质。要保留多帧源文件请使用原编码。
+保持使用原入口。 `User/config.py` 的 `quality` 分组控制网站源文件选择。`images.image_format='original'` 保留接收文件的实际编码。选择 JPG 等输出格式会按原有规则转换，不能提升原始画质。要保留多帧源文件请使用原编码。
 
 | 配置项 | 项目默认 | 作用 |
 |---|---|---|
@@ -99,7 +105,7 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 
 ## 实时下载状态和速度
 
-在 `config.py` 已有的 `logging` 分组内设置 `'live_download_status': True,`（默认开启）。设为 `False` 可恢复逐行输出。直接运行 xeH.py 时，可用 `--live-download-status false` 临时关闭。完整版 download.bat 直接读取同一配置。
+在 `config.py` 已有的 `logging` 分组内设置 `'live_download_status': True,`（默认开启）。设为 `False` 可恢复逐行输出。直接运行 xeH.py 时，可用 `--live-download-status false` 临时关闭。完整版 User/download.bat 直接读取同一配置。
 
 在允许 INFO 输出、宽度至少 40 列的交互终端中，下载状态约每 0.5 秒原地刷新。普通日志、警告和错误会先让状态行腾出位置。非交互输出与日志文件仍约每 5 秒记录一次快照。校验、预检查和改名沿用各自的进度提示。
 
@@ -203,7 +209,7 @@ py .\xeH.py --cleanup-existing --dry-run -d .\library --gallery-id 123 --legacy-
 
 ## 完整版BAT实际保留的参数（配置覆盖复查）
 
-日常业务配置只改根目录 `config.py`。完整版BAT不再转发 Cookie/URL 文件、`-l/--logpath`、`--log-mirror`、后台开关等业务选项，也不在每个子进程重复传 `--config`。简版参考里的固定 `--auto-update off` 同步移除，公开配置模板本身为off。
+日常业务配置只改 `User/config.py`。完整版BAT不再转发 Cookie/URL 文件、`-l/--logpath`、`--log-mirror`、后台开关等业务选项，也不在每个子进程重复传 `--config`。简版参考里的固定 `--auto-update off` 同步移除，公开配置模板本身为off。
 
 | BAT实际参数 | 用途 |
 |---|---|
@@ -234,7 +240,7 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 
 ## 画质查询和下载
 
-`request_control` 的配置适用于画质详情页和索引页。个人配置放在项目根目录的 `config.py` 中，完整版脚本沿用同一份设置。
+`request_control` 的配置适用于画质详情页和索引页。个人配置放在 `User/config.py` 中，完整版脚本沿用同一份设置。
 
 | 配置项 | 项目默认值 | 作用 |
 |---|---:|---|
@@ -280,7 +286,7 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 
 ### 后台预检查与前台接管
 
-在 `background_precheck` 组中设置。项目默认关闭 `background_precheck_enabled`，公开示例已启用。只有同一进程处理多条链接时，才能提前准备后续任务。各项可用同名长参数覆盖，下划线换成连字符。无需修改完整版 `download.bat`。
+在 `background_precheck` 组中设置。项目默认关闭 `background_precheck_enabled`，公开示例已启用。只有同一进程处理多条链接时，才能提前准备后续任务。各项可用同名长参数覆盖，下划线换成连字符。无需修改完整版 `User/download.bat`。
 
 | 字段 | 项目默认 | 作用 |
 |---|---|---|
@@ -308,7 +314,7 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 
 ### 临时文件恢复、额外补救及异常诊断
 
-以下配置写在程序目录的 `config.py`，按分组放入 `CONFIG`。继续运行原来的 `download.bat` 即可。修改后在下一轮启动时生效，程序不会重置已保存的网站等待截止时间。
+以下配置写在 `User/config.py`，按分组放入 `CONFIG`。继续运行原来的 `User/download.bat` 即可。修改后在下一轮启动时生效，程序不会重置已保存的网站等待截止时间。
 
 | 分组 | 配置项 | 默认值 | 说明 |
 |---|---|---:|---|
@@ -337,7 +343,7 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 
 ## 精简压缩Manifest
 
-配置新增manifest分组，compression_level/manifest_compression_level默认6，max_decoded_mib/manifest_max_decoded_mib默认64。公开模板和本机配置有中文注释；完整版BAT不新增覆盖值。字段清单、独立读取、旧格式原子迁移及原入口纯元数据维护见 [Manifest格式说明](MANIFEST_FORMAT.zh.md)。
+配置新增manifest分组，compression_level/manifest_compression_level默认6，max_decoded_mib/manifest_max_decoded_mib默认64。公开模板和本机配置有中文注释；完整版BAT不新增覆盖值。字段清单、独立读取、旧格式原子迁移及原入口纯元数据维护见 [Manifest格式说明](../features/MANIFEST_FORMAT.zh.md)。
 
 启动自动精简由 `manifest.manifest_auto_compact` 控制，项目默认与公开模板均为 `True`，短别名 `auto_compact` 也可用。直接运行原入口会检查下载目录的已有清单，旧格式迁移、已精简跳过、活动事务延期；只处理元数据。关闭该项不影响正常保存时使用压缩格式。完整版BAT整轮只执行一次，不追加覆盖参数。
 
@@ -352,11 +358,11 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 
 前者可设为至少 32 的整数或 `None`。UNC 路径和 Windows 映射网络驱动器适用。普通挂载路径未必可识别，可直接调整通用的 `dir_name_max_utf8_bytes`。传 `--smb-dir-name-max-utf8-bytes None` 可让本次运行继承普通目录限制。
 
-名称还要满足普通目录上限、同名 ZIP 临时后缀的 8 字节预留和完整路径限制。图片文件名沿用 `file_name_max_utf8_bytes`。设置 `name_truncate=False` 时超长会报错，程序不擅自截短。开启截短并单独关闭自动重试，仍会执行首次长度控制。详见[命名和恢复](IMAGE_NAMING.zh.md)。
+名称还要满足普通目录上限、同名 ZIP 临时后缀的 8 字节预留和完整路径限制。图片文件名沿用 `file_name_max_utf8_bytes`。设置 `name_truncate=False` 时超长会报错，程序不擅自截短。开启截短并单独关闭自动重试，仍会执行首次长度控制。详见[命名和恢复](../features/IMAGE_NAMING.zh.md)。
 
 ## 跨画廊校验与失效链接
 
-继续使用完整版 `download.bat`。命令行选项覆盖个人配置，个人配置覆盖程序默认值。调度只改变校验顺序，页号、磁盘文件名和前台写入顺序保持原规则。关闭后台预检查时，调度器只处理实际交给它的校验任务。
+继续使用完整版 `User/download.bat`。命令行选项覆盖个人配置，个人配置覆盖程序默认值。调度只改变校验顺序，页号、磁盘文件名和前台写入顺序保持原规则。关闭后台预检查时，调度器只处理实际交给它的校验任务。
 
 | 配置分组 | 字段 | 默认值 | 用途 |
 |---|---|---|---|

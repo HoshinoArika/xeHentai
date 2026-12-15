@@ -8,15 +8,15 @@
 
 ## This fork
 
-This branch keeps the original `xeH.py` / `xeH` entry points and the full Windows `download.bat`. It adds full image validation, manifest-based local reuse and recovery, optional filename migration, bounded background prechecks, SMB file-operation optimizations, grouped configuration, and per-run logs with a final problem-URL summary.
+This branch keeps the original `xeH.py` / `xeH` entry points and the full Windows [User/download.bat](User/download.bat). It adds full image validation, manifest-based local reuse and recovery, optional filename migration, bounded background prechecks, SMB file-operation optimizations, grouped configuration, and per-run logs with a final problem-URL summary.
 
 Normal startup automatically compacts existing manifests throughout the download directory. Current compact records are skipped without rewriting; pending gallery transactions are deferred. This metadata-only pass does not read images or contact the website. Set `manifest.manifest_auto_compact=False` in local configuration to disable the startup pass.
 
-Use Python 3.10+ and install `requirements.txt` (including Pillow 12+). Copy `config.example.py` to a new local `config.py`, supply your own cookie/URL files and output directory, then run the full launcher or original CLI. Do not overwrite an existing private configuration. Upstream binaries do not include these additions.
+Use Python 3.10+ and install `requirements.txt` (including Pillow 12+). Run `User/download.bat` once to initialize the private inputs. Edit `User/config.py`, `User/urls.txt` and `User/cookie.txt`, then launch again. Do not overwrite an existing private configuration. Upstream binaries do not include these additions.
 
-See the [current usage guide](SAFE_DOWNLOAD.zh.md), [detailed changes](CHANGE_RECORD.zh.md), [configuration](UNIFIED_CONFIG.zh.md), and [privacy notes](PRIVACY.zh.md). Project defaults retain the original gallery-title naming; the public template opts into enhanced naming and background checks. Private configuration, inputs, media and run records are ignored.
+See the [current usage guide](docs/features/SAFE_DOWNLOAD.zh.md), [detailed changes](CHANGE_RECORD.zh.md), [configuration](docs/configuration/UNIFIED_CONFIG.zh.md), and [privacy notes](docs/configuration/PRIVACY.zh.md). Project defaults retain the original gallery-title naming; the public template opts into enhanced naming and background checks. Private configuration, inputs, media and run records are ignored.
 
-Gallery records now use compact XZ-compressed manifests. Legacy JSON and ZIP records remain readable; see [format, migration and field policy](MANIFEST_FORMAT.zh.md).
+Gallery records now use compact XZ-compressed manifests. Legacy JSON and ZIP records remain readable; see [format, migration and field policy](docs/features/MANIFEST_FORMAT.zh.md).
 
 ## TL;DR
 
@@ -35,7 +35,7 @@ The program is running in non-interactive mode by default. To run interactively,
 
 ### Configuration file
 
-For a first source run, copy `config.example.py` to `config.py` in the program directory. Edit that private file; `xeHentai/config.py` contains packaged defaults. The grouped configuration and current options are documented in the guides above.
+For manual setup, copy `examples/config.example.py` to `User/config.py` and `examples/naming_aliases.json` to `User/naming_aliases.local.json`. Edit your private configuration in `User`. `xeHentai/config.py` contains packaged defaults. The grouped configuration and current options are documented in the guides above.
 
 The priority of configuration is: Interactive inputs > Command line options > User config.py > Internal config.py.
 
