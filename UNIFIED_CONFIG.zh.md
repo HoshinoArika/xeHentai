@@ -353,3 +353,23 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 前者可设为至少 32 的整数或 `None`。UNC 路径和 Windows 映射网络驱动器适用。普通挂载路径未必可识别，可直接调整通用的 `dir_name_max_utf8_bytes`。传 `--smb-dir-name-max-utf8-bytes None` 可让本次运行继承普通目录限制。
 
 名称还要满足普通目录上限、同名 ZIP 临时后缀的 8 字节预留和完整路径限制。图片文件名沿用 `file_name_max_utf8_bytes`。设置 `name_truncate=False` 时超长会报错，程序不擅自截短。开启截短并单独关闭自动重试，仍会执行首次长度控制。详见[命名和恢复](IMAGE_NAMING.zh.md)。
+
+## 跨画廊校验与失效链接
+
+继续使用完整版 `download.bat`。命令行选项覆盖个人配置，个人配置覆盖程序默认值。调度只改变校验顺序，页号、磁盘文件名和前台写入顺序保持原规则。关闭后台预检查时，调度器只处理实际交给它的校验任务。
+
+| 配置分组 | 字段 | 默认值 | 用途 |
+|---|---|---|---|
+| verification | `verify_scheduler` | `adaptive` | parallel 模式共用进程池和读取线程。legacy 恢复原独占分批调度。serial 始终单核 |
+| verification | `verify_background_share_percent` | 15 | 0–100，双方有就绪任务时按并发槽位分配，单槽按比例轮流。空闲槽位可借用 |
+| verification | `verify_workload_aware` | True | 按文件字节、像素和帧数估算工作量，穿插处理大图和小图 |
+| verification | `verify_memory_pressure_guard` | True | Windows 和支持 /proc/meminfo 的系统可用物理内存紧张时减少后续提交，恢复后重新放开 |
+| logging | `show_verification_resources` | True | 进度附带全局前后台执行数及当前等待原因 |
+| logging | `show_animation_progress` | True | 显示已完成文件的累计解码帧数，正在解码的图片完成后计入 |
+| cleanup | `unavailable_gallery_local_policy` | `verified-duplicates` | off 跳过，check 只校验，verified-duplicates 仅允许核实相同的受管副本 |
+
+`verify_prefetch_mib` 默认 512 MiB，取值 1–4096。并行 full 且开启 `verify_pipeline` 时，所有画廊共享压缩输入预算。读取前预留，等待分派和工作进程使用期间保留，完成或取消后归还。超出预算的单图走直接读取，限制同时绕过预算的数量。解码后的像素、进程间复制和系统缓存会额外占用内存。日志中的 RAM 高水位是并发时段共享值，各画廊不能相加。平均使用的逻辑核数按工作进程 CPU 时间除以检查墙钟时间计算。
+
+线上最终返回 404 或明确的失效提示，才按 GID 找唯一的本地清单。缺少清单、映射冲突、文件变动、迁移事务、活动断点、限定页码、归档模式和保留策略都会阻止相应的删除。无法确认的副本、不同内容、未知文件和独立原件保留。即使普通历史清理策略是 `complete`，此处也不做整本扫尾。在线仍计入失败列表，报告的 `local_gallery` 只说明清单对应的本地状态，无法判定网站当前页数或画质。
+
+单次覆盖可使用 `--verify-scheduler legacy` 或 `--unavailable-gallery-local-policy check`。其他新选项同样将字段中的下划线替换为连字符，并在开头添加两个短横线。
