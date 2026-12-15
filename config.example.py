@@ -356,6 +356,15 @@ CONFIG = {
         'cleanup_temp_after_success': True,
         # converted-only 仅保留转换前的不同原件，always 总是保留，never 不留原件备份。
         'original_backup_policy': 'converted-only',
+        # 清理升级前遗留的副本。只有新版已通过 full 校验、旧版归属明确且策略允许，才会删除。
+        # 保留上一版本或要求始终保留原文件时，旧副本也会保留。
+        'cleanup_superseded_images': True,
+        # 历史副本处理策略。report 仅报告，duplicates 只移除重复暂存，verified 清理已核实的两份旧副本。
+        # 历史清理还须在 --cleanup-existing 显式指定 --legacy-cleanup-audit 核查表与 --gallery-id。
+        # 日常下载不会按名称猜测历史文件归属。可加 --dry-run 只预览，不删除。
+        'legacy_cleanup_policy': 'report',
+        # 每类清理警告在终端最多展示的文件示例数（0～20），0 只展示统计。完整明细仍写入报告。
+        'cleanup_log_examples': 3,
         # 是否在画廊成功完成后继续保留冗余校验缓存，未完成的检查点仍保留。
         'keep_check_cache_after_success': False,
     },

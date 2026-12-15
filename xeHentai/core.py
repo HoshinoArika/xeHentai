@@ -148,7 +148,7 @@ class xeHentai(object):
             "name_truncate", "name_truncate_mode", "dir_name_max_utf8_bytes", "file_name_max_utf8_bytes", "path_max_utf16_units",
             "verify_io_threads", "verify_prefetch_mib", "verify_pipeline", "verify_mode", "verify_cores", "verify_cpu_list", "verify_level", "verify_originals", "verify_images", "image_format", "image_quality", "rename_ori", "make_archive", "delete_task_files", "jpn_title", "download_range", "download_timeout")}
         from .config import CONFIG
-        cfg.update({k:self.cfg[k] for group in ('quality','request_control') for k in CONFIG[group]})
+        cfg.update({k:self.cfg[k] for group in ('quality','request_control','cleanup') for k in CONFIG[group]})
         cfg.update({key:self.cfg[key] for key in CONFIG['network'] if key != 'proxy'})
         cfg.update(cfg_dict)
         if 'download_ori' in cfg_dict and 'download_quality' not in cfg_dict:
@@ -681,7 +681,7 @@ class xeHentai(object):
                         _t = Task("", {}, self.logger).from_dict(_)
                         _t.logger=self.logger.bind_task(_t)
                         from .config import CONFIG
-                        _t.config.update({k:self.cfg[k] for group in ('quality','request_control') for k in CONFIG[group]})
+                        _t.config.update({k:self.cfg[k] for group in ('quality','request_control','cleanup') for k in CONFIG[group]})
                         for key in CONFIG['network']:
                             if key != 'proxy':
                                 _t.config.setdefault(key, self.cfg[key])
