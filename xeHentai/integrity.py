@@ -62,6 +62,24 @@ def _is_unc_path(folder):
     return os.name == 'nt' and str(Path(folder).resolve()).startswith('\\\\')
 
 
+def remove_empty_directory(path):
+    """SMB may briefly report a nonempty directory after the last unlink."""
+    for delay in (0, .05, .15, .4):
+        if delay:
+            time.sleep(delay)
+            if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+                raise ValueError('refusing to retry removal of linked directory')
+        try:
+            path.rmdir()
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if (getattr(exc, 'winerror', None) != 145 or delay == .4 or
+                    not _is_unc_path(path) or next(path.iterdir(), None) is not None):
+                raise
+
+
 @contextmanager
 def staging_directory(folder, prefix='.convert-'):
     """Keep local private permissions; inherit share ACLs if UNC rejects mode 0700."""
@@ -92,7 +110,15 @@ def staging_directory(folder, prefix='.convert-'):
         finally:
             if candidate.resolve().parent != folder.resolve() or candidate.is_symlink():
                 raise ValueError('refusing to remove staging directory outside destination')
-            shutil.rmtree(candidate)
+            try:
+                shutil.rmtree(candidate)
+            except OSError as exc:
+                # Only retry the final empty root. Never repeat recursive removal.
+                if (getattr(exc, 'winerror', None) != 145 or not exc.filename
+                        or Path(exc.filename) != candidate or candidate.is_symlink()
+                        or getattr(candidate, 'is_junction', lambda: False)()):
+                    raise
+                remove_empty_directory(candidate)
     else:
         with temporary as name:
             if prefix==".convert-":atomic_json(Path(name)/".xeh-stage.json",dict(format="xeHentai-stage-v1",files=[],pages=[]))

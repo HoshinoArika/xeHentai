@@ -21,6 +21,21 @@ class SMBStagingTests(unittest.TestCase):
                 self.assertTrue((folder/'manifest.json').exists())
             self.assertFalse(folder.exists())
 
+    def test_transient_not_empty_retries_only_empty_directory(self):
+        folder=self.root/'stage';folder.mkdir()
+        transient=OSError('delayed close');transient.winerror=145
+        with patch.object(integrity,'_is_unc_path',return_value=True), patch.object(
+                Path,'rmdir',side_effect=[transient,None]) as remove:
+            integrity.remove_empty_directory(folder)
+            self.assertEqual(remove.call_count,2)
+        note=folder/'note';note.write_bytes(b'private')
+        with patch.object(integrity,'_is_unc_path',return_value=True), patch.object(
+                Path,'rmdir',side_effect=transient) as remove:
+            with self.assertRaises(OSError):
+                integrity.remove_empty_directory(folder)
+            remove.assert_called_once()
+        self.assertEqual(note.read_bytes(),b'private')
+
     def test_local_permission_error_does_not_weaken_permissions(self):
         with patch.object(integrity.tempfile,'TemporaryDirectory',side_effect=PermissionError('denied')), \
              patch.object(integrity,'_is_unc_path',return_value=False):

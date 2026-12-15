@@ -475,7 +475,8 @@ def gallery_directories(root):
     """Skip private caches, test artifacts and symlinks while supporting grouping folders."""
     root=Path(root)
     for base, dirs, files in os.walk(root,followlinks=False):
-        dirs[:]=[d for d in dirs if not d.startswith(('.','_','xeh-stage-')) and not (Path(base)/d).is_symlink()]
+        dirs[:]=[d for d in dirs if not d.startswith(('.','_','xeh-stage-')) and not (Path(base)/d).is_symlink()
+                 and not getattr(Path(base)/d, 'is_junction', lambda: False)()]
         if Path(base)!=root:yield Path(base)
 
 

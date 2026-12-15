@@ -534,9 +534,12 @@ class Task(object):
                 if remove:
                     with zipfile.ZipFile(result) as archive:
                         stored = set(archive.namelist())
-                    cache = {'.partials/%06d.part' % int(k) for k in self._verification['pages']}
-                    extras = [file for file in folder.rglob('*') if file.is_file()
-                              and file.relative_to(folder).as_posix() not in stored | cache | {'.xehdone','.xeh-check-cache.json'}]
+                    # Cleanup already decided which scratch files may be removed.
+                    # ZIP finalization must not override a retained partial or link.
+                    allowed = stored | {'.xehdone', '.xeh-check-cache.json'}
+                    extras = any(file.is_symlink() or getattr(file, 'is_junction', lambda: False)()
+                                 or (not file.is_dir() and file.relative_to(folder).as_posix() not in allowed)
+                                 for file in folder.rglob('*'))
                     if extras:
                         self.logger.warning('ZIP verified; retained source folder because extra files are not in the ZIP')
                     else:
