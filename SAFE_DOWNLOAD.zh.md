@@ -85,7 +85,7 @@ Ctrl+C 后重跑原命令恢复。已完成文件可复用，取消检查点不�
 
 长期信息在画廊 Manifest；短期日志/报告在程序 `runtime/runs/`。`logging.log_keep_recent_runs` 默认保留最近 10 个已结束轮次，活跃轮次额外保留；一次完整 BAT 的所有 URL 算一轮。前后台日志分开，终端保留作品标题、阶段与失败链接汇总；需要明细可设 `logging.log_console_details=True`。
 
-`.partials` 是接收暂存，`.originals` 可能是转换原图备份，不能直接全部删除。开启成功清理后，只删除经过 full 确认归属且策略允许的冗余内容；未知文件及取消恢复所需事务保留。不要手删未完成的 `.xeh-name-migration.json` 或 `.xeh-original-commit.json`。
+`.partials` 是接收暂存，`.originals` 可能是转换原图备份，不能直接全部删除。默认启用 [complete 整本清理](UNIFIED_CONFIG.zh.md#整本通过后自动清理历史文件)。当整本通过 full 且画质达标时，无引用的程序命名旧副本也会被移除，包括已无对应页面的文件。请勿在这两个专用目录中按程序命名规则存放私人文件。不要手删未完成的 `.xeh-name-migration.json` 或 `.xeh-original-commit.json`。
 
 ## 验证与公开
 
