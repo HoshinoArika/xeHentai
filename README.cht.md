@@ -75,6 +75,8 @@ python xeH.py --config User/config.py --verify-mode parallel --verify-cores 4 --
 - 設定內相對路徑以設定所在目錄為基準，命令列 `-d` 相對當前工作目錄。修改既有 `CONFIG` 中對應的字段即可。例如把 `paths` 組的 `dir` 設為 `r"D:\Comics"` 或 `r"\\server\share\Comics"`。使用 SMB 時先確認執行賬戶有權限讀寫和重新命名。
 - 不用 BAT 時，可將 [config.example.py](examples/config.example.py) 複製到 `User/config.py`，按[使用者目錄說明](User/README.md)準備輸入檔案。不要覆寫既有個人檔案。完整版腳本在每輪開始時讀取設定，執行中修改留到下輪生效。
 
+可在 `paths` 中設定 `finished_dir` 就地檢查和升級已看完的畫廊，以 `pending_delete_dir` 依 ID 略過待刪除畫廊。兩者預設關閉。新畫廊只寫入 `dir`。移除待刪除畫廊後，請同步移除網址，避免重新下載。
+
 ## 下載、選頁與畫質
 
 以下命令會存取網站。將 `GALLERY_URL` 換成自己的完整連結。命令列連結會和清單合並，**只想處理一個連結時加 `--no-urls-file`**。這個開關只忽略連結清單，仍使用已設定的 Cookie。

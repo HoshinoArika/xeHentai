@@ -75,6 +75,8 @@ The last example shows a temporary override without downloading. Check the outpu
 - Without the Windows launcher, copy the [example](examples/config.example.py) to `User/config.py` if missing and create the input files above. The example enables parallel checks, existing filename migration and background preparation. Built-in defaults differ. Edit the existing configuration groups and preserve local changes.
 - Profile paths are relative to the profile folder. CLI `-d` uses the working directory. For SMB, set `paths.dir` to a path such as `r"\\server\share\Comics"` and check permissions to read, write and rename files.
 
+In `paths`, set `finished_dir` to verify and upgrade existing galleries in place. IDs in `pending_delete_dir` take precedence and are skipped without deletion. Both settings default to `None`. New galleries go to `dir` only. Remove the corresponding URLs before emptying the pending folder to prevent a later download.
+
 ## Downloading and selecting versions
 
 Replace `GALLERY_URL` with your URL. Positional links are combined with the URL file. **Use `--no-urls-file` to process only explicit links.** The configured Cookie file still applies.
