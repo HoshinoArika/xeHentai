@@ -23,6 +23,8 @@ def get_session(task):
         task._verifier.stats['directory_seconds']+=elapsed
         task._verifier.started-=elapsed
         task._directory_seconds=0.
+    if getattr(task,'_library',None):
+        task._verifier.library = task._library
     if getattr(task,'_verification_cancel_requested',False): task._verifier.request_cancel()
     return task._verifier
 
@@ -58,17 +60,34 @@ def _name_error(exc):
 def ensure_gallery_folder(task):
     """Only retry a failed initial mkdir, never redirect an active gallery."""
     from .naming import retry_paths, invalidate_index
+    library = getattr(task, '_library', None)
+    if library and hasattr(task, '_verified_path') and not getattr(task, '_existing_gallery', False):
+        # A cached proposal can predate a move into either auxiliary root.
+        del task._verified_path
     folder = Path(task.get_fpath())
     decision = getattr(task, '_naming_decision', {})
     if getattr(task, '_verification_cancel_requested', False):
         raise InterruptedError('gallery creation cancelled')
     try:
-        library = getattr(task, '_library', None)
-        if library and library.finished == Path(task.config['dir']):
-            library.require(library.finished)
-            if not folder.is_dir() and not (task.config.get('make_archive') and Path(str(folder)+'.zip').is_file()):
-                raise FileNotFoundError('已看完画廊已移走，不重新创建')
-            folder.mkdir(exist_ok=True)
+        if library:
+            from .gallery_roots import LibraryChanged
+            root = Path(task.config['dir'])
+            library.require(root)
+            if library.excludes(task.gid,refresh=True):
+                raise LibraryChanged('画廊已移入待删除目录')
+            existing = getattr(task,'_existing_gallery',False) or root == library.finished
+            if existing and not folder.is_dir() and not (task.config.get('make_archive') and Path(str(folder)+'.zip').is_file()):
+                raise LibraryChanged('已识别画廊已移走，不重新创建')
+            if hasattr(task,'_verifier') and task._verifier.cache_path != folder/'.xeh-check-cache.json':
+                # Never flush a precheck into a previous location or reuse its
+                # image validation after a change of directory.
+                task._verifier.cache_path = None
+                task._verifier.close()
+                del task._verifier
+                task.logger.info('画廊位置已改变，按新路径重新校验。')
+            if not existing or not folder.is_dir():
+                folder.mkdir(parents=not existing, exist_ok=existing)
+                task._existing_gallery = True
         else:
             folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -104,6 +123,7 @@ def ensure_gallery_folder(task):
                 error = retry_error
                 continue
             folder = candidate
+            if library:task._existing_gallery = True
             task._verified_path = str(folder)
             decision = dict(new_decision, actual_path=str(folder), reused=False, fallback=True)
             task._naming_decision = decision
@@ -475,6 +495,8 @@ def _finish(task):
     task._verification.update(pages=good, errors=errors, complete=not errors,
                               selected_complete=True, download_range=task.config.get('download_range'))
     task._current_images_complete=not errors
+    if getattr(task, '_library', None):
+        task._library.protect(folder, task.gid, task.config, require_manifest=True)
     atomic_json(folder / MANIFEST, task._verification)
     session.flush_cache()
     row = dict(gid=str(task.gid), url=task.url, input_url=getattr(task,'input_url',None) or task.url,title=task.meta['title'],images_complete=not errors,total=task.meta['total'], valid=len(good), errors=errors,
@@ -494,10 +516,11 @@ def _finish(task):
         raise PageError('retained originals failed validation: %s' % source_errors)
     if task.config.get('cleanup_temp_after_success',False):
         from .gallery_cleanup import clean
+        from .gallery_roots import LibraryChanged
         try:
             cleanup_options=dict(task.config,_current_quality=quality,_expected_total=task.meta['total'])
             row['cleanup']=clean(folder,task._verification,good,cleanup_options,session,task.logger)
-        except InterruptedError:raise
+        except (InterruptedError,LibraryChanged):raise
         except Exception as exc:
             row['cleanup']=dict(status='warning',error=str(exc))
             task.logger.warning('图片已验证，临时清理未完成：%s；不会重新下载有效图片。',exc)

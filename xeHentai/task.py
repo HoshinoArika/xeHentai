@@ -26,6 +26,7 @@ class Task(object):
             _ = RE_INDEX.findall(url)
             if _:
                 self.gid, self.sethash = _[0]
+                self.gid = self.gid.lstrip('0') or '0'
         self.skipped = False
         self.failcode = 0
         self.state = TASK_STATE_WAITING
@@ -44,6 +45,13 @@ class Task(object):
 
         self.logger = logger
 
+    def _protect_files(self, path):
+        library = getattr(self, '_library', None)
+        if library:
+            from pathlib import Path
+            library.protect(Path(path), self.gid, self.config,
+                            require_manifest=bool(getattr(self, '_verification', None)))
+
     def cleanup(self, before_delete=False):
         if hasattr(self, '_verifier') and (before_delete or self.state in (TASK_STATE_FINISHED, TASK_STATE_FAILED, TASK_STATE_PAUSED)):
             self._verifier.close()
@@ -54,10 +62,14 @@ class Task(object):
             if 'delete_task_files' in self.config and self.config['delete_task_files'] and \
                 'title' in self.meta: # maybe it's a error task and meta is empty
                 fpath = self.get_fpath()
-                if os.path.exists(fpath):
-                    shutil.rmtree(fpath)
                 zippath = "%s.zip" % fpath
-                if self.config.get('make_archive') and os.path.exists(zippath):
+                delete_zip = self.config.get('make_archive') and os.path.exists(zippath)
+                if library and delete_zip:
+                    library.protect_archive(fpath, self.gid, self.config)
+                if os.path.exists(fpath):
+                    self._protect_files(fpath)
+                    shutil.rmtree(fpath)
+                if delete_zip:
                     os.remove(zippath)
         elif self.state in (TASK_STATE_FINISHED, TASK_STATE_FAILED):
             self.img_q = None
@@ -497,6 +509,7 @@ class Task(object):
                     self.scan_downloaded()
                 finish(self)
                 folder = Path(self.get_fpath())
+                self._protect_files(folder)
                 result = str(archive_gallery(folder, self._verification, inspector=get_session(self)))
                 if remove:
                     with zipfile.ZipFile(result) as archive:
@@ -512,23 +525,25 @@ class Task(object):
                     else:
                         if not folder.resolve().is_relative_to(Path(self.config['dir']).resolve()) or folder.resolve() == Path(self.config['dir']).resolve():
                             raise ValueError('refusing to remove gallery outside configured output root')
+                        self._protect_files(folder)
                         shutil.rmtree(folder)
                 return result
         # needed to lock between RPC get_img
-        self._f_lock.acquire()
-        dpath = self.get_fpath()
-        arc = "%s.zip" % dpath
-        if os.path.exists(arc):
-            return arc
-        with zipfile.ZipFile(arc, 'w', allowZip64=True) as zipFile:
-            zipFile.comment = ("xeHentai Archiver v%s\nTitle:%s\nOriginal URL:%s" % (
-                __version__, self.meta['title'], self.url)).encode('utf-8')
-            for f in sorted(os.listdir(dpath)):
-                fullpath = os.path.join(dpath, f)
-                zipFile.write(fullpath, f, zipfile.ZIP_STORED)
-        if remove:
-            shutil.rmtree(dpath)
-        self._f_lock.release()
+        with self._f_lock:
+            dpath = self.get_fpath()
+            self._protect_files(dpath)
+            arc = "%s.zip" % dpath
+            if os.path.exists(arc):
+                return arc
+            with zipfile.ZipFile(arc, 'w', allowZip64=True) as zipFile:
+                zipFile.comment = ("xeHentai Archiver v%s\nTitle:%s\nOriginal URL:%s" % (
+                    __version__, self.meta['title'], self.url)).encode('utf-8')
+                for f in sorted(os.listdir(dpath)):
+                    fullpath = os.path.join(dpath, f)
+                    zipFile.write(fullpath, f, zipfile.ZIP_STORED)
+            if remove:
+                self._protect_files(dpath)
+                shutil.rmtree(dpath)
         return arc
 
     def from_dict(self, j):
@@ -545,6 +560,7 @@ class Task(object):
         _ = RE_INDEX.findall(self.url)
         if _:
             self.gid, self.sethash = _[0]
+            self.gid = self.gid.lstrip('0') or '0'
         self.renamed_map = {int(k): v for k, v in self.renamed_map.items()}
         self.duplicate_map = {int(k): {int(n): url for n, url in group.items()}
                               for k, group in self.duplicate_map.items() if isinstance(group, dict)}

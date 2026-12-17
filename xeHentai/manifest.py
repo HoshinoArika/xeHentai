@@ -347,13 +347,13 @@ AUTO_MARKER='manifest-auto.json'
 def _automatic_folders(root,options):
     """Enumerate manifest names, excluding private payloads and runtime history."""
     from .gallery_roots import allowed
-    from .batch_index import linked
+    from .batch_index import discoverable, linked
     folders=[];errors=[]
     runtime=options.get('runtime_dir')
     excluded=os.path.normcase(os.path.abspath(runtime)) if runtime else None
     def error(exc):errors.append(dict(status='failed',path=str(exc.filename or root),error=str(exc)))
     for base,dirs,files in os.walk(root,followlinks=False,onerror=error):
-        dirs[:]=[name for name in dirs if not name.startswith(('.', '_', 'xeh-stage-')) and allowed(Path(base)/name,options) and not linked(Path(base)/name) and os.path.normcase(os.path.abspath(Path(base)/name))!=excluded]
+        dirs[:]=[name for name in dirs if allowed(Path(base)/name,options) and discoverable(Path(base)/name,options) and not linked(Path(base)/name) and os.path.normcase(os.path.abspath(Path(base)/name))!=excluded]
         if any(name in files for name in NAMES):folders.append(Path(base))
     return folders,errors
 

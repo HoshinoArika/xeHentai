@@ -72,6 +72,9 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     if folder.is_symlink() or getattr(folder,'is_junction',lambda:False)():
         raise ValueError('cleanup refuses linked gallery')
     folder=folder.resolve();_cancel(session)
+    library = getattr(session,'library',None)
+    if library:
+        library.protect(folder,data['gid'],opts,require_manifest=True)
     if versions.present(folder/'.xeh-quality-commit.json') or versions.present(folder/'.xeh-original-commit.json') or data.get('pending_original_commits'):
         return dict(status='deferred',reason='图片提交事务尚未完成')
     if versions.present(folder/'.xeh-name-migration.json'):
@@ -294,6 +297,8 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     if review and not groups and not previous.get('versions'):
         return notices.finish(dict(status='completed',removed_files=0,freed_bytes=0,
                                    pending=[],warnings=warnings),opts,warnings)
+    if library:
+        library.protect(folder,data['gid'],opts,require_manifest=True)
     # Persist both plans before deleting anything. Resume reconciles missing paths.
     data.update(pages=pages,cleanup=dict(status='pending',policy=policy,pending=plan+deferred,
                                          versions=planned+delayed,warnings=warnings))
@@ -375,10 +380,14 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     return summary
 
 
-def cleanup_existing(root, options, log, ids=None, dry_run=False, *, scopes=None):
+def cleanup_existing(root, options, log, ids=None, dry_run=False, *, scopes=None, library=None):
     from .naming import manifest_paths
     root=Path(root).resolve();rows=[];runtime=VerificationRuntime()
     options=configuration.resolve(options)
+    from .gallery_roots import Library, enabled
+    if enabled(options):
+        if not library:library=Library(options)
+        if scopes is None:scopes=library.scopes()
     options['verify_level']='full'
     review_path=options.get('legacy_cleanup_audit')
     audit=versions.read_audit(review_path,ids) if review_path else None
@@ -407,6 +416,7 @@ def cleanup_existing(root, options, log, ids=None, dry_run=False, *, scopes=None
                 options['_review']=audit[gid]
             cache=None if dry_run or audit else path.parent/'.xeh-check-cache.json'
             with VerificationSession(options,cache,log.info,resume=bool(cache),runtime=runtime) as session:
+                session.library = library
                 log.info('[画廊清理] GID %s · %s',gid,'仅预览，不执行删除' if dry_run else '核对文件')
                 if (path.parent/'.xeh-quality-commit.json').exists():
                     log.warning('[等待恢复] 升级事务尚未完成，本次未删除文件。')

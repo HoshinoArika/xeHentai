@@ -122,6 +122,7 @@ def inspect_local(gid, options, log, *, task=None, dry_run=False):
             _check_path(root, folder)
             if stamp != normal_file(record) or index.directory_hints([gid]).get(gid) != folder:
                 raise ValueError('清单或目录标识有变化')
+            session.library = library
             result['cleanup'] = gallery_cleanup.clean(folder, data, good,
                 dict(opts, _unavailable_duplicates=True), session, log, dry_run=dry_run)
         elif complete:

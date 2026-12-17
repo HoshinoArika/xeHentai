@@ -63,13 +63,13 @@ def _start(opt):
             if enabled(vars(opt)):
                 from .manifest import _compact_tree
                 with writable_roots(vars(opt),readonly=opt.dry_run,create=False):
-                    rows=offline(vars(opt),lambda root,opts:_compact_tree(root,opts,opt.dry_run,set(opt.gallery_id or [])))
+                    rows=offline(vars(opt),lambda root,opts:_compact_tree(root,opts,opt.dry_run,set(opt.gallery_id or [])), report_skips=True)
             else:rows=compact_tree(opt.dir,vars(opt),opt.dry_run,set(opt.gallery_id or []))
         except (KeyboardInterrupt,InterruptedError):sys.exit(130)
         except (OSError,ValueError,RuntimeError) as exc:
             print('Manifest maintenance stopped: '+str(exc),file=sys.stderr);sys.exit(1)
         print(json.dumps(rows,ensure_ascii=False,indent=2))
-        sys.exit(0 if rows and all(row['status'] in ('passed','preview') for row in rows) else 1)
+        sys.exit(0 if rows and all(row['status'] in ('passed','preview','skipped') for row in rows) else 1)
     if opt.cleanup_existing:
         from .gallery_cleanup import cleanup_existing
         from .run_history import report_root
@@ -84,11 +84,17 @@ def _start(opt):
         try:
             with writable_roots(vars(opt),readonly=opt.dry_run,create=False):
                 from .gallery_roots import Library
-                scopes = Library(vars(opt)).scopes() if enabled(vars(opt)) else [(opt.dir,vars(opt))]
+                library = Library(vars(opt)) if enabled(vars(opt)) else None
+                scopes = library.scopes() if library else [(opt.dir,vars(opt))]
                 if not opt.dry_run and not opt.legacy_cleanup_audit:
                     from .legacy_records import collect
                     for root,opts in scopes:collect(root,opts)
-                rows=cleanup_existing(opt.dir,vars(opt),log,set(opt.gallery_id or []),opt.dry_run,scopes=scopes)
+                rows=cleanup_existing(opt.dir,vars(opt),log,set(opt.gallery_id or []),opt.dry_run,scopes=scopes,library=library)
+                if library:
+                    skipped = library.skipped_rows(opt.gallery_id)
+                    if skipped:
+                        log.info('待删除目录已跳过 %d 本，未检查、未删除。',len(skipped))
+                        rows.extend(skipped)
             if not opt.dry_run:write_report(opt.dir,rows,options=vars(opt))
             from .cleanup_log import totals
             totals(log,rows)
@@ -100,7 +106,7 @@ def _start(opt):
             sys.exit(130)
         finally:log.cleanup()
         if not sys.stdout.isatty():print(json.dumps(rows,ensure_ascii=False,indent=2))
-        sys.exit(0 if rows and all(row['status'] in ('passed','partial') for row in rows) else 1)
+        sys.exit(0 if rows and all(row['status'] in ('passed','partial','skipped') for row in rows) else 1)
     if opt.preview_image_names or opt.rename_existing:
         from .image_names import preview_directory, migrate_directory
         import json
@@ -112,12 +118,12 @@ def _start(opt):
         log.set_console_details(opt.log_console_details)
         try:
             with writable_roots(vars(opt)):
-                rows=offline(vars(opt),lambda root,opts:migrate_directory(root,opts,log))
+                rows=offline(vars(opt),lambda root,opts:migrate_directory(root,opts,log),report_skips=True)
         except (KeyboardInterrupt, InterruptedError):
             log.warning('本地重命名已取消；重新运行同一命令可恢复。')
             sys.exit(130)
         print(json.dumps(rows,ensure_ascii=False,indent=2))
-        sys.exit(0 if rows and all(row['status']=='passed' for row in rows) else 1)
+        sys.exit(0 if rows and all(row['status'] in ('passed','skipped') for row in rows) else 1)
     if opt.preview_names:
         from .verification import preview_names
         print(__import__('json').dumps(offline(vars(opt),preview_names), ensure_ascii=False, indent=2))
@@ -135,7 +141,7 @@ def _start(opt):
                     opts['_multi_timings'] = timings
                 return check_directory(root,opts,log.info)
             with writable_roots(vars(opt)):
-                results = offline(vars(opt),check)
+                results = offline(vars(opt),check,report_skips=True)
                 if enabled(vars(opt)):
                     from .verification import write_report
                     write_report(opt.dir,results,options=vars(opt))
@@ -144,7 +150,7 @@ def _start(opt):
             sys.exit(130)
         finally:log.cleanup()
         print(__import__('json').dumps(results, ensure_ascii=False, indent=2))
-        sys.exit(0 if results and all(r['status'] == 'passed' for r in results) else 1)
+        sys.exit(0 if results and all(r['status'] in ('passed','skipped') for r in results) else 1)
     xeH = xeHentai(configuration=vars(opt))
     if opt.auto_update != "off":
         check_update(xeH.logger, {

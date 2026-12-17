@@ -12,6 +12,7 @@ import time
 import traceback
 from pathlib import Path
 from .task import Task
+from .gallery_roots import LibraryChanged
 from . import util
 from . import proxy
 from . import filters
@@ -146,7 +147,7 @@ class xeHentai(object):
             return False
         task._library = library
         try:
-            if library.excludes(task.gid):
+            if library.excludes(task.gid,refresh=True):
                 task.skipped = True
                 task.state = TASK_STATE_FINISHED
                 task.logger.activity('待删除','[待删除 · 已跳过] 不检查、不下载、不删除 | URL: %s', task.url)
@@ -577,6 +578,10 @@ class xeHentai(object):
                             continue
                         if self._prechecker:self._prechecker.schedule_after(task)
                         self._do_task(task_guid)
+                    except LibraryChanged as exc:
+                        if not self._route_task(task):
+                            self._pause_batch(str(exc))
+                        task.cleanup()
                     except SiteStopped as exc:
                         if not self._user_cancelled:
                             self._pause_batch(str(exc))

@@ -297,7 +297,7 @@ class Prechecker:
         task=Task(job.url,job.config,self.log)
         log=self.log.bind_task(task)
         try:
-            if self.library and self.library.excludes(task.gid):
+            if self.library and self.library.excludes(task.gid,refresh=True):
                 job.result['status']='deferred';return
             existing=self.engine._all_tasks.get(job.guid)
             if existing is None or existing.state!=TASK_STATE_WAITING and not job.promoted:
@@ -452,7 +452,7 @@ class Prechecker:
             task=Task(job.resolved_url or job.url,job.config,self.log)
             log=self.log.bind_task(task)
             try:
-                if self.library and self.library.excludes(task.gid):continue
+                if self.library and self.library.excludes(task.gid,refresh=True):continue
                 if job.promoted or not self._claim_local(job,task.gid):continue
                 with self.lock:
                     if self.foreground_folder==job.folder and self.foreground_guid!=job.guid:continue
@@ -592,6 +592,17 @@ class Prechecker:
             return None
         if job.metadata and job.result.get('total') and job.result['total']!=job.metadata['total']:
             task.logger.info('网页页数与本地清单不同，将按当前网页范围重新核对，未变化的文件保留校验结果。')
+        if self.library and job.session and job.folder:
+            # A precheck proves that the directory existed. It is never permission
+            # to create a replacement if it disappeared during the handoff.
+            if job.result.get('manifest'):
+                task._known_gallery = True
+            if not job.folder.is_dir() or not self._contains(job.folder):
+                job.session.cache_path = None
+                job.session.close()
+                job.session = None
+                job.evidence.clear()
+                job.result['status']='moved'
         self._checkpoint_quality(job)
         metadata_fresh=time.monotonic()-job.metadata_at<self.ttl
         if metadata_fresh:
@@ -627,7 +638,7 @@ class Prechecker:
                     or any((folder/name).exists() for name in (image_names.JOURNAL, manifests.STATE,
                         manifests.MIGRATION,'.xeh-original-commit.json','.xeh-quality-commit.json'))):
                 return
-            if self.library and self.library.excludes(getattr(self.engine._all_tasks.get(job.guid),'gid','')):
+            if self.library and self.library.excludes(getattr(self.engine._all_tasks.get(job.guid),'gid',''),refresh=True):
                 return
             raw=manifests.path(folder).read_bytes()
             if hashlib.sha256(raw).hexdigest()!=job.result['manifest']:

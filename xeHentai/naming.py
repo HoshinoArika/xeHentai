@@ -474,9 +474,10 @@ def retry_paths(root, meta, options, initial):
 def gallery_directories(root, options=None):
     """Skip private caches, test artifacts and symlinks while supporting grouping folders."""
     from .gallery_roots import allowed
+    from .batch_index import discoverable
     root=Path(root)
     for base, dirs, files in os.walk(root,followlinks=False):
-        dirs[:]=[d for d in dirs if allowed(Path(base)/d, options) and not d.startswith(('.','_','xeh-stage-')) and not (Path(base)/d).is_symlink()
+        dirs[:]=[d for d in dirs if allowed(Path(base)/d, options) and discoverable(Path(base)/d, options) and not (Path(base)/d).is_symlink()
                  and not getattr(Path(base)/d, 'is_junction', lambda: False)()]
         if Path(base)!=root:yield Path(base)
 
