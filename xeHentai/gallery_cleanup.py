@@ -375,14 +375,19 @@ def _clean(folder, data, good, options, session, log, dry_run=False):
     return summary
 
 
-def cleanup_existing(root, options, log, ids=None, dry_run=False):
+def cleanup_existing(root, options, log, ids=None, dry_run=False, *, scopes=None):
     from .naming import manifest_paths
     root=Path(root).resolve();rows=[];runtime=VerificationRuntime()
     options=configuration.resolve(options)
     options['verify_level']='full'
     review_path=options.get('legacy_cleanup_audit')
     audit=versions.read_audit(review_path,ids) if review_path else None
-    paths=([manifests.path(root)] if manifests.exists(root) else [])+manifest_paths(root)
+    # Audit selection and duplicate checks must span both roots before the first deletion.
+    paths = []
+    for base, opts in scopes or [(root, options)]:
+        base = Path(base).resolve()
+        if manifests.exists(base):paths.append(manifests.path(base))
+        paths.extend(manifest_paths(base, opts))
     try:
         if audit:
             selected={}

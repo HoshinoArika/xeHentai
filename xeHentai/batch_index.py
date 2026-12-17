@@ -22,10 +22,23 @@ def is_directory(path):
     except (FileNotFoundError,NotADirectoryError):return False
 
 
+def named_ids(name):
+    # A release year in a title is not proof of gallery identity.
+    return {v for v in re.findall(r'\[([1-9][0-9]*)\]', name)
+            if not 1900 <= int(v) <= 2099}
+
+
+def linked(path):
+    return path.is_symlink() or getattr(path, 'is_junction', lambda: False)()
+
+
 class GalleryIndex:
-    def __init__(self, root, log=None, cancelled=lambda:False, options=None):
+    def __init__(self, root, log=None, cancelled=lambda:False, options=None, *, omit=(), pending=False, strict=False):
         self.root=Path(root).resolve()
         self.options=options
+        self.omit = set(omit) - {None}
+        self.pending = pending
+        self.strict = strict
         self.archives=(options or {}).get('make_archive', True)
         self.log=log
         self.cancelled=cancelled
@@ -44,8 +57,8 @@ class GalleryIndex:
 
     def _children(self, folder):
         with os.scandir(folder) as iterator:
-            return tuple(sorted(entry.name for entry in iterator if not entry.is_symlink() and
-                ((entry.is_dir(follow_symlinks=False) and not entry.name.startswith(('.', '_', 'xeh-stage-'))) or (self.archives and entry.name.lower().endswith('.zip')))))
+            return tuple(sorted(entry.name for entry in iterator if not linked(entry) and Path(entry.path) not in self.omit and
+                ((entry.is_dir(follow_symlinks=False) and not entry.name.startswith(('.', '_', 'xeh-stage-'))) or ((self.archives or self.pending) and entry.name.lower().endswith('.zip')))))
 
     def _build(self):
         self._check()
@@ -53,33 +66,47 @@ class GalleryIndex:
         stack=[self.root]
         while stack:
             self._check();folder=stack.pop()
-            if folder.is_symlink() or not folder.resolve().is_relative_to(self.root):continue
+            if folder in self.omit:continue
+            if linked(folder) or not folder.resolve().is_relative_to(self.root):
+                if self.strict:raise ValueError('目录在扫描期间发生变化')
+                continue
             # Access errors must propagate, never become a negative lookup.
             with os.scandir(folder) as iterator:entries=list(iterator)
             manifest=next((entry for entry in entries if entry.name in manifests.NAMES),None)
+            if self.strict and folder == self.root and manifest:
+                raise ValueError('请指定存放多个画廊的根目录，不能直接指定画廊')
+            if self.strict and manifest and linked(manifest):
+                raise ValueError('linked gallery manifest')
             if manifest:
                 try:
                     data=manifests.load(folder,self.options)
                     folders.setdefault(str(data['gid']),[]).append(folder)
                 except (ValueError,KeyError,TypeError) as exc:
+                    if self.strict:raise ValueError('无法确认画廊清单归属：'+str(folder)) from exc
                     if self.log:self.log.warning('Cannot index manifest %s: %s',folder/MANIFEST,exc)
                     from .local_adoption import identity
                     inferred=identity(folder,entries)
                     if inferred:folders.setdefault(inferred,[]).append(folder)
             else:
-                from .local_adoption import identity
                 from .local_adoption import identities
-                ids=identities(folder,entries)
+                ids = set() if self.strict and folder == self.root else identities(
+                    folder, entries, include_name=not self.strict)
+                if self.strict and folder != self.root:
+                    ids.update(named_ids(folder.name))
                 if len(ids)>1:conflicts.update(ids)
-                inferred=identity(folder,entries) if len(ids)<=1 else None
-                if inferred:folders.setdefault(inferred,[]).append(folder)
+                if len(ids)==1:folders.setdefault(next(iter(ids)),[]).append(folder)
                 containers[folder]=self._stamp(folder)
                 children[folder]=self._children(folder)
             for entry in entries:
-                if entry.is_symlink():continue
+                if linked(entry):continue
+                if self.omit and Path(entry.path) in self.omit:continue
                 if entry.is_dir(follow_symlinks=False):
                     if not manifest and not entry.name.startswith(('.', '_', 'xeh-stage-')):
                         stack.append(Path(entry.path))
+                elif self.pending and entry.name.lower().endswith('.zip') and named_ids(entry.name):
+                    ids = named_ids(entry.name)
+                    if len(ids) > 1:conflicts.update(ids)
+                    else:archives.setdefault(next(iter(ids)), []).append(Path(entry.path))
                 elif self.archives and entry.name.lower().endswith('.zip'):
                     try:
                         with zipfile.ZipFile(entry.path) as archive:
@@ -90,6 +117,7 @@ class GalleryIndex:
                                 for gid in re.findall(rb'/g/(\d+)/',archive.comment):
                                     legacy.setdefault(gid.decode('ascii'),[]).append(Path(entry.path))
                     except (OSError,ValueError,zipfile.BadZipFile) as exc:
+                        if self.strict:raise
                         if self.log:self.log.warning('Cannot index ZIP %s: %s',entry.path,exc)
         self.folders,self.zips,self.legacy_zips,self.containers=folders,archives,legacy,containers
         self.orphan_conflicts=conflicts
@@ -136,13 +164,15 @@ class GalleryIndex:
             return {gid:self.folders[gid][0] for gid in gids
                     if len(self.folders.get(gid,()))==1 and gid not in self.orphan_conflicts}
 
-    def locate(self, meta, options=None):
+    def locate(self, meta, options=None, *, match='all'):
         with self.lock:
             if options is not None and options.get('make_archive', self.archives) != self.archives:
                 # RPC can override the batch's mode per task. Do not mix indexes.
                 from .integrity import find_gallery
                 return find_gallery(self.root,meta,options)
             self._ensure();gid=str(meta['gid'])
+            if self.strict and gid in self.orphan_conflicts:
+                raise ValueError('ambiguous local gallery identity')
             # NTFS/SMB directory timestamps can be delayed/coarse. Before a negative
             # lookup, compare only grouping-directory entries, never image contents.
             if gid not in self.folders and gid not in self.zips and gid not in self.legacy_zips:
@@ -155,9 +185,15 @@ class GalleryIndex:
                 try:data=manifests.load(path,self.options)
                 except FileNotFoundError:
                     from .local_adoption import identity
-                    if identity(path)==gid:candidates.append(path)
+                    if self.strict:
+                        from .local_adoption import identities
+                        ids = identities(path, include_name=False) | named_ids(path.name)
+                        if ids != {gid}:raise ValueError('gallery identity changed during lookup')
+                        candidates.append(path)
+                    elif identity(path)==gid:candidates.append(path)
                     continue
                 if str(data['gid'])==gid:candidates.append(path)
+                elif self.strict:raise ValueError('gallery identity changed during lookup')
             if len(candidates)>1:raise ValueError('multiple directories for gallery ID; resolve manually')
             if candidates:return candidates[0]
             if gid in self.orphan_conflicts:raise ValueError('ambiguous local gallery identity; refusing blind download')
@@ -170,21 +206,35 @@ class GalleryIndex:
             if len(archives)>1:raise ValueError('multiple ZIPs for gallery ID; resolve manually')
             if archives:return archives[0].with_name(archives[0].name[:-4])
             if self.legacy_zips.get(gid):raise ValueError('matching legacy ZIP requires page mapping; no images downloaded')
-            titles=[naming.safe_component(meta['title'],legacy=True),naming.safe_component(meta.get('gjname',''),legacy=True),
-                    re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',meta['title']).rstrip(' .')[:100]]
-            for title in dict.fromkeys(titles):
-                if not title or title in ('.','..'):continue
-                path=self.root/title
-                try:
-                    if is_directory(path) and not path.is_symlink() and not manifests.exists(path):return path
-                except PermissionError:raise
-                if self.archives and exists(self.root/(title+'.zip')):raise ValueError('legacy title ZIP requires page mapping; no image download')
-            target,_=naming.gallery_path(self.root,meta,options)
-            if exists(target) or (self.archives and exists(Path(str(target)+'.zip'))):
-                if naming.settings(options)['gallery_name_conflict']=='error':raise ValueError('gallery name conflict; choose a different template or suffix-id')
-                target,_=naming.gallery_path(self.root,meta,options,collision=True)
-                if exists(target) or (self.archives and exists(Path(str(target)+'.zip'))):raise ValueError('gallery ID suffix also conflicts; resolve manually')
-            return target
+            if match == 'id':return None
+            return self.legacy_title(meta) or self.propose(meta,options)
+
+    def legacy_title(self, meta):
+        gid = str(meta['gid'])
+        titles=[naming.safe_component(meta['title'],legacy=True),naming.safe_component(meta.get('gjname',''),legacy=True),
+                re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',meta['title']).rstrip(' .')[:100]]
+        for title in dict.fromkeys(titles):
+            if not title or title in ('.','..'):continue
+            path=self.root/title
+            if path in self.omit or linked(path):continue
+            try:
+                if is_directory(path) and not path.is_symlink() and not manifests.exists(path):
+                    if self.strict:
+                        from .local_adoption import identities
+                        ids = identities(path, include_name=False) | named_ids(path.name)
+                        if ids and ids != {gid}:continue
+                    return path
+            except PermissionError:raise
+            if self.archives and exists(self.root/(title+'.zip')):raise ValueError('legacy title ZIP requires page mapping; no image download')
+        return None
+
+    def propose(self, meta, options):
+        target,_=naming.gallery_path(self.root,meta,options)
+        if exists(target) or (self.archives and exists(Path(str(target)+'.zip'))):
+            if naming.settings(options)['gallery_name_conflict']=='error':raise ValueError('gallery name conflict; choose a different template or suffix-id')
+            target,_=naming.gallery_path(self.root,meta,options,collision=True)
+            if exists(target) or (self.archives and exists(Path(str(target)+'.zip'))):raise ValueError('gallery ID suffix also conflicts; resolve manually')
+        return target
 
     def readable_archives(self, gid):
         with self.lock:

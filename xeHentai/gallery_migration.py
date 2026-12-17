@@ -20,6 +20,8 @@ def maybe_relocate(task,data,good,session):
     meta = dict(task.meta,gid=task.gid)
     target,decision=gallery_path(options['dir'],meta,options)
     if target==source:return source
+    from .gallery_roots import check_target
+    check_target(target, options)
     # Reconstruct candidates from metadata instead of persisting path history.
     if any(path==source for path,_ in retry_paths(options['dir'],meta,options,target)):
         return source

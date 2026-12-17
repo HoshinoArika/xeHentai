@@ -12,6 +12,10 @@ CONFIG = {
     'paths': {
         # 下载根目录，支持本地目录或 UNC 共享路径。
         'dir': '{program_dir}/temp_downloads',
+        # 已看完目录，填写已存在的本地或 UNC 路径。已有画廊在此原位校验、补页和升级，新画廊只放在 dir。None 关闭。
+        'finished_dir': None,
+        # 待删除目录，填写已存在的本地或 UNC 路径。按画廊 ID 优先跳过，不校验图片、不下载、不删除。移走后不再排除。None 关闭。
+        'pending_delete_dir': None,
         # 运行日志、批次报告和临时工作目录的根路径。
         'runtime_dir': '{program_dir}/runtime',
         # 批量下载的网址清单文件，每行一个链接。

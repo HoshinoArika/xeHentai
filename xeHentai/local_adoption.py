@@ -4,12 +4,12 @@ from pathlib import Path
 from html import unescape
 from .integrity import EXTENSIONS
 
-def identities(folder,entries=None):
+def identities(folder,entries=None, *, include_name=True):
     if entries is None:
         with os.scandir(folder) as iterator:entries=list(iterator)
     ids={m[1] for e in entries if e.is_file(follow_symlinks=False) and Path(e.name).suffix.lower() in EXTENSIONS
          if (m:=re.fullmatch(r'(\d+)_(\d+)_(.+)',e.name))}
-    ids.update(re.findall(r'\[(\d+)\]',Path(folder).name))
+    if include_name:ids.update(re.findall(r'\[(\d+)\]',Path(folder).name))
     for journal_name in ('.xeh-name-migration.json','.xeh-original-commit.json','.xeh-quality-commit.json'):
         journal=Path(folder)/journal_name
         if journal.is_file() and not journal.is_symlink():

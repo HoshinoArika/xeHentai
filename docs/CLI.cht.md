@@ -27,6 +27,8 @@
 | `--config VALUE` | — | 指定受信任的 Python 設定檔案。 |
 | `--show-config` | — | 顯示本次設定和來源，不發請求。輸出可能含私人路徑。 |
 | `-d, --dir VALUE` | `paths.dir` · `'.'` | 下載根目錄，也用於離線操作。 |
+| `--finished-dir VALUE` | `paths.finished_dir` · `None` | 已看完目錄，已有畫廊原位檢查和升級。 |
+| `--pending-delete-dir VALUE` | `paths.pending_delete_dir` · `None` | 待刪除目錄，依畫廊 ID 略過，不刪除檔案。 |
 | `--urls-file VALUE` | `paths.urls_file` · `None` | 讀取 UTF-8 連結清單，忽略空行和以 # 開頭的行。 |
 | `--no-urls-file` | `paths.urls_file` · `None` | 忽略設定的連結檔案，保留命令列連結。 |
 | `--cookie-file VALUE` | `paths.cookie_file` · `None` | 從本機檔案讀取 Cookie，避免在命令列暴露憑據。 |

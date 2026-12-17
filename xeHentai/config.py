@@ -6,6 +6,8 @@ CONFIG 按功能分类；底部的平铺属性仅为兼容原 API 自动生成�
 CONFIG = {
     # 01 路径
     'paths': {'dir': '.',
+     'finished_dir': None,
+     'pending_delete_dir': None,
      'name_aliases_file': None,
      'runtime_dir': '{program_dir}/runtime',
      'urls_file': None,

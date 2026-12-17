@@ -26,7 +26,7 @@ def collect(root,options,program=False):
                 # Completed full checks need no cache. Interrupted entries follow their gallery.
                 if cp:
                     from .naming import manifest_paths
-                    for manifest in manifest_paths(root):
+                    for manifest in manifest_paths(root, options):
                         folder=manifest.parent.resolve()
                         def inside(key):
                             try:return Path(json.loads(key)[0]).is_relative_to(folder)

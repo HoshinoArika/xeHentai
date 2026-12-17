@@ -27,6 +27,8 @@
 | `--config VALUE` | — | 指定受信任的 Python 配置文件。 |
 | `--show-config` | — | 显示本次配置和来源，不发请求。输出可能含私人路径。 |
 | `-d, --dir VALUE` | `paths.dir` · `'.'` | 下载根目录，也用于离线操作。 |
+| `--finished-dir VALUE` | `paths.finished_dir` · `None` | 已看完目录，已有画廊原位检查和升级。 |
+| `--pending-delete-dir VALUE` | `paths.pending_delete_dir` · `None` | 待删除目录，按画廊 ID 跳过，不删除文件。 |
 | `--urls-file VALUE` | `paths.urls_file` · `None` | 读取 UTF-8 链接列表，忽略空行和以 # 开头的行。 |
 | `--no-urls-file` | `paths.urls_file` · `None` | 忽略配置的链接文件，保留命令行链接。 |
 | `--cookie-file VALUE` | `paths.cookie_file` · `None` | 从本地文件读取 Cookie，避免在命令行暴露凭据。 |

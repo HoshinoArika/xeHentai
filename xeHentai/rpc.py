@@ -340,7 +340,7 @@ class xeHentaiRPCExtended(object):
         return ERR_NO_ERROR, [
             dict(guid=t.guid, gid=getattr(t,'gid',None), state=t.state,
                  title=t.meta.get('title'), total=t.meta.get('total',0),
-                 finished=t.meta.get('finished',0))
+                 finished=t.meta.get('finished',0), **({'skipped':True} if getattr(t,'skipped',False) else {}))
             for t in list(self._all_tasks.values())
         ]
 
@@ -377,7 +377,7 @@ class xeHentaiRPCExtended(object):
             "bmp": "image/bmp",
             "webp": "image/webp"
         }
-        if guid not in self._all_tasks:
+        if guid not in self._all_tasks or getattr(self._all_tasks[guid],'skipped',False):
             return None, None, None
         t = self._all_tasks[guid]
         fid = int(fid)
@@ -394,7 +394,7 @@ class xeHentaiRPCExtended(object):
         return t.get_fpath(), f, mime
     
     def _get_archive_path(self, guid):
-        if guid not in self._all_tasks:
+        if guid not in self._all_tasks or getattr(self._all_tasks[guid],'skipped',False):
             return None
         t = self._all_tasks[guid]
         st = time.time()
@@ -408,6 +408,7 @@ class xeHentaiRPCExtended(object):
         if guid not in self._all_tasks:
             return ERR_TASK_NOT_FOUND, None
         t = self._all_tasks[guid]
+        if getattr(t,'skipped',False):return ERR_TASK_NOT_FOUND, None
         start = 1
         end = t.meta['total'] + 1
         if request_range:

@@ -31,13 +31,24 @@ def start(profile=None):
         finish_launcher(vars(opt),opt.finish_launcher,opt.run_exit_code)
         return
     preview=opt.preview_names or opt.preview_image_names or opt.replay_log or (opt.cleanup_existing and opt.dry_run)
-    if preview or (opt.compact_manifests and opt.dry_run):return _start(opt)
+    if preview or (opt.compact_manifests and opt.dry_run):return _dispatch(opt)
     from .run_history import operation
     name='manifest' if opt.compact_manifests else ('cleanup' if opt.cleanup_existing else ('check' if opt.check_only else ('rename' if opt.rename_existing else 'download')))
-    with operation(vars(opt),name):return _start(opt)
+    with operation(vars(opt),name):return _dispatch(opt)
+
+
+def _dispatch(opt):
+    try:
+        return _start(opt)
+    except (OSError,ValueError,RuntimeError) as exc:
+        from .gallery_roots import enabled
+        if not enabled(vars(opt)):raise
+        print('多目录任务停止：'+str(exc),file=sys.stderr)
+        sys.exit(1)
 
 
 def _start(opt):
+    from .gallery_roots import offline, writable_roots, enabled
     if getattr(opt,'replay_log',None):
         log=logger.Logger()
         try:log.replay_diagnostics(opt.replay_log)
@@ -48,7 +59,12 @@ def _start(opt):
     if opt.compact_manifests:
         from .manifest import compact_tree
         import json
-        try:rows=compact_tree(opt.dir,vars(opt),opt.dry_run,set(opt.gallery_id or []))
+        try:
+            if enabled(vars(opt)):
+                from .manifest import _compact_tree
+                with writable_roots(vars(opt),readonly=opt.dry_run,create=False):
+                    rows=offline(vars(opt),lambda root,opts:_compact_tree(root,opts,opt.dry_run,set(opt.gallery_id or [])))
+            else:rows=compact_tree(opt.dir,vars(opt),opt.dry_run,set(opt.gallery_id or []))
         except (KeyboardInterrupt,InterruptedError):sys.exit(130)
         except (OSError,ValueError,RuntimeError) as exc:
             print('Manifest maintenance stopped: '+str(exc),file=sys.stderr);sys.exit(1)
@@ -58,7 +74,6 @@ def _start(opt):
         from .gallery_cleanup import cleanup_existing
         from .run_history import report_root
         from .verification import write_report
-        from .integrity import output_lock
         from pathlib import Path
         import json
         log=logger.Logger()
@@ -66,13 +81,14 @@ def _start(opt):
             log.error('下载目录不存在，未创建目录：%s',opt.dir)
             sys.exit(1)
         if not opt.dry_run:log.set_logfile(opt.log_path)
-        from contextlib import nullcontext
         try:
-            with (nullcontext() if opt.dry_run else output_lock(Path(opt.dir))):
+            with writable_roots(vars(opt),readonly=opt.dry_run,create=False):
+                from .gallery_roots import Library
+                scopes = Library(vars(opt)).scopes() if enabled(vars(opt)) else [(opt.dir,vars(opt))]
                 if not opt.dry_run and not opt.legacy_cleanup_audit:
                     from .legacy_records import collect
-                    collect(opt.dir,vars(opt))
-                rows=cleanup_existing(opt.dir,vars(opt),log,set(opt.gallery_id or []),opt.dry_run)
+                    for root,opts in scopes:collect(root,opts)
+                rows=cleanup_existing(opt.dir,vars(opt),log,set(opt.gallery_id or []),opt.dry_run,scopes=scopes)
             if not opt.dry_run:write_report(opt.dir,rows,options=vars(opt))
             from .cleanup_log import totals
             totals(log,rows)
@@ -87,18 +103,16 @@ def _start(opt):
         sys.exit(0 if rows and all(row['status'] in ('passed','partial') for row in rows) else 1)
     if opt.preview_image_names or opt.rename_existing:
         from .image_names import preview_directory, migrate_directory
-        from .integrity import output_lock
-        from pathlib import Path
         import json
         if opt.preview_image_names:
-            print(json.dumps(preview_directory(opt.dir, vars(opt)), ensure_ascii=False, indent=2))
+            print(json.dumps(offline(vars(opt),preview_directory), ensure_ascii=False, indent=2))
             return
         log=logger.Logger()
         log.set_logfile(opt.log_path)
         log.set_console_details(opt.log_console_details)
         try:
-            with output_lock(Path(opt.dir)):
-                rows=migrate_directory(opt.dir,vars(opt),log)
+            with writable_roots(vars(opt)):
+                rows=offline(vars(opt),lambda root,opts:migrate_directory(root,opts,log))
         except (KeyboardInterrupt, InterruptedError):
             log.warning('本地重命名已取消；重新运行同一命令可恢复。')
             sys.exit(130)
@@ -106,19 +120,25 @@ def _start(opt):
         sys.exit(0 if rows and all(row['status']=='passed' for row in rows) else 1)
     if opt.preview_names:
         from .verification import preview_names
-        print(__import__('json').dumps(preview_names(opt.dir, vars(opt)), ensure_ascii=False, indent=2))
+        print(__import__('json').dumps(offline(vars(opt),preview_names), ensure_ascii=False, indent=2))
         return
     if opt.check_only:
         from .verification import check_directory
-        from .integrity import output_lock
-        from pathlib import Path
         log=logger.Logger()
         log.set_logfile(opt.log_path)
         try:
-            with output_lock(Path(opt.dir)):
+            timings = []
+            def check(root,opts):
                 from .legacy_records import collect
-                collect(opt.dir,vars(opt))
-                results = check_directory(opt.dir, vars(opt), log.info)
+                collect(root,opts)
+                if enabled(vars(opt)) and opts.get('run_directory'):
+                    opts['_multi_timings'] = timings
+                return check_directory(root,opts,log.info)
+            with writable_roots(vars(opt)):
+                results = offline(vars(opt),check)
+                if enabled(vars(opt)):
+                    from .verification import write_report
+                    write_report(opt.dir,results,options=vars(opt))
         except KeyboardInterrupt:
             print('Verification interrupted; completed results checkpointed for resume.', flush=True)
             sys.exit(130)
@@ -157,12 +177,38 @@ def check_update(l, cfg):
     return t
 
 def main(xeH, opt):
-    from .integrity import output_lock
-    from pathlib import Path
-    with output_lock(Path(opt.dir)):
-        from .legacy_records import collect
-        collect(opt.dir,vars(opt))
+    from .gallery_roots import writable_roots, enabled
+    if not enabled(vars(opt)):
+        from .integrity import output_lock
+        from pathlib import Path
+        with output_lock(Path(opt.dir)):
+            from .legacy_records import collect
+            collect(opt.dir,vars(opt))
+            return _main(xeH, opt)
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(writable_roots(vars(opt)))
+        except (OSError, ValueError, RuntimeError) as exc:
+            _storage_pause(xeH, opt, exc)
         return _main(xeH, opt)
+
+
+def _storage_pause(xeH, opt, exc):
+    reason = '多目录检查未完成，确认目录和访问权限后重新运行：' + str(exc)
+    xeH.logger.warning('[批次暂停] %s', reason)
+    xeH._pause_reason = reason
+    from .task import Task
+    for url in opt.urls or []:
+        task = Task(url, {}, xeH.logger)
+        xeH._all_tasks[task.guid] = task
+    for task in xeH._all_tasks.values():
+        if task.state != TASK_STATE_FINISHED:
+            task.state = TASK_STATE_PAUSED
+            task._pending_status = 'paused'
+            task._last_error = reason
+    _write_task_outcome(xeH,opt,False)
+    sys.exit(3)
 
 
 def _main(xeH, opt):
@@ -202,7 +248,8 @@ def _write_batch_result(xeH,opt,interrupted):
     outcomes=task_rows(xeH,vars(opt),interrupted)
     failed=[row['url'] for row in outcomes if row['status']=='failed']
     pending=[row['url'] for row in outcomes if row['status'] in ('paused','deferred','not-started','interrupted')]
-    atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed)-len(pending),failed=len(failed),
+    skipped=sum(row['status']=='skipped' for row in outcomes)
+    atomic_json(Path(target),dict(total=len(tasks),successful=len(tasks)-len(failed)-len(pending)-skipped,failed=len(failed),skipped=skipped,
         paused=bool(getattr(xeH,'_pause_reason','')),pending=len(pending),pending_urls=pending,
         failed_urls=failed,interrupted=interrupted,cancelled_by_user=getattr(xeH,'_user_cancelled',False),
         pool_creations=xeH._verification_runtime.created,outcomes=outcomes))
@@ -231,6 +278,11 @@ def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
             if getattr(task,'_pending_status',None):
                 row.update(status=task._pending_status,error=task._last_error)
         if rows:write_report(opt.dir,rows,merge=True,options=vars(opt))
+    skipped = [t for t in xeH._all_tasks.values() if getattr(t,'skipped',False)]
+    if skipped:
+        from .verification import write_report
+        write_report(opt.dir,[dict(gid=t.gid,url=t.url,status='skipped',reason='pending_delete')
+                               for t in skipped],merge=True,options=vars(opt))
     from .run_history import failed_path
     with failed_path(opt.dir,vars(opt)).open('w',encoding='utf-8') as stream:
         stream.write(''.join(t.url+'\n' for t in failed if not getattr(t,'_pending_status',None)
@@ -254,8 +306,20 @@ def _write_task_outcome(xeH,opt,interrupted,show_summary=True):
 def _run_tasks(xeH, opt):
     log = xeH.logger
     try:
-        if getattr(opt,'manifest_auto_compact',False):
-            from .manifest import automatic
+        from .gallery_roots import enabled
+        from .manifest import automatic
+        if enabled(vars(opt)):
+            from .legacy_records import collect
+            from .filesystem_progress import StageProgress
+            try:
+                with StageProgress(log, '识别多个画廊目录', interval=opt.verify_progress_interval_seconds):
+                    scopes = xeH.library().scopes()
+                for root,opts in scopes:
+                    collect(root,opts)
+                    if opt.manifest_auto_compact:automatic(root,opts,log)
+            except (OSError, ValueError) as exc:
+                _storage_pause(xeH,opt,exc)
+        elif getattr(opt,'manifest_auto_compact',False):
             automatic(opt.dir,vars(opt),log)
         if opt.urls:
             if getattr(opt,'batch_progress',False):log.stage('批次准备：检查链接并建立任务队列')
@@ -413,6 +477,8 @@ def build_parser(_def, language=i18n):
     option('-i', '--interactive', action = 'store_true', default = False)
     option('--daemon', action = 'store_true', default = _def['daemon'])
     option('urls', metavar = 'url', type = str, nargs = '*')
+    option('--finished-dir')
+    option('--pending-delete-dir')
     option('-d', '--dir', default = os.path.abspath(_def['dir']))
     from .quality_policy import MODES, POLICIES, LIMITS
     option('--download-quality', choices=MODES)
@@ -569,6 +635,11 @@ def parse_opt(profile=None):
         try:args.download_range=_parse_range(args.download_range)
         except argparse.ArgumentTypeError as exc:parser.error(str(exc))
     args.dir=os.path.abspath(args.dir)
+    for key in ('finished_dir','pending_delete_dir'):
+        value = getattr(args, key)
+        if value is not None:
+            if not value.strip():parser.error(key+' cannot be empty')
+            setattr(args, key, os.path.abspath(value))
     for action in parser._actions:
         if any(arg.split('=',1)[0] in action.option_strings for arg in sys.argv[1:]):origins[action.dest]='command-line'
     old_flag = origins.get('download_ori') == 'command-line'

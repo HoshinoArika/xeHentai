@@ -471,17 +471,18 @@ def retry_paths(root, meta, options, initial):
 
 
 
-def gallery_directories(root):
+def gallery_directories(root, options=None):
     """Skip private caches, test artifacts and symlinks while supporting grouping folders."""
+    from .gallery_roots import allowed
     root=Path(root)
     for base, dirs, files in os.walk(root,followlinks=False):
-        dirs[:]=[d for d in dirs if not d.startswith(('.','_','xeh-stage-')) and not (Path(base)/d).is_symlink()
+        dirs[:]=[d for d in dirs if allowed(Path(base)/d, options) and not d.startswith(('.','_','xeh-stage-')) and not (Path(base)/d).is_symlink()
                  and not getattr(Path(base)/d, 'is_junction', lambda: False)()]
         if Path(base)!=root:yield Path(base)
 
 
-def manifest_paths(root):
-    return [manifests.path(folder) for folder in gallery_directories(root) if manifests.exists(folder)]
+def manifest_paths(root, options=None):
+    return [manifests.path(folder) for folder in gallery_directories(root, options) if manifests.exists(folder)]
 
 
 def invalidate_index(root):

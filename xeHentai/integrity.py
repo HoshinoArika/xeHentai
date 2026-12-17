@@ -31,9 +31,9 @@ MANIFEST = manifests.NAME
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.tif', '.tiff'}
 
 @contextmanager
-def output_lock(folder):
+def output_lock(folder, *, create=True):
     """OS lock releases on interruption; no stale lock-file recovery needed."""
-    folder.mkdir(parents=True, exist_ok=True)
+    if create:folder.mkdir(parents=True, exist_ok=True)
     with (folder / '.xeh.lock').open('a+b') as handle:
         handle.seek(0, 2)
         if handle.tell() == 0:

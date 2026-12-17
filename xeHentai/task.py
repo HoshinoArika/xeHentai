@@ -26,6 +26,7 @@ class Task(object):
             _ = RE_INDEX.findall(url)
             if _:
                 self.gid, self.sethash = _[0]
+        self.skipped = False
         self.failcode = 0
         self.state = TASK_STATE_WAITING
         self.guid = str(uuid.uuid4())[:8]
@@ -46,7 +47,10 @@ class Task(object):
     def cleanup(self, before_delete=False):
         if hasattr(self, '_verifier') and (before_delete or self.state in (TASK_STATE_FINISHED, TASK_STATE_FAILED, TASK_STATE_PAUSED)):
             self._verifier.close()
-        if before_delete:
+        if before_delete and not self.skipped:
+            library = getattr(self, '_library', None)
+            if library and library.excludes(self.gid, refresh=True):
+                return
             if 'delete_task_files' in self.config and self.config['delete_task_files'] and \
                 'title' in self.meta: # maybe it's a error task and meta is empty
                 fpath = self.get_fpath()

@@ -20,7 +20,7 @@ REQUIRED = {'integrity.py', 'verification.py', 'check_engine.py', 'naming.py', '
             'partial.py', 'quality.py', 'quality_policy.py', 'quality_upgrade.py',
             'rpc.py', 'webui.py', 'const.py', 'util/__init__.py', 'util/logger.py',
             'i18n/__init__.py', 'i18n/en_us.py', 'i18n/zh_hans.py', 'i18n/zh_hant.py',
-            'batch_index.py', 'cleanup_complete.py', 'cleanup_log.py', 'cleanup_versions.py',
+            'batch_index.py', 'gallery_roots.py', 'cleanup_complete.py', 'cleanup_log.py', 'cleanup_versions.py',
             'file_ops.py', 'filesystem_progress.py', 'gallery_cleanup.py', 'gallery_migration.py',
             'image_names.py', 'legacy_records.py', 'local_adoption.py', 'original_commit.py',
             'outcomes.py', 'precheck.py', 'run_history.py'}

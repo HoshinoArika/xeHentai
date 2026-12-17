@@ -27,6 +27,8 @@ BOOL accepts True / False, yes / no or 1 / 0. Flags without a value stand alone.
 | `--config VALUE` | — | Select a trusted Python profile. |
 | `--show-config` | — | Print resolved settings and sources offline. Paths may be private. |
 | `-d, --dir VALUE` | `paths.dir` · `'.'` | Download root, also used by offline operations. |
+| `--finished-dir VALUE` | `paths.finished_dir` · `None` | Check and upgrade existing galleries in this finished library in place. |
+| `--pending-delete-dir VALUE` | `paths.pending_delete_dir` · `None` | Skip gallery IDs in this pending deletion folder. Never deletes files. |
 | `--urls-file VALUE` | `paths.urls_file` · `None` | Read one URL per UTF-8 line. Skip blanks and # comments. |
 | `--no-urls-file` | `paths.urls_file` · `None` | Ignore the URL file but keep positional URLs. |
 | `--cookie-file VALUE` | `paths.cookie_file` · `None` | Read a Cookie from a file to keep it out of command history. |

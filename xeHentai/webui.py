@@ -46,7 +46,7 @@ function row(task) {
   const title = document.createElement('strong');
   title.textContent = task.title || task.gid || task.guid;
   const progress = document.createElement('span');
-  progress.textContent = (states[task.state] || task.state) + ' · ' + task.finished + '/' + (task.total || '?');
+  progress.textContent = task.skipped ? t('Skipped (pending deletion)','待删除，已跳过') : (states[task.state] || task.state) + ' · ' + task.finished + '/' + (task.total || '?');
   article.append(title, progress);
   function action(name, method) {
     const button = document.createElement('button');

@@ -40,6 +40,13 @@ def inspect_local(gid, options, log, *, task=None, dry_run=False):
         return dict(result, status='off')
     root = Path(opts['dir']).resolve(strict=True)
     index = getattr(task, '_gallery_index', None)
+    library = getattr(task, '_library', None)
+    if library:
+        index, folder = library.select({'gid':gid},dict(opts,make_archive=False),by_id=True)
+        if not folder:
+            return dict(result, reason='没有唯一匹配的本地目录')
+        root = index.root
+        opts['dir'] = str(root)
     if not index or index.root != root or index.archives:
         index = GalleryIndex(root, options=dict(opts, make_archive=False),
                              cancelled=lambda: getattr(task, '_verification_cancel_requested', False))

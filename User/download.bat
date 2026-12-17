@@ -61,6 +61,7 @@ set "URL_COUNT=0"
 set "CURRENT_INDEX=0"
 set "FAILED_COUNT=0"
 set "PENDING_COUNT=0"
+set "SKIPPED_COUNT=0"
 set "STOP_BATCH="
 set "FATAL_ERROR=0"
 
@@ -368,7 +369,7 @@ REM ============================================================
 
 :SUMMARY
 
-set /a SUCCESS_COUNT=URL_COUNT-FAILED_COUNT-PENDING_COUNT
+set /a SUCCESS_COUNT=URL_COUNT-FAILED_COUNT-PENDING_COUNT-SKIPPED_COUNT
 
 echo.
 echo ============================================================
@@ -381,6 +382,7 @@ echo   %URL_COUNT%
 echo.
 
 if not "%PENDING_COUNT%"=="0" echo Pending: %PENDING_COUNT% ^(see pending_urls.txt^)
+if not "%SKIPPED_COUNT%"=="0" echo Skipped ^(pending deletion^): %SKIPPED_COUNT%
 echo Successful:
 echo   %SUCCESS_COUNT%
 echo.
@@ -563,6 +565,15 @@ REM ============================================================
 
 :DOWNLOAD_SUCCESS
 
+if /i "%HAS_PENDING_DIR%"=="True" if exist "%BATCH_RESULT_FILE%" (
+    "%PYTHON%" -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1],encoding='utf-8')).get('skipped') else 1)" "%BATCH_RESULT_FILE%"
+    if not errorlevel 1 (
+        set /a SKIPPED_COUNT+=1
+        echo [SKIPPED] Pending deletion
+        >>"%SCRIPT_LOG%" echo [SKIPPED] %THIS_URL%
+        exit /b
+    )
+)
 echo.
 echo ============================================================
 echo [DONE]
@@ -595,13 +606,14 @@ echo Running %URL_COUNT% URL(s) in one original xeH process; per-task progress f
 set "XEH_EXIT=%ERRORLEVEL%"
 set "FAILED_COUNT=%URL_COUNT%"
 if exist "%BATCH_RESULT_FILE%" (
-    "%PYTHON%" -c "import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); Path(sys.argv[2]).write_text(''.join(u+'\n' for u in d['failed_urls']),encoding='utf-8'); print(d['failed'],d.get('pending',0))" "%BATCH_RESULT_FILE%" "%FAILED_FILE%" >"%RUN_LOG%.counts"
+    "%PYTHON%" -c "import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); Path(sys.argv[2]).write_text(''.join(u+'\n' for u in d['failed_urls']),encoding='utf-8'); print(d['failed'],d.get('pending',0),d.get('skipped',0))" "%BATCH_RESULT_FILE%" "%FAILED_FILE%" >"%RUN_LOG%.counts"
     if errorlevel 1 (
         call :FATAL "Cannot read batch result; consult terminal and task log"
     ) else (
-        for /f "usebackq tokens=1,2" %%A in ("%RUN_LOG%.counts") do (
+        for /f "usebackq tokens=1,2,3" %%A in ("%RUN_LOG%.counts") do (
             set "FAILED_COUNT=%%A"
             set "PENDING_COUNT=%%B"
+            set "SKIPPED_COUNT=%%C"
         )
         if "%XEH_EXIT%"=="3" set "STOP_BATCH=3"
         if "%XEH_EXIT%"=="130" set "STOP_BATCH=130"

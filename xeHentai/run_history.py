@@ -172,7 +172,7 @@ def operation(options, name='download'):
 
 def report_root(root, options=None):
     target=(options or {}).get('run_directory')
-    return Path(target) if target else Path(root)
+    return Path(target) if target else Path((options or {}).get('_primary_dir',root))
 
 
 def failed_path(root, options=None):
@@ -201,6 +201,7 @@ def prepare_launcher(options, bridge):
     proxies=redact(options)['proxy']
     exported['PROXY']=proxies[0] if proxies else ''
     exported['RUN_DIR']=str(run.path)
+    exported['HAS_PENDING_DIR']=str(bool(options.get('pending_delete_dir')))
     exported.update({key:str(run.path/value) for key,value in FILES.items()})
     exported['NATIVE_LOG']=options['log_path']
     exported['CONFIG_LOG_MIRROR']=options.get('log_mirror') or ''
@@ -230,7 +231,7 @@ def finish_launcher(options, directory, code):
     summary.set_additional_files([str(path/'foreground.log'),str(path/'launcher.log'),frozen.get('log_path'),frozen.get('log_mirror')])
     try:
         rows=reports_for_run(path,code)
-        atomic_json(path/'outcome_summary.json',dict(rows=rows,problems=[row for row in rows if row.get('status') not in ('passed','partial')]))
+        atomic_json(path/'outcome_summary.json',dict(rows=rows,problems=[row for row in rows if row.get('status') not in ('passed','partial','skipped')]))
         stats = path/'network_summary.json'
         if frozen.get('network_statistics_enabled') and stats.is_file():
             from .site_gate import log_statistics

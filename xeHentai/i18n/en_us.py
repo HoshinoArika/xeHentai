@@ -46,6 +46,8 @@ CLI_HELP = {
         '--config': 'Select a trusted Python profile.',
         '--show-config': 'Print resolved settings and sources offline. Paths may be private.',
         '--dir': 'Download root, also used by offline operations.',
+        '--finished-dir': 'Check and upgrade existing galleries in this finished library in place.',
+        '--pending-delete-dir': 'Skip gallery IDs in this pending deletion folder. Never deletes files.',
         '--urls-file': 'Read one URL per UTF-8 line. Skip blanks and # comments.',
         '--no-urls-file': 'Ignore the URL file but keep positional URLs.',
         '--cookie-file': 'Read a Cookie from a file to keep it out of command history.',

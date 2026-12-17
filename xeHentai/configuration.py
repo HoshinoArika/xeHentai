@@ -27,7 +27,7 @@ ALIASES = {
  'launcher': {'batch_reuse':'batch_reuse'},
  'advanced': {'runtime_enabled':'runtime_enabled','sequential_galleries':'sequential_galleries','checkpoint_interval_seconds':'verify_checkpoint_interval_seconds','progress_interval_seconds':'verify_progress_interval_seconds'},
 }
-PATHS={'dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
+PATHS={'dir','finished_dir','pending_delete_dir','runtime_dir','urls_file','cookie_file','name_aliases_file','log_path','log_mirror','background_precheck_log'}
 SECRETS={'cookie','key','rpc_secret','password','username'}
 
 
@@ -136,6 +136,8 @@ def load(path=None, *, discover=True, launcher=False):
             provided['download_ori'] = provided['download_quality'] != 'standard'
         for key,value in provided.items():
             values[key]=value;origins[key]=str(source)
+            if key in ('finished_dir','pending_delete_dir') and value is not None and not str(value).strip():
+                raise ValueError(key+' cannot be empty; use None to disable')
             if key in PATHS and value is not None:values[key]=_expand(value,source.parent,program)
         selected=str(source)
     # Default runtime is anchored to the program, other original defaults keep their semantics.
@@ -147,6 +149,8 @@ def load(path=None, *, discover=True, launcher=False):
 
 
 def validate(values):
+    from .gallery_roots import validate_paths
+    validate_paths(values)
     if type(values['manifest_compression_level']) is not int or not 0<=values['manifest_compression_level']<=9:raise ValueError('manifest_compression_level must be 0..9')
     if type(values['manifest_max_decoded_mib']) is not int or not 1<=values['manifest_max_decoded_mib']<=1024:raise ValueError('manifest_max_decoded_mib must be 1..1024')
     limit = values.get('smb_dir_name_max_utf8_bytes')

@@ -55,6 +55,7 @@ class xeHentai(object):
         from .check_engine import VerificationRuntime
         self._verification_runtime=VerificationRuntime()
         self._prechecker=None
+        self._library = None
         self.load_session()
         self.rpc = None
 
@@ -71,6 +72,13 @@ class xeHentai(object):
         config_loader.validate(dict(self.cfg, **updates))
         changed_rate = any(self.cfg.get(k) != v and (k.startswith('quality_request_') or
                            k in ('quality_adaptive_rate','request_rate_limit_enabled')) for k,v in updates.items())
+        if any(k in updates and updates[k] != self.cfg.get(k) for k in ('dir','finished_dir','pending_delete_dir')):
+            from .gallery_roots import enabled
+            if self.rpc and (enabled(self.cfg) or enabled(updates)):
+                raise ValueError('多目录运行中不能切换根目录，请修改配置并重新启动')
+            if self._library and self._prechecker:
+                raise ValueError('后台预检查期间不能切换画廊根目录')
+            self._library = None
         self.cfg.update(updates)
         if changed_rate:
             self.site_gate.configure()
@@ -126,10 +134,35 @@ class xeHentai(object):
         worker._exit=lambda unused:self._exit >= XEH_STATE_FULL_EXIT
         return worker
 
+    def library(self):
+        from .gallery_roots import enabled, Library
+        if enabled(self.cfg) and self._library is None:
+            self._library = Library(self.cfg, self.logger, lambda: self._exit >= XEH_STATE_FULL_EXIT)
+        return self._library
+
+    def _route_task(self, task):
+        library = self.library()
+        if not library or not getattr(task, 'gid', None):
+            return False
+        task._library = library
+        try:
+            if library.excludes(task.gid):
+                task.skipped = True
+                task.state = TASK_STATE_FINISHED
+                task.logger.activity('待删除','[待删除 · 已跳过] 不检查、不下载、不删除 | URL: %s', task.url)
+                return True
+        except (OSError, ValueError) as exc:
+            task._last_error = '待删除目录无法确认，暂停处理：' + str(exc)
+            task._pending_status = 'paused'
+            task.state = TASK_STATE_PAUSED
+            task.logger.warning('%s | URL: %s', task._last_error, task.url)
+            return True
+        return False
+
     def add_task(self, url, **cfg_dict):
         url = url.strip()
         cfg = {k:v for k, v in self.cfg.items() if k in (
-            "dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
+            "dir", "finished_dir", "pending_delete_dir", "download_ori", "download_thread_cnt", "scan_thread_cnt",
             "manifest_compression_level", "manifest_max_decoded_mib",
             "run_directory", "launcher_joined", "runtime_enabled", "cleanup_temp_after_success", "original_backup_policy", "keep_check_cache_after_success",
             "verify_scheduler", "verify_background_share_percent", "verify_workload_aware", "verify_memory_pressure_guard",
@@ -145,11 +178,13 @@ class xeHentai(object):
         from .config import CONFIG
         cfg.update({k:self.cfg[k] for group in ('quality','request_control','cleanup') for k in CONFIG[group]})
         cfg.update({key:self.cfg[key] for key in CONFIG['network'] if key != 'proxy'})
+        from .gallery_roots import enabled
+        if (self.library() or enabled(cfg_dict)) and any(k in cfg_dict and cfg_dict[k] != self.cfg[k]
+                                  for k in ('dir','finished_dir','pending_delete_dir')):
+            raise ValueError('多目录模式下不能为单个任务改写根目录')
         cfg.update(cfg_dict)
         if 'download_ori' in cfg_dict and 'download_quality' not in cfg_dict:
             cfg['download_quality']='prefer-original' if cfg['download_ori'] else 'standard'
-        if cfg['download_ori'] and not self.has_login:
-            self.logger.warning(i18n.XEH_DOWNLOAD_ORI_NEED_LOGIN)
         t = Task(url, cfg, self.logger)
         t.logger=self.logger.bind_task(t)
         t._verification_runtime=self._verification_runtime
@@ -162,9 +197,13 @@ class xeHentai(object):
         self._all_tasks[t.guid] = t
         if not re.match(r"^%s/[^/]+/\d+/[^/]+/*#*$" % RESTR_SITE, url):
             t.set_fail(ERR_URL_NOT_RECOGNIZED)
+        elif self._route_task(t):
+            return 0, t.guid
         elif not self.has_login and re.match(r"^https*://exhentai\.org", url):
             t.set_fail(ERR_CANT_DOWNLOAD_EXH)
         else:
+            if cfg['download_ori'] and not self.has_login:
+                self.logger.warning(i18n.XEH_DOWNLOAD_ORI_NEED_LOGIN)
             self.tasks.put(t.guid)
             return 0, t.guid
         t.log_error()
@@ -196,11 +235,17 @@ class xeHentai(object):
         t = self._all_tasks[guid]
         if TASK_STATE_PAUSED< t.state < TASK_STATE_FINISHED:
             return ERR_TASK_CANNOT_RESUME, None
+        if getattr(t, 'skipped', False):
+            return ERR_TASK_CANNOT_RESUME, None
         if hasattr(t, '_verifier'):
             t._verifier.close()
             del t._verifier
         if t.state in (TASK_STATE_PAUSED, TASK_STATE_FAILED):
             t.reset_pending_images()
+            if getattr(t,'_library',None):
+                for key in ('_pending_status','_verified_path','_gallery_index'):
+                    if hasattr(t,key):delattr(t,key)
+                t.config['dir'] = self.cfg['dir']
         t.state = max(t.state, TASK_STATE_WAITING)
 
         self.tasks.put(guid)
@@ -209,6 +254,9 @@ class xeHentai(object):
     def _do_task(self, task_guid):
         task = self._all_tasks[task_guid]
         task._verification_runtime=self._verification_runtime
+        if getattr(task, 'skipped', False):return
+        if getattr(task, '_library', None):
+            task._library.bind(task)
         task._site_gate=self.site_gate
         from .quality import active, Pipeline
         if active(task.config):
@@ -489,9 +537,10 @@ class xeHentai(object):
                         try:
                             self._prechecker.note_foreground(self._all_tasks.get(self.last_task_guid))
                         except Exception as exc:
-                            self._prechecker.index.built=False
+                            if self._library:self._library.invalidate()
+                            else:self._prechecker.index.built=False
                             self.logger.warning('本地目录索引更新失败，将重新识别：%s',exc)
-                        if Path(task.config['dir']).resolve()==self._prechecker.index.root:
+                        if self._library or Path(task.config['dir']).resolve()==self._prechecker.index.root:
                             task._gallery_index=self._prechecker.index
                             task._background_manager=self._prechecker
                     task._last_log_phase=None
@@ -509,6 +558,9 @@ class xeHentai(object):
                     cnt = 0
                     from .verification import progress_rows
                     try:
+                        if self._route_task(task):
+                            progress_rows([task], 'skipped' if task.skipped else 'paused', self.cfg)
+                            continue
                         progress_rows([task],'running',self.cfg)
                         if repair:
                             repair.resume_batch()
@@ -639,7 +691,7 @@ class xeHentai(object):
             try:
                 f.write(json.dumps({
                     'tasks':{} if not self.cfg['save_tasks'] else
-                        {k: v.to_dict() for k,v in self._all_tasks.items()},
+                        {k: v.to_dict() for k,v in self._all_tasks.items() if not getattr(v,"skipped",False)},
                     'cookies':self.cookies}))
             except Exception as ex:
                 self.logger.warning(i18n.SESSION_WRITE_EXCEPTION % traceback.format_exc())
@@ -659,6 +711,15 @@ class xeHentai(object):
                     for _ in j['tasks'].values():
                         _t = Task("", {}, self.logger).from_dict(_)
                         _t.logger=self.logger.bind_task(_t)
+                        from .gallery_roots import enabled
+                        reroute = enabled(self.cfg) or enabled(_t.config)
+                        if reroute:
+                            _t.config.pop('_primary_dir', None)
+                            for key in ('dir', 'finished_dir', 'pending_delete_dir'):
+                                _t.config[key] = self.cfg[key]
+                            if self._route_task(_t):
+                                self._all_tasks[_t.guid] = _t
+                                continue
                         from .config import CONFIG
                         _t.config.update({k:self.cfg[k] for group in ('quality','request_control','cleanup') for k in CONFIG[group]})
                         for key in CONFIG['network']:
@@ -670,12 +731,12 @@ class xeHentai(object):
                         legacy_keys = (not _t.config.get('download_ori') and
                                        any(len(key) == 10 for key in _t.reload_map))
                         if (TASK_STATE_PAUSED <= _t.state < TASK_STATE_FINISHED and
-                                (_t.config.get('verify_images', True) or legacy_keys or
+                                (reroute or _t.config.get('verify_images', True) or legacy_keys or
                                  _t.state in (TASK_STATE_PAUSED, TASK_STATE_WAITING))):
                             if _t.state != TASK_STATE_PAUSED:
                                 _t.state = TASK_STATE_WAITING
                             _t.reset_pending_images()
-                        elif 'filelist' in _t.meta:
+                        elif not reroute and 'filelist' in _t.meta:
                             _t.scan_downloaded()
                                 #_t.meta['has_ori'] and task.config['download_ori'])
                         # since we don't block on scan_img state, an unempty page_q

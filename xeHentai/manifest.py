@@ -313,7 +313,7 @@ def compact_tree(root,options=None,dry_run=False,ids=None):
 def _compact_tree(root,options,dry_run,ids,folders=None,skip_current=False,progress=None):
     from .naming import gallery_directories
     rows=[]
-    folders=[root]+list(gallery_directories(root)) if folders is None else folders
+    folders=[root]+list(gallery_directories(root,options)) if folders is None else folders
     for number,folder in enumerate(folders):
         if progress:progress.update('读取/精简清单',number,len(folders))
         try:
@@ -346,12 +346,14 @@ AUTO_MARKER='manifest-auto.json'
 
 def _automatic_folders(root,options):
     """Enumerate manifest names, excluding private payloads and runtime history."""
+    from .gallery_roots import allowed
+    from .batch_index import linked
     folders=[];errors=[]
     runtime=options.get('runtime_dir')
     excluded=os.path.normcase(os.path.abspath(runtime)) if runtime else None
     def error(exc):errors.append(dict(status='failed',path=str(exc.filename or root),error=str(exc)))
     for base,dirs,files in os.walk(root,followlinks=False,onerror=error):
-        dirs[:]=[name for name in dirs if not name.startswith(('.', '_', 'xeh-stage-')) and not (Path(base)/name).is_symlink() and os.path.normcase(os.path.abspath(Path(base)/name))!=excluded]
+        dirs[:]=[name for name in dirs if not name.startswith(('.', '_', 'xeh-stage-')) and allowed(Path(base)/name,options) and not linked(Path(base)/name) and os.path.normcase(os.path.abspath(Path(base)/name))!=excluded]
         if any(name in files for name in NAMES):folders.append(Path(base))
     return folders,errors
 
@@ -370,7 +372,7 @@ def automatic(root,options,log):
         if _owned(directory,directory.parent):
             work=directory/'work'
             if work.is_symlink() or (hasattr(work,'is_junction') and work.is_junction()):raise ValueError('linked automatic manifest work directory')
-            marker=work/AUTO_MARKER
+            marker=work/('manifest-finished.json' if options.get('finished_dir') and root==Path(options['finished_dir']) else AUTO_MARKER)
             if marker.is_symlink():marker=None
             try:
                 previous=json.loads(marker.read_text(encoding='utf-8'))

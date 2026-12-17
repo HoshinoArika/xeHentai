@@ -32,8 +32,10 @@ def folder_for(task):
         started=time.perf_counter()
         from .naming import gallery_path
         meta = dict(task.meta, gid=str(task.gid), url=task.url)
+        library = getattr(task, '_library', None)
+        path = library.bind(task, meta) if library else None
         root = Path(task.config['dir']).resolve()
-        task._verified_path = str(find_gallery(root, meta, task.config, index=getattr(task,'_gallery_index',None)))
+        task._verified_path = str(path or find_gallery(root, meta, task.config, index=getattr(task,'_gallery_index',None)))
         if not Path(task._verified_path).resolve().is_relative_to(root):raise ValueError('gallery escaped download root')
         if getattr(task,'_background_manager',None):task._background_manager.reserve_folder(task._verified_path,task)
         try:
@@ -61,7 +63,14 @@ def ensure_gallery_folder(task):
     if getattr(task, '_verification_cancel_requested', False):
         raise InterruptedError('gallery creation cancelled')
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        library = getattr(task, '_library', None)
+        if library and library.finished == Path(task.config['dir']):
+            library.require(library.finished)
+            if not folder.is_dir() and not (task.config.get('make_archive') and Path(str(folder)+'.zip').is_file()):
+                raise FileNotFoundError('已看完画廊已移走，不重新创建')
+            folder.mkdir(exist_ok=True)
+        else:
+            folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         if (not _name_error(exc) or not decision or decision.get('reused')
                 or getattr(task, '_verifier', None) or getattr(task, '_verification', None)):
@@ -72,6 +81,8 @@ def ensure_gallery_folder(task):
         for candidate, new_decision in retry_paths(root,meta,task.config,folder):
             if getattr(task, '_verification_cancel_requested', False):
                 raise InterruptedError('gallery creation cancelled')
+            from .gallery_roots import check_target
+            check_target(candidate, task.config)
             resolved = candidate.resolve()
             if not resolved.is_relative_to(root) or resolved==root:
                 raise ValueError('fallback escaped download root')
@@ -531,7 +542,9 @@ def progress_rows(tasks, status, options):
                  total=task.meta.get('total',data.get('total')), valid=getattr(task,'_last_verified_count',None),
                  images_complete=bool(getattr(task,'_current_images_complete',False)),
                  phase=getattr(task,'_last_log_phase',None),quality=quality)
-        if status in ('failed','paused','interrupted'):
+        if getattr(task,'skipped',False):
+            row.update(status='skipped', reason='pending_delete')
+        elif status in ('failed','paused','interrupted'):
             row['error']=getattr(task,'_last_error','任务中断，重新运行可恢复')
         from .unavailable import add_to_row
         add_to_row(task, row)
@@ -552,7 +565,7 @@ def write_report(root, results, merge=False, options=None):
             try:
                 previous = json.loads((root / 'check_report.json').read_text(encoding='utf-8'))
                 if not isinstance(previous, list): previous = []
-                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped','interrupted','pending','running','paused','deferred','not-started')]
+                previous = [row for row in previous if isinstance(row, dict) and row.get('status') in ('passed','failed','warning','partial','unmapped','interrupted','pending','running','paused','deferred','not-started','skipped')]
             except (OSError, ValueError): previous = []
             keys = {str(row.get('gid') or row.get('url') or row.get('path')) for row in results}
             results = [row for row in previous if str(row.get('gid') or row.get('url') or row.get('path')) not in keys] + results
@@ -633,7 +646,7 @@ def check_directory(root, options=None, progress=None):
     with VerificationSession(options, root / '.xeh-check-cache.json', progress, resume=True) as session:
         manifests = []
         from .naming import manifest_paths, gallery_directories
-        for path in manifest_paths(root):
+        for path in manifest_paths(root, options):
             mapped.add(path.parent)
             try:
                 data = manifest_store.load(path,options)
@@ -676,7 +689,7 @@ def check_directory(root, options=None, progress=None):
                     errors=errors, source_errors=source_errors,
                     status='failed' if errors else ('warning' if source_errors else 'passed')))
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
-        for folder in gallery_directories(root):
+        for folder in gallery_directories(root, options):
             if folder in mapped: continue
             files = [p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.is_file()]
             if not files: continue
@@ -686,8 +699,10 @@ def check_directory(root, options=None, progress=None):
                 try: session.inspect(file)
                 except Exception as exc: errors[file.name] = str(exc)
             results.append(dict(path=str(folder), status='failed' if errors else 'unmapped', checked=len(files), errors=errors))
-        archive_paths = (p for folder in [root]+list(gallery_directories(root)) for p in folder.glob('*.zip')) if (options or {}).get('make_archive',True) else ()
+        archive_paths = (p for folder in [root]+list(gallery_directories(root, options)) for p in folder.glob('*.zip')) if (options or {}).get('make_archive',True) else ()
+        from .gallery_roots import allowed
         for path in archive_paths:
+            if not allowed(path, options):continue
             try: results.append(_zip_result(path, session))
             except Exception as exc: results.append(dict(path=str(path), status='failed', error=str(exc)))
         summary = session.summary()
@@ -711,7 +726,16 @@ def check_directory(root, options=None, progress=None):
                 atomic_json(path,data)
     write_report(root, results, options=options)
     from .run_history import report_root
-    atomic_json(report_root(root,options) / 'check_timing.json', summary)
+    timing = report_root(root,options) / 'check_timing.json'
+    if (options or {}).get('_multi_timings') is not None:
+        values = options['_multi_timings']
+        values.append(summary)
+        combined = dict(summary, roots=values)
+        for name in ('checked','resumed','quick_reused','frames_checked','bytes_read','errors',
+                     'elapsed_seconds','active_seconds','worker_cpu_seconds','content_check_seconds'):
+            combined[name] = sum(item.get(name,0) for item in values)
+        atomic_json(timing, combined)
+    else:atomic_json(timing, summary)
     if progress:
         progress('Verification complete: %d checks, %d resumed, %d quick reuse; %.2fs wall; %.2fs cumulative worker CPU' %
                  (summary['checked'], summary['resumed'], summary['quick_reused'], summary['elapsed_seconds'], summary['worker_cpu_seconds']))
@@ -723,7 +747,7 @@ def preview_names(root, options=None):
     from .naming import manifest_paths, gallery_path
     root = Path(root).resolve()
     rows = []
-    for path in manifest_paths(root):
+    for path in manifest_paths(root, options):
         try:
             data = manifest_store.load(path,options)
             saved = data.get('metadata') or {}

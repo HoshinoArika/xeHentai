@@ -145,7 +145,8 @@ class Prechecker:
         self.log.set_logfile(target)
         self.log.set_console_details(True)
         self.log.info('后台预检查开始；仅元数据/本地读取；前台日志不写入此文件。')
-        self.index=GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set,engine.cfg)
+        self.library = getattr(engine, '_library', None)
+        self.index = self.library or GalleryIndex(engine.cfg['dir'],self.log,self.stop.is_set,engine.cfg)
         self.stats=dict(scheduled=0,checked=0,missing_directory=0,unavailable=0,temporary=0,taken=0,metadata_reused=0)
         self.threads=[Thread(target=self._metadata_loop,name='xeh-precheck-metadata-%d'%n)
                       for n in range(min(self.options['background_metadata_workers'],self.web_window))]
@@ -155,6 +156,9 @@ class Prechecker:
             self.threads.append(Thread(target=self._hint_loop,name='xeh-precheck-index'))
         self.threads.append(Thread(target=self._quality_loop,name='xeh-precheck-quality'))
         for thread in self.threads:thread.start()
+
+    def _contains(self, folder):
+        return self.library.contains(folder) if self.library else folder.resolve().is_relative_to(self.index.root)
 
     def _auth(self):return fingerprint(dict(headers=dict(self.engine.headers),has_login=self.engine.has_login))
 
@@ -168,6 +172,13 @@ class Prechecker:
         try:position=tasks.index(current)
         except ValueError:return
         candidates=[task for task in tasks[position+1:] if task.state==TASK_STATE_WAITING]
+        if self.library:
+            window = candidates[:max(self.options['background_directory_lookahead'],self.lookahead)]
+            try:
+                eligible = set(self.library.eligible(t.gid for t in window))
+            except (OSError,ValueError):
+                return  # foreground will report or pause, never guess
+            candidates = [t for t in window if t.gid in eligible]
         with self.lock:
             if self.options['background_independent_local_check']:
                 self.hint_window=[str(t.gid) for t in candidates[:self.options['background_directory_lookahead']]
@@ -241,7 +252,7 @@ class Prechecker:
                     hints[gid]=previous
                     continue
                 try:
-                    if folder.is_symlink() or not folder.resolve().is_relative_to(self.index.root):continue
+                    if folder.is_symlink() or not self._contains(folder):continue
                     if any((folder/name).exists() for name in (manifests.MIGRATION,manifests.STATE,
                             image_names.JOURNAL,'.xeh-original-commit.json','.xeh-quality-commit.json')):continue
                     data=manifests.load(folder,self.engine.cfg)
@@ -286,6 +297,8 @@ class Prechecker:
         task=Task(job.url,job.config,self.log)
         log=self.log.bind_task(task)
         try:
+            if self.library and self.library.excludes(task.gid):
+                job.result['status']='deferred';return
             existing=self.engine._all_tasks.get(job.guid)
             if existing is None or existing.state!=TASK_STATE_WAITING and not job.promoted:
                 job.result['status']='deferred';return
@@ -439,6 +452,7 @@ class Prechecker:
             task=Task(job.resolved_url or job.url,job.config,self.log)
             log=self.log.bind_task(task)
             try:
+                if self.library and self.library.excludes(task.gid):continue
                 if job.promoted or not self._claim_local(job,task.gid):continue
                 with self.lock:
                     if self.foreground_folder==job.folder and self.foreground_guid!=job.guid:continue
@@ -609,9 +623,11 @@ class Prechecker:
             return
         folder=job.folder
         try:
-            if (folder.is_symlink() or not folder.resolve().is_relative_to(self.index.root)
+            if (folder.is_symlink() or not self._contains(folder)
                     or any((folder/name).exists() for name in (image_names.JOURNAL, manifests.STATE,
                         manifests.MIGRATION,'.xeh-original-commit.json','.xeh-quality-commit.json'))):
+                return
+            if self.library and self.library.excludes(getattr(self.engine._all_tasks.get(job.guid),'gid','')):
                 return
             raw=manifests.path(folder).read_bytes()
             if hashlib.sha256(raw).hexdigest()!=job.result['manifest']:

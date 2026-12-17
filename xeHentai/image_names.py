@@ -372,14 +372,14 @@ def _migrate(folder, data, good, options, session, log):
     return summary
 
 
-def _manifests(root):
+def _manifests(root, options):
     root = Path(root)
-    return ([manifests.path(root)] if manifests.exists(root) else []) + naming.manifest_paths(root)
+    return ([manifests.path(root)] if manifests.exists(root) else []) + naming.manifest_paths(root, options)
 
 
-def _unmapped_directories(root):
+def _unmapped_directories(root, options):
     from .integrity import EXTENSIONS
-    for folder in [Path(root)] + list(naming.gallery_directories(root)):
+    for folder in [Path(root)] + list(naming.gallery_directories(root, options)):
         if manifests.exists(folder):continue
         if any(p.is_file() and p.suffix.lower() in EXTENSIONS for p in folder.iterdir()):
             yield dict(path=str(folder),status='unmapped',error='没有清单或可信页码映射；离线模式不猜测作品 ID、总页数和顺序，跳过。')
@@ -387,7 +387,7 @@ def _unmapped_directories(root):
 
 def preview_directory(root, options=None):
     rows = []
-    for path in _manifests(root):
+    for path in _manifests(root, options):
         try:
             data = manifests.load(path,options)
             if (path.parent/JOURNAL).exists():
@@ -396,7 +396,7 @@ def preview_directory(root, options=None):
                              files=plan(path.parent, data, data['pages'], options)))
         except Exception as exc:
             rows.append(dict(path=str(path.parent), error=str(exc)))
-    rows.extend(_unmapped_directories(root))
+    rows.extend(_unmapped_directories(root, options))
     return rows
 
 
@@ -406,7 +406,7 @@ def migrate_directory(root, options, log):
     if not options.get('check_image_names', False):
         raise ValueError('existing filename inspection is disabled')
     rows = []
-    for path in _manifests(root):
+    for path in _manifests(root, options):
         _data = None
         try:
             _data = manifests.load(path,options)
@@ -424,5 +424,5 @@ def migrate_directory(root, options, log):
         except Exception as exc:
             log.error('本地图片重命名失败：%s | %s',path.parent,exc)
             rows.append(dict(path=str(path.parent),status='failed',error=str(exc)))
-    rows.extend(_unmapped_directories(root))
+    rows.extend(_unmapped_directories(root, options))
     return rows

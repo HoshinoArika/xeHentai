@@ -16,6 +16,10 @@ def task_rows(engine,options,interrupted=False):
         verification=getattr(task,'_verification',{})
         row=dict(by_id.get(str(getattr(task,'gid','')),{}))
         row.update(gid=str(getattr(task,'gid','')),url=task.url,input_url=getattr(task,'input_url',None) or task.url,title=getattr(task,'_display_title',getattr(task,'meta',{}).get('title','')))
+        if getattr(task, 'skipped', False):
+            rows.append(dict(gid=row['gid'],url=task.url,input_url=row['input_url'],
+                             status='skipped',reason='pending_delete'))
+            continue
         if task.state!=TASK_STATE_FINISHED:
             row['status']='failed' if task.state==TASK_STATE_FAILED or not interrupted else ('interrupted' if getattr(task,'meta',{}) else 'not-started')
             row['error']=getattr(task,'_last_error','用户取消，重新运行原脚本可恢复' if interrupted else '任务未完成；请查看本轮任务日志')
@@ -60,8 +64,9 @@ def print_summary(log,rows):
         totals=Counter(r.get('status') for r in rows)
         log.info('本轮共 %d 个画廊 · 通过 %d · 部分范围 %d · 警告 %d · 失败 %d · 暂停或未完成 %d',
                  len(rows),totals['passed'],totals['partial'],totals['warning'],totals['failed'],
-                 sum(n for k,n in totals.items() if k not in ('passed','partial','warning','failed')))
-    problems=[row for row in rows if row.get('status') not in ('passed','partial')]
+                 sum(n for k,n in totals.items() if k not in ('passed','partial','warning','failed','skipped')))
+        if totals['skipped']:log.info('待删除目录跳过 %d 个画廊，未检查或下载。',totals['skipped'])
+    problems=[row for row in rows if row.get('status') not in ('passed','partial','skipped')]
     log.info('════════════ 本轮需要处理的链接：%d ════════════',len(problems))
     deferred = [r for r in problems if r.get('status')=='deferred']
     if deferred:
@@ -115,7 +120,7 @@ def reports_for_run(path,code):
         try:urls=[url.strip() for url in (path/'failed_urls.txt').read_text(encoding='utf-8-sig').splitlines() if url.strip()]
         except OSError:urls=[]
         rows=[dict(status='failed',url=url,error='未生成有效任务结果；请查看本轮启动/任务日志') for url in urls]
-    if not rows or (code and all(row.get('status') in ('passed','partial') for row in rows)):
+    if not rows or (code and all(row.get('status') in ('passed','partial','skipped') for row in rows)):
         rows.append(dict(status='failed' if code else 'warning',url='',error='批次结果缺失或退出异常，不能据此确认全部成功；请查看本轮日志'))
     for row in rows:
         if row.get('phase')=='not-started':row['status']='not-started'
