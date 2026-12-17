@@ -14,7 +14,16 @@ LIMIT = 32 * 1024 * 1024
 POINTER = '.xeh-update.json'
 REQUIRED = {'integrity.py', 'verification.py', 'check_engine.py', 'naming.py', 'manifest.py',
             'verify_scheduler.py', 'unavailable.py', 'version.py', 'bootstrap.py', 'cli.py',
-            'configuration.py', 'core.py', 'config.py', '__init__.py', 'updater/archive.py'}
+            'configuration.py', 'core.py', 'config.py', '__init__.py', 'updater/archive.py',
+            'updater/__init__.py', 'updater/github.py', 'updater/updater.py',
+            'worker.py', 'site_gate.py', 'errors.py', 'filters.py', 'proxy.py', 'task.py',
+            'partial.py', 'quality.py', 'quality_policy.py', 'quality_upgrade.py',
+            'rpc.py', 'webui.py', 'const.py', 'util/__init__.py', 'util/logger.py',
+            'i18n/__init__.py', 'i18n/en_us.py', 'i18n/zh_hans.py', 'i18n/zh_hant.py',
+            'batch_index.py', 'cleanup_complete.py', 'cleanup_log.py', 'cleanup_versions.py',
+            'file_ops.py', 'filesystem_progress.py', 'gallery_cleanup.py', 'gallery_migration.py',
+            'image_names.py', 'legacy_records.py', 'local_adoption.py', 'original_commit.py',
+            'outcomes.py', 'precheck.py', 'run_history.py'}
 
 
 def standalone(root=ROOT):

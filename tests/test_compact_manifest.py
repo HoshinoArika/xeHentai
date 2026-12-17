@@ -244,20 +244,26 @@ if __name__=='__main__':runpy.run_path(ENTRY,run_name='__main__')
             self.assertEqual(before,{p.name:p.read_bytes() for p in folder.iterdir()})
 
     def test_update_assembly_and_original_loader_require_manifest_codec(self):
-        import importlib.util
+        from hashlib import sha256
         from types import SimpleNamespace
-        from xeHentai.updater import updater
+        from xeHentai.updater.archive import REQUIRED, stage, pending, POINTER
         with tempfile.TemporaryDirectory() as value:
-            root=Path(value);old=root/'old.zip'
-            with zipfile.ZipFile(old,'w') as archive:
-                for name in ('integrity.py','verification.py','check_engine.py','naming.py'):archive.writestr('old/xeHentai/'+name,'# old extension')
-            with zipfile.ZipFile(old) as archive,patch.object(updater,'SRC_UPDATE_FILE',str(root/'update.zip')):
-                with self.assertRaisesRegex(ValueError,'verification extensions'):updater.make_src_update_file(archive,'old/xeHentai',SimpleNamespace(update_id='test'))
-            spec=importlib.util.spec_from_file_location('manifest_update_loader',REPO/'xeH.py');loader=importlib.util.module_from_spec(spec);spec.loader.exec_module(loader)
-            staged=root/'staged.zip'
-            with zipfile.ZipFile(staged,'w') as archive:
-                for name in ('integrity.py','verification.py','check_engine.py'):archive.writestr('xeHentai/'+name,'# old extension')
-                archive.writestr('info.json',json.dumps({'v':loader.const.SRC_UPDATE_VERSION,'update_id':'test'}))
-            before=list(sys.path);stderr=io.StringIO()
-            with patch.object(loader,'SRC_UPDATE_FILE',str(staged)),patch('sys.stderr',stderr):loader.load_update()
-            self.assertIn('incompatible',stderr.getvalue());self.assertEqual(sys.path,before);self.assertTrue(staged.exists())
+            root = Path(value)
+            staged = root/'incomplete.zip'
+            with zipfile.ZipFile(staged, 'w') as archive:
+                for name in REQUIRED - {'manifest.py'}:
+                    archive.writestr('xeHentai/'+name, '# incomplete extension')
+            data = staged.read_bytes()
+            digest = sha256(data).hexdigest()
+            info = SimpleNamespace(update_id='999.0.0', sha256=digest)
+            with self.assertRaisesRegex(ValueError, 'verification extensions'):
+                stage(data, info, root)
+            self.assertFalse((root/POINTER).exists())
+            cached = root/('.xeh-update-'+digest+'.zip')
+            cached.write_bytes(data)
+            (root/POINTER).write_text(json.dumps(dict(version=info.update_id,sha256=digest)))
+            before = list(sys.path)
+            with self.assertRaisesRegex(ValueError, 'verification extensions'):
+                pending(False,root)
+            self.assertEqual(sys.path,before)
+            self.assertEqual(cached.read_bytes(),data)

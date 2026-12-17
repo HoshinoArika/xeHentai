@@ -1,10 +1,10 @@
 """Only trust versioned GitHub Release assets published by this fork."""
 import re
-from . import Updater, UpdateInfo
+from . import UpdateInfo
 from ..version import RELEASES, REPOSITORY, __version__, key
 
 
-class GithubUpdater(Updater):
+class GithubUpdater:
     def __init__(self, session):
         self.session = session
 
@@ -37,6 +37,3 @@ class GithubUpdater(Updater):
                     result.sha256 = digest[7:]
                     break
         return result
-
-    def get_src_path_in_archive(self, info):
-        return 'xeHentai'

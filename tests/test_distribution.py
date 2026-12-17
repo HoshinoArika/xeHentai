@@ -22,7 +22,7 @@ class DistributionTests(unittest.TestCase):
     def test_privacy(self):
         for name in ('User/new.txt', 'runtime/report', 'config.py', 'keys.pem', 'User/cookie.txt'):
             self.assertTrue(list(issues(name, b'')))
-        for value in ['ipb_pass_hash='+'a'*32, 'https://exhentai.org/g/'+'12345/'+'f'*10,
+        for value in ['https://exhentai.org/'+'fullimg.php?gid=123&page=1&key='+'f'*10, 'ipb_pass_hash='+'a'*32, 'https://exhentai.org/g/'+'12345/'+'f'*10,
                       'http://'+ 'user'+':password'+'@host', chr(92)*2+'private-host'+chr(92)+'data']:
             self.assertTrue(list(issues('README.md', value.encode())))
         self.assertFalse(list(issues('xeHentai/config.py', b'CONFIG={}')))
@@ -42,6 +42,9 @@ class DistributionTests(unittest.TestCase):
             data = buf.getvalue()
             info = SimpleNamespace(update_id='999.1.0', sha256=hashlib.sha256(data).hexdigest())
             stage(data, info, folder)
+            # Obsolete, unverified packages cannot shadow either launch mode.
+            with zipfile.ZipFile(folder/'src.zip', 'w') as legacy:
+                legacy.writestr('xeHentai/__init__.py', "raise RuntimeError('obsolete archive')")
             previous = (folder/POINTER).read_bytes()
             with self.assertRaises(ValueError):
                 stage(b'corrupt', info, folder)
@@ -79,3 +82,23 @@ class DistributionTests(unittest.TestCase):
         with zipfile.ZipFile(buf) as z:
             with self.assertRaisesRegex(ValueError, 'mismatch'):
                 validate(z,'xeHentai','3.0.1')
+
+    def test_missing_runtime_module_does_not_replace_good_pointer(self):
+        from xeHentai.updater.archive import REQUIRED
+        def package(missing):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out,'w') as z:
+                for name in REQUIRED - {missing}:
+                    z.writestr('xeHentai/'+name, "__version__='999.1.0'" if name=='version.py' else '')
+            data = out.getvalue()
+            return data, SimpleNamespace(update_id='999.1.0',sha256=hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage(*package(None), root)
+            path = pending(False,root)
+            for missing in ('webui.py','rpc.py','worker.py','quality.py','partial.py',
+                            'site_gate.py','updater/updater.py'):
+                with self.subTest(missing=missing):
+                    with self.assertRaises(ValueError):
+                        stage(*package(missing), root)
+                    self.assertEqual(pending(False,root),path)

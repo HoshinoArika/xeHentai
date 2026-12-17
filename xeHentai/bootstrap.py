@@ -1,16 +1,10 @@
 """Shared process bootstrap for the two scripts and the installed console command."""
 import importlib
 from multiprocessing import freeze_support
-from pathlib import Path
 import sys
 
 from .version import ROOT
 from .updater.archive import POINTER, pending, standalone
-
-
-def legacy_warning(path):
-    if Path(path).is_file():
-        print('Ignoring incompatible legacy src.zip; use a verified fork release.', file=sys.stderr)
 
 
 def activate(path, profile):
@@ -42,7 +36,6 @@ def activate(path, profile):
 
 def main():
     freeze_support()
-    legacy_warning(ROOT/'src.zip')
     from . import cli
     if not standalone() or not (ROOT/POINTER).is_file():
         return cli.start()

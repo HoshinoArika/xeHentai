@@ -12,6 +12,7 @@ BLOCKED = {'cookie.txt','urls.txt','url.txt','h.json','site-wait.json','run.json
            'failed_urls.txt','pending_urls.txt','naming_aliases.local.json','diagnostic.log'}
 RULES = {
     'gallery': r'(?i)(?:e-hentai|exhentai)\.org/g/\d{4,}/[a-f0-9]{10}',
+    'image key': r'(?i)(?:e-hentai|exhentai)\.org/fullimg(?:\.php\?|/)[^ \n]+(?:key=|/)[a-f0-9]{8,}',
     'image': r'(?i)(?:e-hentai|exhentai)\.org/s/[a-f0-9]{10}/\d{4,}-\d+',
     'cookie': r'(?i)\b(?:ipb_pass_hash|igneous|ipb_member_id)\b[\'"]?\s*[:=]\s*[\'"]?(?:[a-f0-9]{16,}|\d{6,})',
     'proxy': r'(?i)(?:socks5?h?|https?)://[^/:\s<>]+:[^/@\s<>]+@(?!example\.)',

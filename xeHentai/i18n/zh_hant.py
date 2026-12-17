@@ -1,13 +1,13 @@
 # coding:utf-8
 
 from ..const import *
+from ..version import PROJECT, RELEASES
 
 err_msg = {
     ERR_GALLERY_UNAVAILABLE: '站點提示：該畫廊已被移除或目前無法使用',
     ERR_URL_NOT_RECOGNIZED: "網址不夠紳士",
     ERR_CANT_DOWNLOAD_EXH: "需要登錄後才能下載里站",
     ERR_ONLY_VISIBLE_EXH: "這個本子只有里站能看到",
-    ERR_MALFORMED_HATHDL: "hathdl文件有貓餅，解析失敗",
     ERR_GALLERY_REMOVED: "該畫廊已被移除或無法使用",
     ERR_KEY_EXPIRED: "下載鏈接不太正常",
     ERR_NO_PAGEURL_FOUND: "沒有找到頁面鏈接，網站改版了嘛？",
@@ -24,7 +24,6 @@ err_msg = {
     ERR_CANNOT_CREATE_DIR: "無法創建文件夾 %s",
     ERR_CANNOT_MAKE_ARCHIVE: "無法製作壓縮包 %s",
     ERR_NOT_RANGE_FORMAT: "'%s'不符合範圍的格式, 正確的格式為 1-3 或者 5",
-#    ERR_HATHDL_NOTFOUND: "hathdl文件未找到"
     ERR_RPC_PARSE_ERROR: "Parse error.",
     ERR_RPC_INVALID_REQUEST: "Invalid request.",
     ERR_RPC_METHOD_NOT_FOUND: "Method not found.",
@@ -36,27 +35,26 @@ err_msg = {
 
 ERR_NOMSG = "未指定的錯誤，錯誤號 %d"
 
-XEH_OPT_DESC = "紳♂士下載器"
-XEH_OPT_EPILOG = "如果參數未指定，則使用config.py中的默認值; " \
-        "討論和反饋問題：https://yooooo.us/2013/xehentai"
+XEH_OPT_DESC = "xeHentai"
+XEH_OPT_EPILOG = "命令列參數優先於所選設定檔。 " + PROJECT + "/issues"
 XEH_OPT_URLS = "下載頁的網址"
 XEH_OPT_u = "用戶名"
 XEH_OPT_k = "密碼"
-XEH_OPT_c = "Cookie字符串，如果指定了用戶名和密碼，此項會被忽略"
+XEH_OPT_c = "用於登入的 Cookie 字串"
 XEH_OPT_o = "是否下載原始圖片（如果存在），需要登錄 (當前: %(default)s)"
 XEH_OPT_t = "下載線程數 (當前: %(default)d)"
 XEH_OPT_l = "保存日誌的路徑 (當前: %(default)s)"
-XEH_OPT_p = "設置代理, 可以指定多次, 當前支持的類型: socks5/4a, http(s), glype. 代理默認只用於掃描網頁 (當前: %(default)s)"
+XEH_OPT_p = "代理位址，可重複指定。圖片代理開關控制適用範圍。"
 XEH_OPT_proxy_image = "同時使用代理來下載圖片和掃描網頁 (當前: %(default)s)"
 XEH_OPT_proxy_image_only = "僅使用代理來下載圖片, 不用於掃描網頁 (當前: %(default)s)"
 XEH_OPT_d = "設置下載目錄 (當前: %(default)s)"
 XEH_OPT_v = "設置日誌裝逼等級 (當前: %(default)s)"
 XEH_OPT_i = "交互模式，如果開啟後台模式，此項會被忽略 (當前: %(default)s)"
-XEH_OPT_r = "將圖片重命名為原始名稱，如果關閉則使用序號 (當前: %(default)s)"
+XEH_OPT_r = "舊版圖片命名開關，建議用 --image-name-mode 指定命名規則。"
 XEH_OPT_daemon = "後台模式 (當前: %(default)s)"
 XEH_OPT_rpc_interface = "設置JSON-RPC監聽IP (當前: %(default)s)"
 XEH_OPT_rpc_port = "設置JSON-RPC監聽埠 (當前: %(default)s)"
-XEH_OPT_rpc_secret = "設置JSON-RPC密鑰 (當前: %(default)s)"
+XEH_OPT_rpc_secret = "設定 JSON-RPC 密鑰"
 XEH_OPT_rpc_open_browser = "RPC服務端啟動後自動打開瀏覽器頁面 (當前: %(default)s)"
 XEH_OPT_a = "下載完成後生成zip壓縮包並刪除下載目錄 (當前: %(default)s)"
 XEH_OPT_delete_task_files = "刪除任務時同時刪除下載的文件 (當前: %(default)s)"
@@ -94,8 +92,6 @@ TASK_TITLE = "任務 #%s 標題 %s"
 TASK_WILL_DOWNLOAD_CNT = "任務 #%s 將下載%d個文件，共%d個 "
 TASK_START = "任務 #%s 開始"
 TASK_FINISHED = "任務 #%s 下載完成"
-TASK_START_PAGE_RESCAN = "任務 #%s 圖片被縮放，進行完整掃描"
-# TASK_FAST_SCAN = "任務 #%s 使用快速掃描"
 TASK_START_MAKE_ARCHIVE = "任務 #%s 開始打包"
 TASK_MAKE_ARCHIVE_FINISHED = "任務 #%s 打包完成，保存在: %s, 用時%.1f秒"
 TASK_STOP_QUOTA_EXCEEDED = "任務 #%s 配額超限"
@@ -107,13 +103,12 @@ XEH_STARTED = "xeHentai %s 已啟動"
 XEH_LOOP_FINISHED = "程序循環已完成"
 XEH_LOGIN_EXHENTAI = "登錄紳士"
 XEH_LOGIN_OK = "已成為紳士"
-XEH_LOGIN_FAILED = "無法登錄紳士；檢查輸入是否有誤或者換一個帳號。\n推薦在瀏覽器登錄後使用RPC複製cookie到xeHentai (教程: http://t.cn/Rctr4Pf)"
+XEH_LOGIN_FAILED = "登入失敗，請核對帳號資訊或更新 User/cookie.txt。"
 XEH_LOAD_TASKS_CNT = "從存檔中讀取了%d個任務"
 XEH_LOAD_OLD_COOKIE = "從1.x版cookie文件從讀取了登錄信息"
 XEH_DAEMON_START = "後台進程已啟動，PID為%d"
 XEH_PLATFORM_NO_DAEMON = "後台模式不支持您的系統: %s"
 XEH_CLEANUP = "擦乾淨..."
-XEH_CRITICAL_ERROR = "xeHentai 抽風啦:\n%s"
 XEH_DOWNLOAD_ORI_NEED_LOGIN = "下載原圖需要登錄"
 XEH_FILE_DOWNLOADED = "紳士-{} 已下載圖片 #{} {}"
 XEH_RENAME_HAS_ERRORS = "部分圖片重命名失敗:\n%s"
@@ -123,20 +118,18 @@ XEH_SCAN_FAILED = "%s 掃描頁面 %s 失敗: %s"
 RPC_STARTED = "RPC伺服器監聽在 %s:%d"
 RPC_TOO_OPEN = "RPC伺服器監聽在公網IP (%s)，為了安全起見應該設置rpc_secret"
 RPC_CANNOT_BIND = "RPC伺服器無法啟動：%s"
-RPC_WEBUI_PATH = "WebUI 地址為 %s 或者 https://xehentai.yooooo.us"
+RPC_WEBUI_PATH = "本機管理頁面 %s"
 
 SESSION_LOAD_EXCEPTION = "讀取存檔時遇到錯誤: %s"
 SESSION_WRITE_EXCEPTION = "寫入存檔時遇到錯誤: %s"
 
 THREAD = "紳士"
-THREAD_UNCAUGHT_EXCEPTION = "紳士-%s 未捕獲的異常\n%s"
 THREAD_MAY_BECOME_ZOMBIE = "紳士-%s 可能變成了喪屍"
 THREAD_SWEEP_OUT = "紳士-%s 掛了, 不再理它"
 THREAD_SPEED_TOO_LOW = "紳士-%s 下載速度只有 %s/s, 低於 %s/s, 將在稍後重試"
 
 QUEUE = "隊列"
 
-PROXY_DISABLE_BANNED = "禁用了一個被ban的代理，將在約%s秒後恢復"
 
 UPDATE_CHANNEL = "更新渠道為: %s"
 UPDATE_DEV_CHANNEL = "測試版"
@@ -145,6 +138,6 @@ UPDATE_FAILED = "更新時遇到錯誤: %s"
 UPDATE_COMPLETE = "更新完成，請重新啟動程序應用更新"
 UPDATE_NO_UPDATE = "沒有可用更新"
 UPDATE_AVAILABLE = "發現可用的更新: 發布於 %s \"%s\" (%s)"
-UPDATE_DOWNLOAD_MANUALLY = "可以從 https://github.com/HoshinoArika/xeHentai/releases 下載更新"
+UPDATE_DOWNLOAD_MANUALLY = "可以從 " + RELEASES + " 下載更新"
 
 EXH_GALLERY_UNAVAILABLE = '里站返回 HTTP 404：該畫廊已被移除或無法使用'

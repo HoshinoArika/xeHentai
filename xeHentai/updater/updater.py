@@ -1,29 +1,45 @@
 """Opt-in fork updates. No updates are written to Git or installed environments."""
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 
-from ..const import SRC_UPDATE_FILE
 from ..i18n import i18n
 from ..util import logger
 from .github import GithubUpdater
-from .archive import LIMIT, standalone, stage, validate
+from .archive import LIMIT, standalone, stage
+
+
+def _validate_host(url):
+    parsed = urlparse(url)
+    if (parsed.scheme != 'https' or parsed.username is not None or parsed.port not in (None, 443)
+            or '\\' in parsed.netloc or parsed.hostname not in (
+                'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')):
+        raise ValueError('Unexpected release host')
 
 
 def fetch(session, info):
     url = info.download_link
-    with session.get(url, timeout=(5, 30), stream=True) as response:
-        response.raise_for_status()
-        final = urlparse(response.url)
-        if final.scheme != 'https' or final.hostname not in (
-                'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'):
-            raise ValueError('Unexpected release host')
-        data = bytearray()
-        for part in response.iter_content(65536):
-            if len(data) + len(part) > LIMIT:
-                raise ValueError('Release exceeds size limit')
-            data.extend(part)
-    stage(data, info)
+    for _ in range(6):
+        _validate_host(url)
+        with session.get(url, timeout=(5, 30), stream=True, allow_redirects=False) as response:
+            response.raise_for_status()
+            _validate_host(response.url)
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get('Location')
+                if not location:
+                    raise ValueError('Missing release redirect target')
+                url = urljoin(response.url, location)
+                continue
+            if response.status_code != 200:
+                raise ValueError('Unexpected release status')
+            data = bytearray()
+            for part in response.iter_content(65536):
+                if len(data) + len(part) > LIMIT:
+                    raise ValueError('Release exceeds size limit')
+                data.extend(part)
+        stage(data, info)
+        return
+    raise ValueError('Too many release redirects')
 
 
 def check_update(l=None, config=None):
@@ -48,9 +64,3 @@ def check_update(l=None, config=None):
             l.info(i18n.UPDATE_COMPLETE)
     except Exception as ex:
         l.warn(i18n.UPDATE_FAILED % str(ex))
-
-
-def make_src_update_file(infile, path, info):
-    """Legacy API refuses an unverified ZIP, even when its file list looks correct."""
-    validate(infile, path, info.update_id)
-    raise ValueError('Use a release with a verified SHA-256 digest')

@@ -6,13 +6,11 @@
 import os
 import sys
 import datetime
-import locale
 import shutil
 import unicodedata
 import logging
 import re
 from threading import RLock
-#import logging.handlers
 from ..const import *
 
 class tz_GMT8(datetime.tzinfo):
@@ -23,17 +21,8 @@ class tz_GMT8(datetime.tzinfo):
 
 
 def safestr(s):
-    if (PY3K and isinstance(s, bytes)) or (not PY3K and not isinstance(s, unicode)):
-        s = s.decode("utf-8")
-    if PY3K:
-        # python<=3.5 hack
-        if sys.version_info.minor <= 5:
-            return s \
-                .encode(locale.getdefaultlocale()[1] or 'utf-8', 'replace') \
-                .decode(locale.getdefaultlocale()[1] or 'utf-8', 'replace')
-        return s
-    return s.encode(locale.getdefaultlocale()[1] or 'utf-8', 'replace')
-    #return _.decode('utf-8') if PY3K else _
+    return s.decode('utf-8') if isinstance(s, bytes) else s
+
 
 if os.name == 'nt':
     endl = '\r\n'

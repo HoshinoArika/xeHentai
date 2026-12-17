@@ -11,8 +11,6 @@ v = [str(x) for x in (major,minor,patch,serial)]
 print(version, v)
 tmpl='''# UTF-8
 #
-# For more details about fixed file info 'ffi' see:
-# http://msdn.microsoft.com/en-us/library/ms646997.aspx
 VSVersionInfo(
   ffi=FixedFileInfo(
     # filevers and prodvers should be always a tuple with four items: (1, 2, 3, 4)
@@ -44,8 +42,8 @@ VSVersionInfo(
         StringStruct(u'ProductVersion', u'%s'),
         StringStruct(u'OriginalFilename', u'xeHentai-%s.exe'),
         StringStruct(u'InternalName', u'xeHentai'),
-        StringStruct(u'FileDescription', u'绅♂士漫画下载器'),
-        StringStruct(u'CompanyName', u'fffonion@gmail.com'),
+        StringStruct(u'FileDescription', u'xeHentai Downloader'),
+        StringStruct(u'CompanyName', u'xeHentai contributors'),
         StringStruct(u'LegalCopyright', u'GPLv3'),
         StringStruct(u'ProductName', u'xeHentai')])
       ]), 

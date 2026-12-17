@@ -329,14 +329,17 @@ class NativeTests(unittest.TestCase):
 
     def test_incompatible_update_cannot_disable_extensions(self):
         import zipfile
-        from xeHentai.updater import updater
+        from hashlib import sha256
+        from xeHentai.updater.archive import stage, POINTER
         buffer=io.BytesIO()
-        with zipfile.ZipFile(buffer,'w') as archive:archive.writestr('old/xeHentai/task.py','old code')
-        buffer.seek(0);destination=self.root/'update.zip'
-        with zipfile.ZipFile(buffer) as archive, patch.object(updater,'SRC_UPDATE_FILE',str(destination)):
-            with self.assertRaisesRegex(ValueError,'verification extensions'):
-                updater.make_src_update_file(archive,'old/xeHentai',SimpleNamespace(update_id='test'))
-        self.assertFalse(destination.exists())
+        with zipfile.ZipFile(buffer,'w') as archive:
+            archive.writestr('old/xeHentai/task.py','old code')
+        data=buffer.getvalue()
+        info=SimpleNamespace(update_id='999.0.0',sha256=sha256(data).hexdigest())
+        with self.assertRaisesRegex(ValueError,'verification extensions'):
+            stage(data,info,self.root)
+        self.assertFalse((self.root/POINTER).exists())
+        self.assertFalse(list(self.root.glob('.xeh-update-*.zip')))
 
     def test_offline_mode_does_not_require_cookie_file(self):
         from xeHentai.cli import parse_opt

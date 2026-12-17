@@ -6,7 +6,6 @@ import re
 import sys
 
 __version__ = '3.0.0'
-UPSTREAM = '2.023'
 REPOSITORY = 'HoshinoArika/xeHentai'
 PROJECT = 'https://github.com/' + REPOSITORY
 RELEASES = PROJECT + '/releases'
@@ -48,11 +47,11 @@ def revision():
 
 def identity():
     overlay = re.fullmatch(r'\.xeh-update-([a-f0-9]{64})\.zip', Path(ARCHIVE).name) if ARCHIVE else None
-    return dict(version=__version__, upstream=UPSTREAM, commit=revision(),
+    return dict(version=__version__, commit=revision(),
                 overlay_sha256=overlay[1] if overlay else None,
                 python=platform.python_version(), platform=sys.platform)
 
 
 def display():
-    return '%s (upstream %s, %s, Python %s, %s)' % (
-        __version__, UPSTREAM, revision() or 'release', platform.python_version(), sys.platform)
+    return '%s (%s, Python %s, %s)' % (
+        __version__, revision() or 'release', platform.python_version(), sys.platform)

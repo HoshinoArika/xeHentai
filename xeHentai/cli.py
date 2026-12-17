@@ -3,7 +3,6 @@
 # Contributor:
 #      fffonion        <fffonion@gmail.com>
 
-from __future__ import absolute_import
 import os
 import sys
 import time
@@ -265,7 +264,6 @@ def _run_tasks(xeH, opt):
             from .verification import progress_rows
             progress_rows(xeH._all_tasks.values(),'pending',vars(opt))
             if getattr(opt,'batch_progress',False):log.stage('批次执行')
-            # Thread(target = lambda:(time.sleep(0.618), setattr(xeH, "_exit", XEH_STATE_SOFT_EXIT))).start()
         task_done=Event()
         def run_loop():
             try:xeH._task_loop()
@@ -381,9 +379,6 @@ def startup_profile():
 
 def parse_opt(profile=None):
     preliminary,_def,origins,selected=profile or startup_profile()
-    if not PY3K:
-        for k in ('dir', 'log_path'):
-            _def[k] = _def[k].decode('utf-8')
     parser = argparse.ArgumentParser(description = i18n.XEH_OPT_DESC, epilog = i18n.XEH_OPT_EPILOG, add_help = False)
     # the followings are handled in cli
     parser.add_argument('-u', '--username', help = i18n.XEH_OPT_u)
@@ -616,9 +611,7 @@ def interactive(xeH):
     def _readline(x, default = ""):
         if default:
             x = x % default
-        _ = input(logger.safestr(x)) if PY3K else raw_input(logger.safestr(x))
-        _ = _ or default
-        return _ if PY3K else _.decode(locale.getdefaultlocale()[1] or 'utf-8')
+        return input(logger.safestr(x)) or default
 
     if not xeH.has_login and _readline(i18n.PS_LOGIN) == 'y':
         uname = pwd = ""
@@ -635,8 +628,6 @@ def interactive(xeH):
     proxy = _readline(i18n.PS_PROXY).strip()
     proxy = [proxy] if proxy else xeH.cfg['proxy']
     __def_dir = os.path.abspath(xeH.cfg['dir'])
-    # if not PY3K:
-    #    __def_dir = __def_dir.decode(sys.getfilesystemencoding())
     _dir = _readline(i18n.PS_DOWNLOAD_DIR % __def_dir) or xeH.cfg['dir']
     rename_ori = _readline(i18n.PS_RENAME_ORI, 'y' if xeH.cfg['rename_ori'] else 'n') == 'y'
     make_archive = _readline(i18n.PS_MAKE_ARCHIVE, 'y' if xeH.cfg['make_archive'] else 'n') == 'y'
