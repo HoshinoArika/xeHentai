@@ -81,6 +81,31 @@ class BackgroundTests(unittest.TestCase):
         self.assertTrue(manager.jobs[guid].ready.wait(10),'background job did not complete')
         return manager.jobs[guid]
 
+    def test_handoff_rebinds_to_finished_and_never_recreates_main(self):
+        finished=self.root/'_Finished'
+        pending=self.root/'Pending'
+        finished.mkdir()
+        pending.mkdir()
+        old,_=self.fixture(2,animated=True)
+        engine,tasks=self.engine(gids=('1','2'),finished_dir=str(finished),pending_delete_dir=str(pending),
+                                 keep_check_cache_after_success=True)
+        manager,calls=self.attach(engine)
+        manager.take(tasks[0])
+        manager.schedule_after(tasks[0])
+        task=tasks[1]
+        job=self.wait(manager,task.guid)
+        self.assertEqual(job.result['valid'],3)
+        moved=old.rename(finished/'renamed')
+        manager.take(task)
+        task.update_meta(task._prepared_metadata[1])
+        task.scan_downloaded()
+        self.assertEqual(Path(task.get_fpath()),moved)
+        self.assertEqual(task._verifier.cache_path.parent,moved)
+        self.assertEqual(task._verifier.stats['frames_checked'],4)
+        self.assertEqual(task.get_fid_unfinished(),[])
+        self.assertEqual(calls,[task.url])
+        self.assertFalse(old.exists())
+
     def test_finished_background_handoff_excludes_pending(self):
         finished = self.root/'_Finished'
         pending = self.root/'Pending'

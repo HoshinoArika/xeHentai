@@ -256,7 +256,18 @@ class Replay(unittest.TestCase):
         with staging_directory(Path(parent),prefix='_xeh-range-') as root:
             self._range_cancel_resume(Path(root))
 
-    def _range_cancel_resume(self,parent=None):
+    def test_finished_range_cancel_resume(self):
+        self._range_cancel_resume(multi=True)
+
+    def test_smb_finished_range_cancel_resume(self):
+        import os
+        from xeHentai.integrity import staging_directory
+        parent=os.getenv('XEH_TEST_SMB_PARENT')
+        if not parent:self.skipTest('requires isolated SMB parent')
+        with staging_directory(Path(parent),prefix='_xeh-multi-range-') as root:
+            self._range_cancel_resume(Path(root),multi=True)
+
+    def _range_cancel_resume(self,parent=None,*,multi=False):
         from tests.test_quality import QualityTests
         import io
         fixture=QualityTests()
@@ -266,6 +277,13 @@ class Replay(unittest.TestCase):
         fixture.total=1
         fixture.opts.update(request_rate_limit_enabled=False)
         fixture.seed()
+        if multi:
+            finished=fixture.root/'_read'
+            pending=fixture.root/'_discard'
+            finished.mkdir()
+            pending.mkdir()
+            fixture.opts.update(finished_dir=str(finished),pending_delete_dir=str(pending))
+            fixture.folder=fixture.folder.rename(finished/'_Already [42]')
         original=fixture.respond
         raw=fixture.full[1]
         pos=len(raw)//2
@@ -318,6 +336,21 @@ class Replay(unittest.TestCase):
         self.assertEqual((fixture.folder/fixture.pages()['1']['file']).read_bytes(),raw)
         self.assertEqual(result['states']['original'],1)
         self.assertFalse(list(fixture.folder.glob('.partials/*.resume')))
+        if multi:
+            self.assertEqual(Path(fixture.task.get_fpath()),fixture.folder)
+            self.assertEqual({p for p in fixture.root.iterdir() if p.is_dir()},{finished,pending})
+            moved=fixture.folder.rename(pending/'.done')
+            snapshot={p.relative_to(moved):p.read_bytes() for p in moved.rglob('*') if p.is_file()}
+            from xeHentai.core import xeHentai
+            with patch('requests.sessions.Session.request',side_effect=AssertionError('pending HTTP')):
+                engine=xeHentai(fixture.opts)
+                self.addCleanup(engine._verification_runtime.close)
+                _,guid=engine.add_task('https://exhentai.org/g/42/abcdef1234/')
+                self.assertTrue(engine._all_tasks[guid].skipped)
+                self.assertTrue(engine.tasks.empty())
+                cleanup_existing(fixture.root,fixture.opts,logging.getLogger('pending-test'))
+            self.assertEqual(snapshot,{p.relative_to(moved):p.read_bytes() for p in moved.rglob('*') if p.is_file()})
+            self.assertEqual({p for p in fixture.root.iterdir() if p.is_dir()},{finished,pending})
 
     def test_cli_cancel_in_cooldown_then_restart_uses_only_one_metadata_request(self):
         import os
