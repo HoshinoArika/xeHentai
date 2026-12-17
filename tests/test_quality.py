@@ -186,6 +186,23 @@ class QualityTests(unittest.TestCase):
         for key,item in self.pages().items():
             self.assertEqual((self.folder/item['file']).read_bytes(),self.full[int(key)])
 
+    def test_existing_finished_gallery_upgrade_and_repair(self):
+        self.seed()
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as tmp:
+            finished = Path(tmp)
+            self.opts['finished_dir'] = str(finished)
+            original = self.folder
+            self.folder = self.folder.rename(finished/'moved')
+            result = self.execute()
+            self.assertEqual(result['counts']['upgraded'],1)
+            self.assertEqual(result['counts']['added'],1)
+            for key,item in self.pages().items():
+                self.assertEqual((self.folder/item['file']).read_bytes(),self.full[int(key)])
+            self.assertFalse(original.exists())
+            self.execute()
+            self.assertEqual(len(self.calls),1)
+            self.assertFalse(original.exists())
+
     def test_upgrade_add_and_repeat_no_page_fetch(self):
         self.seed()
         result=self.execute()

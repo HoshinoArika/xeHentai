@@ -33,7 +33,7 @@ class FullLauncherLoggingTests(unittest.TestCase):
         self.assertNotIn('is not recognized as an internal or external command', output)
         self.assertNotIn('不是内部或外部命令', output)
 
-    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,overlap=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False,removed=False):
+    def run_case(self,parent,reuse=True,details=False,replay=False,label='case',cancel=False,cancel_background=False,custom_config=False,handoff_wait=False,overlap=False,cancel_commit=False,cleanup_warning=False,startup_legacy=False,slow_download=False,quality=False,upgrade=False,site_pause=False,removed=False,multi=False):
         native_tty=os.environ.get('XEH_LOG_NATIVE_TTY')=='1'
         if native_tty:self.assertTrue(sys.stdout.isatty(),'Native color acceptance requires an actual terminal')
         with tempfile.TemporaryDirectory(prefix='xeh-log-launcher-') as local_value,integrity.staging_directory(parent,prefix='_log-contract-') as output_value:
@@ -242,6 +242,16 @@ AUDIT_HTTP_BLOCKED=True
                                         max_upgrade_images_per_run=None,max_upgrade_mib_per_run=None,
                                         max_quality_checks_per_run=None,reencoded_image_policy='prefer-original')
             custom_primary=local/'custom logs'/'native.log';custom_mirror=local/'custom logs'/'user mirror.log';custom_background=local/'custom logs'/'background.log'
+            if multi:
+                finished = root/'Finished'
+                pending = root/'Pending'
+                finished.mkdir()
+                pending.mkdir()
+                profile['paths'].update(finished_dir=str(finished),pending_delete_dir=str(pending))
+                (root/'fixture0').rename(pending/'fixture0')
+                (root/'fixture1').rename(finished/'fixture1')
+                pending_files = {p.name:(p.stat().st_mtime_ns,p.read_bytes()) for p in (pending/'fixture0').iterdir()}
+                url_file.write_text('\n'.join(urls[:2])+'\n',encoding='utf8')
             if custom_config:
                 custom_primary.parent.mkdir()
                 custom_primary.write_text('ERROR - [old] historical primary sentinel\n',encoding='utf-8')
@@ -269,6 +279,32 @@ AUDIT_HTTP_BLOCKED=True
             run=latest_run()
             full=(run/'launcher.log').read_text(encoding='utf-8')
             background_path=custom_background if custom_config else run/'background_precheck.log'
+            if multi:
+                self.assertEqual(result.returncode,0,console[-1700:])
+                if native_tty:
+                    colors = local/'native_colors.jsonl'
+                    events = [json.loads(line) for line in colors.read_text().splitlines()]
+                    self.assertTrue({11,13} <= {e['color'] for e in events if e['result'] and e['isatty']})
+                    shutil.copyfile(colors,run/colors.name)
+                else:
+                    self.assertIn('Skipped (pending deletion): 1', console)
+                self.assertIn('[待删除 · 已跳过]',full)
+                self.assertIn('[已看完]',full)
+                self.assertFalse((local/'image_requests.txt').exists())
+                self.assertFalse((root/'fixture1').exists())
+                self.assertEqual(pending_files,{p.name:(p.stat().st_mtime_ns,p.read_bytes()) for p in (pending/'fixture0').iterdir()})
+                summary=json.loads((run/'outcome_summary.json').read_text('utf8'))
+                self.assertFalse(summary['problems'])
+                self.assertEqual(sorted(r['status'] for r in summary['rows']),['passed','skipped'])
+                if reuse or (run/'failed_urls.txt').exists():
+                    self.assertFalse((run/'failed_urls.txt').read_text().strip())
+                self.assertFalse((run/'pending_urls.txt').read_text().strip())
+                if reuse:
+                    result=json.loads((run/'batch_result.json').read_text('utf8'))
+                    self.assertEqual((result['successful'],result['skipped'],result['pending'],result['failed']),(1,1,0,0))
+                if os.environ.get('XEH_TEST_LOG_ARTIFACT_DIR'):
+                    shutil.copytree(run,Path(os.environ['XEH_TEST_LOG_ARTIFACT_DIR'])/label,dirs_exist_ok=True)
+                return
             if removed:
                 if os.environ.get('XEH_TEST_LOG_ARTIFACT_DIR'):
                     shutil.copytree(run,Path(os.environ['XEH_TEST_LOG_ARTIFACT_DIR'])/label,dirs_exist_ok=True)
@@ -493,6 +529,11 @@ AUDIT_HTTP_BLOCKED=True
                     self.assertFalse((folder/('%06d.jpg'%n)).exists())
                     self.assertEqual(hashlib.sha256((folder/item['file']).read_bytes()).hexdigest(),expected.get((gid,n),hashlib.sha256(source.read_bytes()).hexdigest()))
             print(json.dumps(dict(case=label,exit=1,recovered_retry_page=6,failed=['invalid-gallery-url'],ordered=True,details=details,replay=replay,native_tty=native_tty,cancel_restart=cancel or cancel_background,background_cancel=cancel_background,real_http=0)),flush=True)
+
+    def test_library_routing_in_full_and_legacy(self):
+        for reuse in (True,False):
+            with self.subTest(reuse=reuse):
+                self.run_case(Path(tempfile.gettempdir()), reuse=reuse, label='multi-'+str(reuse), multi=True)
 
     def test_final_404_local_report_in_batch_and_legacy(self):
         for reuse in (True,False):

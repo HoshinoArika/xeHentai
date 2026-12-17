@@ -81,6 +81,31 @@ class BackgroundTests(unittest.TestCase):
         self.assertTrue(manager.jobs[guid].ready.wait(10),'background job did not complete')
         return manager.jobs[guid]
 
+    def test_finished_background_handoff_excludes_pending(self):
+        finished = self.root/'_Finished'
+        pending = self.root/'Pending'
+        finished.mkdir()
+        pending.mkdir()
+        folder,_ = self.fixture(2, animated=True)
+        gallery = folder.rename(finished/folder.name)
+        (pending/'skipped [3]').mkdir()
+        engine,tasks = self.engine(finished_dir=str(finished), pending_delete_dir=str(pending))
+        manager,calls = self.attach(engine)
+        manager.take(tasks[0])
+        manager.schedule_after(tasks[0])
+        job = self.wait(manager, tasks[1].guid)
+        self.assertTrue(tasks[2].skipped)
+        self.assertNotIn(tasks[2].guid,manager.jobs)
+        self.assertEqual(job.folder, gallery)
+        self.assertEqual(job.session.stats['frames_checked'],4)
+        manager.take(tasks[1])
+        tasks[1].update_meta(tasks[1]._prepared_metadata[1])
+        tasks[1].scan_downloaded()
+        self.assertEqual(tasks[1]._verifier.stats['checked'],3)
+        self.assertEqual(Path(tasks[1].get_fpath()),gallery)
+        self.assertEqual(calls,[tasks[1].url])
+        self.assertFalse(folder.exists())
+
     def test_cancel_flushes_only_unchanged_evidence_and_never_temporary_urls(self):
         from xeHentai import quality, quality_policy, manifest
         folder,data=self.fixture(2)
