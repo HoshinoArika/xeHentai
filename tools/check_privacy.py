@@ -1,5 +1,10 @@
 """Audit public files and archives. Never print matched content."""
 import argparse
+import ast
+import hashlib
+import io
+import sys
+from urllib.parse import unquote, urlsplit
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -51,6 +56,120 @@ def issues(name, raw):
             yield label
 
 
+
+def _git(*args, data=None):
+    return subprocess.check_output(['git', *args], cwd=ROOT, input=data, stderr=subprocess.PIPE)
+
+
+def staged_files():
+    # Respect GIT_INDEX_FILE (including git commit --only). Never substitute working copies.
+    changed = set(_git('diff', '--cached', '--no-renames', '--name-only', '--diff-filter=ACMRT',
+                       '--no-ext-diff', '-z').split(b'\0'))
+    entries = []
+    for row in _git('ls-files', '--stage', '-z').split(b'\0'):
+        if not row:
+            continue
+        meta, path = row.split(b'\t', 1)
+        if path not in changed:
+            continue
+        mode, oid, stage = meta.split()
+        if stage != b'0' or mode not in (b'100644', b'100755'):
+            raise ValueError('unsafe index entry')
+        entries.append((path.decode('utf8'), oid))
+    if not entries:
+        return
+    stream = io.BytesIO(_git('cat-file', '--batch', data=b''.join(oid+b'\n' for _, oid in entries)))
+    for name, oid in entries:
+        actual, kind, size = stream.readline().split()
+        raw = stream.read(int(size))
+        if actual != oid or kind != b'blob' or len(raw) != int(size) or stream.read(1) != b'\n':
+            raise ValueError('invalid staged object')
+        yield name, raw
+
+
+def _normalized(text):
+    # Treat literal and Python/JSON-escaped Windows separators identically.
+    return re.sub(r'\\+', '/', unquote(text).replace('\\/', '/')).casefold()
+
+
+def _fingerprint(text):
+    return hashlib.sha256(text.strip().replace('\r\n', '\n').encode('utf8')).digest()
+
+
+def private_markers():
+    """Read standard local inputs as data. Never load a profile or follow its paths."""
+    markers = set()
+    for folder in (ROOT, ROOT/'User'):
+        for name in ('config.py', 'cookie.txt', 'urls.txt', 'url.txt', 'naming_aliases.local.json'):
+            file = folder/name
+            if not file.exists():
+                continue
+            if file.is_symlink() or file.resolve().parent != folder or not file.is_file():
+                raise ValueError('non-local input')
+            text = file.read_text(encoding='utf-8-sig')
+            if len(text.strip()) >= 12:
+                markers.add(('private file copy', _fingerprint(text)))
+            if name == 'config.py':
+                for item in ast.walk(ast.parse(text)):
+                    if not isinstance(item, ast.Constant) or not isinstance(item.value, str):
+                        continue
+                    value = item.value.strip()
+                    if re.match(r'(?i)^(?:https?|socks[45]h?)://', value):
+                        endpoint = urlsplit(value)
+                        if endpoint.hostname and endpoint.port:
+                            if endpoint.hostname in ('localhost', '127.0.0.1', '::1'):
+                                if endpoint.port not in (1080, 8080):
+                                    markers.add(('local loopback port', str(endpoint.port)))
+                            else:
+                                markers.add(('local proxy', _normalized(endpoint.netloc.split('@')[-1])))
+                        if endpoint.password and len(endpoint.password) >= 6:
+                            markers.add(('local credential', _normalized(endpoint.password)))
+                    elif re.match(r'^(?:[a-zA-Z]:[\\/]|\\\\)', value) and len(value) >= 6:
+                        markers.add(('local path', _normalized(value).rstrip('/')))
+            elif name == 'cookie.txt':
+                for part in re.split(r'[;\r\n]', text):
+                    key, _, value = part.partition('=')
+                    value = value.strip().strip('"')
+                    if key.strip() and len(value) >= 6:
+                        markers.add(('local cookie', _normalized(value)))
+            elif name in ('urls.txt', 'url.txt'):
+                for token in re.findall(r'(?i)/g/\d+/([0-9a-f]{10})(?![0-9a-f])', text):
+                    markers.add(('local gallery token', token.lower()))
+    return markers
+
+
+def check_staged():
+    try:
+        markers = private_markers()
+        errors = set()
+        for name, raw in staged_files():
+            utf16 = raw.startswith((b'\xff\xfe', b'\xfe\xff'))
+            text = raw.decode('utf-16' if utf16 else 'utf8', errors='replace')
+            errors.update(issues(name, text.encode('utf8') if utf16 else raw))
+            if name.lower().endswith(('.bundle', '.backup', '.env', '.7z', '.rar', '.tar.gz')):
+                errors.add('private archive or settings')
+            normalized = _normalized(name + '\n' + text)
+            if re.search(r'(?i)\bsocks[45]h?://(?:127\.0\.0\.1|localhost|\[::1\]):(?!1080\b)\d+', normalized):
+                errors.add('non-example loopback SOCKS port')
+            digest = _fingerprint(text.lstrip('\ufeff'))
+            for reason, marker in markers:
+                if reason == 'private file copy':
+                    if digest == marker:
+                        errors.add(reason)
+                elif reason == 'local loopback port':
+                    if re.search(r'(?:127\.0\.0\.1|localhost|\[::1\]):'+re.escape(marker)+r'\b', normalized):
+                        errors.add(reason)
+                elif marker and marker in normalized:
+                    errors.add(reason)
+        if errors:
+            print('Commit blocked by privacy check: ' + ', '.join(sorted(errors)), file=sys.stderr)
+            return 1
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError, RuntimeError):
+        print('Privacy check failed. Check Git index and local input files.', file=sys.stderr)
+        return 2
+    return 0
+
+
 def archive_files(path):
     if path.name.endswith('.tar.gz'):
         with tarfile.open(path) as archive:
@@ -84,7 +203,12 @@ def audit(files):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('archives', type=Path, nargs='*')
+    parser.add_argument('--staged', action='store_true', help='Check staged Git blobs against local private inputs')
     args = parser.parse_args()
+    if args.staged:
+        if args.archives:
+            parser.error('--staged cannot be combined with archives')
+        sys.exit(check_staged())
     if not args.archives:
         audit((name,(ROOT/name).read_bytes()) for name in tracked())
     for artifact in args.archives:

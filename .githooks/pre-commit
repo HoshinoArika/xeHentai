@@ -1,0 +1,10 @@
+#!/bin/sh
+# Local Git pre-commit hook. No network access or third-party Python packages.
+set -eu
+if command -v py >/dev/null 2>&1 && [ "$(uname -s | cut -c1-5)" = MINGW ]; then
+    exec py -3 -B tools/check_privacy.py --staged
+elif command -v python3 >/dev/null 2>&1; then
+    exec python3 -B tools/check_privacy.py --staged
+else
+    exec python -B tools/check_privacy.py --staged
+fi
