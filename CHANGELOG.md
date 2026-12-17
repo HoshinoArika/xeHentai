@@ -5,6 +5,9 @@ Current fork additions, compatibility notes, configuration and regression scope 
 
 ## Unreleased
 
+- Group terminal help by task and publish matching references in [English](docs/CLI.md), [简体中文](docs/CLI.zh.md) and [繁體中文](docs/CLI.cht.md).
+- Document range selection, source policies, proxy behavior, offline maintenance, recovery, exit codes and authenticated RPC calls.
+- Compare gallery maintenance features with xeHentai 2.023 and clarify manual profile setup, missing manifests and image encoding.
 - Serve a local task panel at /ui/ and keep RPC credentials out of URLs and console output.
 - Use system or proxy DNS and the downloader’s existing retry controls for site requests.
 - Keep site credentials off external image requests and retain range headers across redirects.

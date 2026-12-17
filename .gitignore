@@ -6,6 +6,12 @@
 release
 desktop.ini
 verinfo.txt
+
+# Legacy local build overrides and rendered manuals may contain private paths.
+make.bat
+.atomignore
+README.html
+CHANGELOG.html
 /config.py
 webui.gz
 

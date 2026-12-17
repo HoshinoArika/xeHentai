@@ -22,6 +22,15 @@
 
 缓存只更新 Python 包。涉及启动器、依赖或个人模板变化时，请下载完整新包或使用 Git 更新，保留个人目录。退出所有进程后可移走更新指针和关联缓存来回退。更新不覆盖已有程序、个人配置或图库。Git 工作区建议用 GitHub Desktop 管理更新。
 
+## 命令参考的维护
+
+从源码根目录运行下面两条命令。第一条根据当前参数解析器、三种语言的 CLI_HELP 和项目内置配置重新生成[简体](CLI.zh.md)、[繁体](CLI.cht.md)和[英文](CLI.md)参考。第二条核对参考表、入口链接和使用示例。它们不需要个人输入。修改参数、枚举、默认值或翻译后，请一起提交更新的表格。启动脚本内部的四个桥接参数不会进入公开帮助。
+
+```sh
+python -B tools/cli_reference.py
+python -B -m unittest tests.test_cli_reference
+```
+
 ## 开发与构建
 
 在当前分支干净的检出目录执行。Python 3.10 以上，运行依赖集中在 requirements.txt，pyproject.toml 读取同一文件。用于打包的 setuptools 要求 77 以上。
