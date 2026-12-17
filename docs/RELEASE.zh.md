@@ -4,7 +4,7 @@
 
 ## 识别版本
 
-运行 `python xeH.py --version` 或安装后的 `xeH --version`。本分支版本由 xeHentai/version.py 管理。上游基线为 2.023。常规 Git 检出还会尽量显示提交短号，未提交的改动不会改变短号。批处理整轮固定使用启动时的程序版本，即使后续准备了新版也留到下轮。每轮 run.json 的 build 字段保存程序版本、上游基线、提交号、Python 和平台。独立包无法获得提交号时该字段为 null。
+运行 `python xeH.py --version` 或安装后的 `xeH --version`。本分支版本由 xeHentai/version.py 管理。常规 Git 检出还会尽量显示提交短号，未提交的改动不会改变短号。批处理整轮固定使用启动时的程序版本，即使后续准备了新版也留到下轮。每轮 run.json 的 build 字段保存程序版本、提交号、Python 和平台。独立包无法获得提交号时该字段为 null。
 
 ## 自动更新
 
@@ -16,9 +16,9 @@
 | check | 只提示当前分支的较新发布。 |
 | download | 独立源码包下载符合条件的更新并在下次启用该模式时加载。Git 工作区和通过 pip 安装的命令只提示。 |
 
-只查询 [本分支 Releases](https://github.com/HoshinoArika/xeHentai/releases) 最近 100 条发布记录，跳过草稿。默认只比较正式版。update_beta_channel=True 可加入测试版。版本使用 X.Y.Z 或 X.Y.ZbN 等格式，标签加 v 前缀。只选更新的版本，旧版 src.zip 不再执行。帮助、历史日志回放等显示命令不读取私人输入。查看自带版本时可直接运行 `--version`。
+只查询 [本分支 Releases](https://github.com/HoshinoArika/xeHentai/releases) 最近 100 条发布记录，跳过草稿。默认只比较正式版。update_beta_channel=True 可加入测试版。版本使用 X.Y.Z 或 X.Y.ZbN 等格式，标签加 v 前缀。只选择高于当前版本且通过校验的发布包。帮助、历史日志回放等显示命令不读取私人输入。查看自带版本时可直接运行 `--version`。
 
-发布附件须与标签匹配，名为 xeHentai-X.Y.Z.zip，且 GitHub API 提供 SHA-256 摘要。没有合格附件时只提示。下载及解压内容各限 32 MiB。通过摘要、版本、必需模块和 ZIP 完整性校验后，原子写入程序目录的 .xeh-update-摘要.zip 和 .xeh-update.json。缓存损坏或导入失败则使用原程序。摘要用于校验下载完整性，信任来源为 GitHub 上的本仓库发布账号，不提供独立的作者签名。请勿将程序放入不受信任的可写目录。
+发布附件须与标签匹配，名为 xeHentai-X.Y.Z.zip，且 GitHub API 提供 SHA-256 摘要。没有合格附件时只提示。下载附件时只接受 GitHub 及指定附件域名上的 HTTPS 地址，每次跳转前重新检查，最多跟随 5 次。下载及解压内容各限 32 MiB。通过摘要、版本、必需模块和 ZIP 完整性校验后，原子写入程序目录的 .xeh-update-摘要.zip 和 .xeh-update.json。缺少网络、续传或本地管理页等运行模块的包不会替换已有更新指针。缓存损坏或导入失败则使用原程序。摘要用于校验下载完整性，信任来源为 GitHub 上的本仓库发布账号，不提供独立的作者签名。请勿将程序放入不受信任的可写目录。
 
 缓存只更新 Python 包。涉及启动器、依赖或个人模板变化时，请下载完整新包或使用 Git 更新，保留个人目录。退出所有进程后可移走更新指针和关联缓存来回退。更新不覆盖已有程序、个人配置或图库。Git 工作区建议用 GitHub Desktop 管理更新。
 

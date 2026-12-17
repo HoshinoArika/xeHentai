@@ -12,6 +12,10 @@ def main():
     for path in [*ROOT.glob('*.md'), ROOT/'User/README.md', *(ROOT/'docs').rglob('*.md')]:
         for href in re.findall(r'\]\(([^)\n]+)\)', path.read_text(encoding='utf8')):
             url = urlsplit(href)
+            if url.hostname == 'github.com':
+                parts = url.path.lower().strip('/').split('/')
+                if len(parts) > 1 and parts[1].startswith('xehentai') and parts[:2] != ['hoshinoarika','xehentai']:
+                    errors.append((path.name,'link to a different xeHentai repository'))
             if url.scheme or not url.path:
                 continue
             target = (path.parent/unquote(url.path)).resolve()
