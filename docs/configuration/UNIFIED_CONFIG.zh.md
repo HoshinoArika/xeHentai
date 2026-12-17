@@ -91,7 +91,7 @@ py .\xeH.py --check-only --verify-mode parallel --verify-cores 8
 - 三项预算分别控制升级尝试页数、升级响应体积和历史页详情探测次数。每一项都可写 Python 的 `None`，命令行可传 `none` 或 `unlimited`。只想探测时将任意升级上限设为 0，查询上限用正数或 None。查询上限为 0 时不为已有页额外获取详情。缺页和损坏修复不计入升级预算。
 - 画质信息直接保存在每个画廊的压缩 Manifest 中。移动画廊时需一起保留它。已有信息足以判断版本偏好时，可直接在本地判断，文件仍按所选级别校验。实际升级需要查询有效的临时下载地址。没有可靠来源信息的页保持未确认，不能仅凭文件名推断画质。
 - 已确认的原图证据继续使用。过时解析器留下的未知结果不沿用复查期限。更改图片偏好后可按本地证据重新判断。临时地址过期会按页刷新一次，不重复扣升级页数。
-- `request_control` 默认开启 `request_rate_limit_enabled` 和 `share_request_rate_limit`。前后台画质网页的请求起始间隔 `quality_request_interval` 默认 1.5 秒。图片传输沿用原并发。关闭主动间隔也会遵守网站明确的等待要求。
+- `request_control` 默认开启 `request_rate_limit_enabled` 和 `share_request_rate_limit`。前后台受控请求的基础启动间隔 `quality_request_interval` 默认 1.5 秒。图片接收仍可并行。元数据和图片各自的间隔只会延长相应请求之后的等待。关闭主动间隔也会遵守网站明确的等待要求。
 - 临时限制由 `auto_resume_after_site_limit` 控制。默认遵守 Retry-After 或网页等待时长，另加 `site_limit_extra_wait_seconds=30` 秒。没有时长时从 `site_limit_default_wait_seconds=600` 秒开始退避。默认 `site_limit_max_resume_attempts=3`，0 表示停止自动探测。等待时可取消。启用运行目录时在 `site-wait.json` 记录下一次可尝试时间。到期先允许一个请求探测。网站配额、登录和人工验证需另行处理。
 
 ### 怎样判断画质
@@ -128,6 +128,9 @@ runtime/runs/run-时间-随机ID/
   check_report.json/html      本轮检查结果
   check_timing.json           离线检查计时（按操作生成）
   failed_urls.txt              失败链接
+  pending_urls.txt             待继续和需要复核的链接
+  network_summary.json         本轮网络统计
+  diagnostic.log               异常诊断（按需生成）
   legacy/                     已知旧运行日志/根目录报告的迁移副本
   work/                       运行中的短期快照与接收暂存；结束后清理
 ```
@@ -286,7 +289,7 @@ BAT里的变量来自配置桥接，供自检、显示与流程控制使用，�
 
 ### 后台预检查与前台接管
 
-在 `background_precheck` 组中设置。项目默认关闭 `background_precheck_enabled`，公开示例已启用。只有同一进程处理多条链接时，才能提前准备后续任务。各项可用同名长参数覆盖，下划线换成连字符。无需修改完整版 `User/download.bat`。
+在 `background_precheck` 组中设置。项目默认关闭 `background_precheck_enabled`，公开示例已启用。只有同一进程处理多条链接时，才能提前准备后续任务。支持命令行覆盖的项目见[命令参考](../CLI.zh.md)。例如 background_request_retries、background_timeout_seconds 和 background_metadata_ttl_seconds 只在配置中设置。无需修改完整版 `User/download.bat`。
 
 | 字段 | 项目默认 | 作用 |
 |---|---|---|
