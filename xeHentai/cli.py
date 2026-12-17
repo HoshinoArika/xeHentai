@@ -311,10 +311,6 @@ def _run_tasks(xeH, opt):
     _write_task_outcome(xeH,opt,cancelled)
     sys.exit(130 if cancelled else 1)
 
-''' -ro --redirect-norm   是否应用在线代理到已解析到的非原图，默认不启用
-    -f  --force           即使超出配额也下载，默认为否
-    -j  --no-jp-name      是否不使用日语命名，默认为否'''
-
 def _parse_range(s):
     rg = []
     s = s.replace("，", ",")
@@ -377,181 +373,193 @@ def startup_profile():
     return preliminary,_def,origins,selected
 
 
-def parse_opt(profile=None):
-    preliminary,_def,origins,selected=profile or startup_profile()
-    parser = argparse.ArgumentParser(description = i18n.XEH_OPT_DESC, epilog = i18n.XEH_OPT_EPILOG, add_help = False)
-    # the followings are handled in cli
-    parser.add_argument('-u', '--username', help = i18n.XEH_OPT_u)
-    parser.add_argument('-k', '--key', help = i18n.XEH_OPT_k)
-    parser.add_argument('-c', '--cookie', help = i18n.XEH_OPT_c)
-    parser.add_argument('-i', '--interactive', action = 'store_true', default = False,
-                        help = i18n.XEH_OPT_i)
-    parser.add_argument('--daemon', action = 'store_true', default = _def['daemon'],
-                        help = i18n.XEH_OPT_daemon)
-    # the followings are passed to xeHentai
-    parser.add_argument('urls', metavar = 'url', type = str, nargs = '*',
-                        help = i18n.XEH_OPT_URLS)
-    parser.add_argument('-d', '--dir', default = os.path.abspath(_def['dir']),
-                        help = i18n.XEH_OPT_d)
+def build_parser(_def, language=i18n):
+    """Build the public CLI without reading profiles, credentials or URL files."""
+    parser = argparse.ArgumentParser(description=language.XEH_OPT_DESC, epilog=language.XEH_OPT_EPILOG,
+                                     usage='%(prog)s [OPTIONS] [URL ...]', add_help=False)
+    builtins = config_loader.defaults()
+    entries = {}
+    for title, descriptions in language.CLI_HELP.items():
+        section = parser.add_argument_group(title)
+        for name, description in descriptions.items():
+            entries[name] = (section, description)
+
+    def option(*flags, container=None, **kwargs):
+        key = flags[-1] if flags[-1].startswith('--') else 'url'
+        section, description = entries[key]
+        if 'metavar' not in kwargs and 'choices' not in kwargs:
+            if kwargs.get('type') is _parse_bool:
+                kwargs['metavar'] = 'BOOL'
+            elif kwargs.get('type') in (int, float):
+                kwargs['metavar'] = 'N'
+            elif 'action' not in kwargs or kwargs['action'] == 'append':
+                kwargs['metavar'] = 'VALUE'
+        action = (container or section).add_argument(*flags, help=description, **kwargs)
+        # Never interpolate values from a user's profile into public help.
+        field = 'log_verbose' if action.dest == 'verbose' else action.dest
+        if field in builtins and field not in ('config_file', 'ignored_errors', 'rpc_secret'):
+            value = builtins[field]
+            if value is not None and value != []:
+                action.help += language.CLI_DEFAULT.format(value)
+        return action
+
+    def exclusive(key):
+        group = entries[key][0].add_mutually_exclusive_group()
+        return lambda *flags, **kwargs: option(*flags, container=group, **kwargs)
+
+    option('-u', '--username')
+    option('-k', '--key')
+    option('-c', '--cookie')
+    option('-i', '--interactive', action = 'store_true', default = False)
+    option('--daemon', action = 'store_true', default = _def['daemon'])
+    option('urls', metavar = 'url', type = str, nargs = '*')
+    option('-d', '--dir', default = os.path.abspath(_def['dir']))
     from .quality_policy import MODES, POLICIES, LIMITS
-    parser.add_argument('--download-quality', choices=MODES)
+    option('--download-quality', choices=MODES)
     for key in ('resampled-image-policy','reencoded-image-policy'):
-        parser.add_argument('--'+key, choices=POLICIES)
+        option('--'+key, choices=POLICIES)
     for key in LIMITS:
-        parser.add_argument('--'+key.replace('_','-'), type=lambda s: None if s.lower() in ('none','unlimited') else int(s))
-    parser.add_argument('--quality-request-interval', type=float)
-    parser.add_argument('--quality-adaptive-rate', type=_parse_bool)
-    parser.add_argument('--quality-request-min-interval', type=float)
-    parser.add_argument('--quality-request-max-interval', type=float)
-    parser.add_argument('--existing-image-upgrade', choices=('off','smart','force'))
+        option('--'+key.replace('_','-'), type=lambda s: None if s.lower() in ('none','unlimited') else int(s))
+    option('--quality-request-interval', type=float)
+    option('--quality-adaptive-rate', type=_parse_bool)
+    option('--quality-request-min-interval', type=float)
+    option('--quality-request-max-interval', type=float)
+    option('--existing-image-upgrade', choices=('off','smart','force'))
     for key in ('quality-metadata-check','background-quality-check','allow-preview-fallback','keep-previous-image',
                 'continue-quality-check-after-budget','request-rate-limit-enabled',
                 'share-request-rate-limit','auto-resume-after-site-limit'):
-        parser.add_argument('--'+key, type=_parse_bool)
+        option('--'+key, type=_parse_bool)
     for key in ('quality-metadata-threads','quality-recheck-days','quality-check-lookahead',
                 'site-limit-extra-wait-seconds','site-limit-default-wait-seconds','site-limit-max-resume-attempts'):
-        parser.add_argument('--'+key, type=int)
-    parser.add_argument('--original-quota-policy', choices=('pause-upgrade','stop'))
-    parser.add_argument('-o', '--download-ori',
-                        action = 'store_true', default = _def['download_ori'],
-                        help = i18n.XEH_OPT_o)
-    parser.add_argument('-j', '--jpn-title', type = _parse_bool, metavar = "BOOL", default = _def['jpn_title'],
-                        dest = 'jpn_title', help = i18n.XEH_OPT_j)
-    parser.add_argument('-r', '--rename-ori', type = _parse_bool, metavar = "BOOL", default = _def['rename_ori'],
-                        help = i18n.XEH_OPT_r)
+        option('--'+key, type=int)
+    option('--original-quota-policy', choices=('pause-upgrade','stop'))
+    option('-o', '--download-ori',
+                        action = 'store_true', default = _def['download_ori'])
+    option('-j', '--jpn-title', type = _parse_bool, metavar = "BOOL", default = _def['jpn_title'],
+                        dest = 'jpn_title')
+    option('-r', '--rename-ori', type = _parse_bool, metavar = "BOOL", default = _def['rename_ori'])
 
-    parser.add_argument('-p', '--proxy', action = 'append', default = _def['proxy'],
-                        help = i18n.XEH_OPT_p)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument('--proxy-image', action = 'store_true', default = _def['proxy_image'],
-                        help = i18n.XEH_OPT_proxy_image)
-    group.add_argument('--proxy-image-only', action = 'store_true', default = _def['proxy_image_only'],
-                        help = i18n.XEH_OPT_proxy_image_only)
-    parser.add_argument('--rpc-interface', metavar = "ADDR", default = _def['rpc_interface'],
-                        help = i18n.XEH_OPT_rpc_interface)
-    parser.add_argument('--rpc-port', type = int, metavar = "PORT", default = _def['rpc_port'],
-                        help = i18n.XEH_OPT_rpc_port)
-    parser.add_argument('--rpc-secret', metavar = "...", default = _def['rpc_secret'],
-                        help = i18n.XEH_OPT_rpc_secret)
-    parser.add_argument('--rpc-open-browser', type = _parse_bool, metavar = "BOOL", default = _def['rpc_open_browser'],
-                        help = i18n.XEH_OPT_rpc_open_browser)
-    parser.add_argument('--delete-task-files', type = _parse_bool, metavar = "BOOL", default = _def['delete_task_files'],
-                        dest = 'delete_task_files', help = i18n.XEH_OPT_delete_task_files)
-    parser.add_argument('-a', '--archive', type = _parse_bool, metavar = "BOOL", default = _def['make_archive'],
-                        dest = 'make_archive', help = i18n.XEH_OPT_a)
-    parser.add_argument('--download-range', type = _parse_range, metavar = "a-b,c-d,e", default = None,
-                        dest = 'download_range', help = i18n.XEH_OPT_download_range)
-    parser.add_argument('-t', '--thread', type = int, metavar = 'N',
-                        default = _def['download_thread_cnt'], dest = 'download_thread_cnt',
-                        help = i18n.XEH_OPT_t)
-    parser.add_argument('--timeout', type = int, metavar = "N", default = _def['download_timeout'],
-                        dest = 'download_timeout', help = i18n.XEH_OPT_timeout)
-    parser.add_argument('--low-speed-threshold', type = int, metavar = "N", default = _def['low_speed_threshold'],
-                        dest = 'low_speed_threshold', help = i18n.XEH_OPT_low_speed)
-    parser.add_argument('-f', '--force', action = _AddToListAction,
+    option('-p', '--proxy', action = 'append', default = _def['proxy'])
+    proxy_options = exclusive('--proxy-image')
+    proxy_options('--proxy-image', action = 'store_true', default = _def['proxy_image'])
+    proxy_options('--proxy-image-only', action = 'store_true', default = _def['proxy_image_only'])
+    option('--rpc-interface', metavar = "ADDR", default = _def['rpc_interface'])
+    option('--rpc-port', type = int, metavar = "PORT", default = _def['rpc_port'])
+    option('--rpc-secret', metavar = "...", default = _def['rpc_secret'])
+    option('--rpc-open-browser', type = _parse_bool, metavar = "BOOL", default = _def['rpc_open_browser'])
+    option('--delete-task-files', type = _parse_bool, metavar = "BOOL", default = _def['delete_task_files'],
+                        dest = 'delete_task_files')
+    option('-a', '--archive', type = _parse_bool, metavar = "BOOL", default = _def['make_archive'],
+                        dest = 'make_archive')
+    option('--download-range', type = _parse_range, metavar = "a-b,c-d,e", default = None,
+                        dest = 'download_range')
+    option('-t', '--thread', type = int, metavar = 'N',
+                        default = _def['download_thread_cnt'], dest = 'download_thread_cnt')
+    option('--timeout', type = int, metavar = "N", default = _def['download_timeout'],
+                        dest = 'download_timeout')
+    option('--low-speed-threshold', type = int, metavar = "N", default = _def['low_speed_threshold'],
+                        dest = 'low_speed_threshold')
+    option('-f', '--force', action = _AddToListAction,
                         current = ERR_QUOTA_EXCEEDED in _def['ignored_errors'],
-                        add_value = ERR_QUOTA_EXCEEDED, dest='ignored_errors',
-                        help = i18n.XEH_OPT_f)
-    parser.add_argument('--auto-update', default = _def['auto_update'], choices = ("check", "download", "off"),
-                        dest = 'auto_update', help = i18n.XEH_OPT_auto_update)
-    parser.add_argument('--update-beta-channel', type = _parse_bool, metavar = "BOOL", default = _def['update_beta_channel'],
-                        dest = 'update_beta_channel', help = i18n.XEH_OPT_update_beta_channel)
+                        add_value = ERR_QUOTA_EXCEEDED, dest='ignored_errors')
+    option('--auto-update', default = _def['auto_update'], choices = ("check", "download", "off"),
+                        dest = 'auto_update')
+    option('--update-beta-channel', type = _parse_bool, metavar = "BOOL", default = _def['update_beta_channel'],
+                        dest = 'update_beta_channel')
 
-    parser.add_argument('-l', '--logpath', metavar = '/path/to/eh.log',
-                        dest = 'log_path', default = os.path.abspath(_def['log_path']), help = i18n.XEH_OPT_l)
+    option('-l', '--logpath', metavar = 'PATH',
+                        dest = 'log_path', default = os.path.abspath(_def['log_path']))
 
-    parser.add_argument('-v', '--verbose', action = 'count', default = _def['log_verbose'],
-                        help = i18n.XEH_OPT_v)
-    parser.add_argument('-h','--help', action = 'help', help = i18n.XEH_OPT_h)
-    parser.add_argument('--version', action = 'version',
-                        version = '%s v%s' % (SCRIPT_NAME, display()),
-                        help = i18n.XEH_OPT_version)
-    parser.add_argument('--urls-file', help='Read additional URLs, one per line')
-    parser.add_argument('--no-urls-file',dest='urls_file',action='store_const',const=None,help='Ignore configured URL list; use explicit URLs only')
-    parser.add_argument('--cookie-file', help='Read cookie locally without putting it on command line')
-    parser.add_argument('--image-name-mode', choices=('page','original','id-index-original'),default=_def.get('image_name_mode'),help='Explicit mode overrides --rename-ori; omitted preserves original behavior')
-    parser.add_argument('--image-index-width',type=int,default=_def['image_index_width'])
-    parser.add_argument('--check-image-names',type=_parse_bool,default=_def['check_image_names'],help='Inspect existing mapped filenames before download; default false')
-    parser.add_argument('--rename-existing-images',type=_parse_bool,default=_def['rename_existing_images'],help='Migrate valid existing files when filename inspection is enabled; default true')
-    offline_names=parser.add_mutually_exclusive_group()
-    offline_names.add_argument('--preview-image-names',action='store_true',help='Offline filename plan from manifests; no image reads or changes')
-    offline_names.add_argument('--rename-existing',action='store_true',help='Offline validate and migrate mapped images; requires --check-image-names True')
-    parser.add_argument('--verify-images', type=_parse_bool, default=_def['verify_images'])
-    parser.add_argument('--image-format', choices=('original', 'jpg', 'png', 'webp'), default=_def['image_format'])
-    parser.add_argument('--image-quality', type=int, choices=range(1, 101), default=_def['image_quality'])
-    parser.add_argument('--check-only', action='store_true', help='Offline validation; no network requests')
-    parser.add_argument('--verify-mode', choices=('serial', 'parallel'), default=_def['verify_mode'])
-    parser.add_argument('--verify-cores', type=int, default=_def.get('verify_cores'))
-    parser.add_argument('--verify-cpu-list', default=_def.get('verify_cpu_list'), help='Logical CPU IDs, e.g. 0,2,4,6')
-    parser.add_argument('--verify-level', choices=('full', 'hash', 'quick'), default=_def['verify_level'])
-    parser.add_argument('--verify-io-threads',type=int,default=_def.get('verify_io_threads'))
-    parser.add_argument('--verify-prefetch-mib',type=int,default=_def['verify_prefetch_mib'],
-        help='In-flight compressed image RAM budget in MiB (1..4096); default 512; not total process memory')
-    parser.add_argument('--verify-scheduler', choices=('adaptive','legacy'), help='shared rolling or exclusive batch verification')
-    parser.add_argument('--verify-background-share-percent', type=int, help='target background share when both queues are ready (0..100)')
-    parser.add_argument('--verify-workload-aware', type=_parse_bool, help='interleave expensive images and small files')
-    parser.add_argument('--verify-memory-pressure-guard', type=_parse_bool, help='reduce concurrency on low available RAM')
-    parser.add_argument('--show-verification-resources', type=_parse_bool, help='show shared worker activity')
-    parser.add_argument('--show-animation-progress', type=_parse_bool, help='show decoded frame count')
-    parser.add_argument('--unavailable-gallery-local-policy', choices=('off','check','verified-duplicates'),
-                        help='local handling after confirmed gallery removal')
-    parser.add_argument('--verify-pipeline',type=_parse_bool,default=_def['verify_pipeline'])
-    parser.add_argument('--log-mirror',default=_def.get('log_mirror'),help='Mirror live native records to an additional file')
-    parser.add_argument('--live-download-status',dest='live_download_status',type=_parse_bool,
-                        help='Refresh one download status line in an interactive terminal (true/false)')
-    parser.add_argument('--console-details',dest='log_console_details',type=_parse_bool,default=_def['log_console_details'])
-    parser.add_argument('--adaptive-recovery-mode',choices=('immediate','gradual'))
+    option('-v', '--verbose', action = 'count', default = _def['log_verbose'])
+    option('-h','--help', action = 'help')
+    option('--version', action = 'version',
+                        version = '%s v%s' % (SCRIPT_NAME, display()))
+    option('--urls-file')
+    option('--no-urls-file',dest='urls_file',action='store_const',const=None)
+    option('--cookie-file')
+    option('--image-name-mode', choices=('page','original','id-index-original'),default=_def.get('image_name_mode'))
+    option('--image-index-width',type=int,default=_def['image_index_width'])
+    option('--check-image-names',type=_parse_bool,default=_def['check_image_names'])
+    option('--rename-existing-images',type=_parse_bool,default=_def['rename_existing_images'])
+    offline_names = exclusive('--preview-image-names')
+    offline_names('--preview-image-names',action='store_true')
+    offline_names('--rename-existing',action='store_true')
+    option('--verify-images', type=_parse_bool, default=_def['verify_images'])
+    option('--image-format', choices=('original', 'jpg', 'png', 'webp'), default=_def['image_format'])
+    option('--image-quality', type=int, choices=range(1, 101), metavar='1..100', default=_def['image_quality'])
+    option('--check-only', action='store_true')
+    option('--verify-mode', choices=('serial', 'parallel'), default=_def['verify_mode'])
+    option('--verify-cores', type=int, default=_def.get('verify_cores'))
+    option('--verify-cpu-list', default=_def.get('verify_cpu_list'))
+    option('--verify-level', choices=('full', 'hash', 'quick'), default=_def['verify_level'])
+    option('--verify-io-threads',type=int,default=_def.get('verify_io_threads'))
+    option('--verify-prefetch-mib',type=int,default=_def['verify_prefetch_mib'])
+    option('--verify-scheduler', choices=('adaptive','legacy'))
+    option('--verify-background-share-percent', type=int)
+    option('--verify-workload-aware', type=_parse_bool)
+    option('--verify-memory-pressure-guard', type=_parse_bool)
+    option('--show-verification-resources', type=_parse_bool)
+    option('--show-animation-progress', type=_parse_bool)
+    option('--unavailable-gallery-local-policy', choices=('off','check','verified-duplicates'))
+    option('--verify-pipeline',type=_parse_bool,default=_def['verify_pipeline'])
+    option('--log-mirror',default=_def.get('log_mirror'))
+    option('--live-download-status',dest='live_download_status',type=_parse_bool)
+    option('--console-details',dest='log_console_details',type=_parse_bool,default=_def['log_console_details'])
+    option('--adaptive-recovery-mode',choices=('immediate','gradual'))
     for key in ('background-independent-local-check','background-local-check-during-site-wait',
                 'foreground-precheck-priority'):
-        parser.add_argument('--'+key,type=_parse_bool)
+        option('--'+key,type=_parse_bool)
     for key in ('background-directory-lookahead','background-manifest-lookahead','background-metadata-lookahead',
                 'background-local-workers','background-metadata-workers'):
-        parser.add_argument('--'+key,type=int)
-    parser.add_argument('--background-precheck-enabled',type=_parse_bool,default=_def['background_precheck_enabled'])
-    parser.add_argument('--background-precheck-lookahead',type=int,default=_def['background_precheck_lookahead'])
-    parser.add_argument('--background-precheck-log',default=_def.get('background_precheck_log'),help='Separate background log; never foreground/mirror log')
-    parser.add_argument('--sequential-galleries',type=_parse_bool,default=_def['sequential_galleries'])
-    parser.add_argument('--replay-log',help='Replay historical WARN/ERROR with original timestamps and native terminal colors; no download')
-    parser.add_argument('--batch-progress',action='store_true',help='Per-URL progress in a single original-entry process')
-    parser.add_argument('--batch-result-file',help='Atomic batch summary for the full launcher')
-    parser.add_argument('--verify-originals', type=_parse_bool, default=_def['verify_originals'])
-    from .naming import DEFAULTS as naming_defaults
-    parser.add_argument('--gallery-name', default=_def['gallery_name'],
-                        help='Gallery folder template; default: {title}')
-    parser.add_argument('--gallery-name-conflict', choices=('error','suffix-id'), default=_def['gallery_name_conflict'])
-    parser.add_argument('--name-list-separator', default=_def['name_list_separator'])
-    parser.add_argument('--name-max-values', type=int, default=_def['name_max_values'])
-    parser.add_argument('--name-aliases-file', default=_def.get('name_aliases_file'))
-    parser.add_argument('--name-truncate', type=_parse_bool, default=_def['name_truncate'])
-    parser.add_argument('--name-truncate-mode', choices=('prefix','keep-id'), default=_def['name_truncate_mode'])
-    parser.add_argument('--dir-name-max-utf8-bytes', type=int, default=_def['dir_name_max_utf8_bytes'])
-    parser.add_argument('--smb-dir-name-max-utf8-bytes', type=lambda s: None if s.lower()=='none' else int(s),
-                        default=_def['smb_dir_name_max_utf8_bytes'], help='SMB directory byte cap, or None to inherit')
-    parser.add_argument('--directory-name-auto-retry', type=_parse_bool, default=_def['directory_name_auto_retry'])
-    parser.add_argument('--file-name-max-utf8-bytes', type=int, default=_def['file_name_max_utf8_bytes'])
-    parser.add_argument('--path-max-utf16-units', type=int, default=_def['path_max_utf16_units'])
-    parser.add_argument('--preview-names', action='store_true', help='Offline naming preview of existing manifests; no image reads')
-    parser.add_argument('--config',dest='config_file')
-    parser.add_argument('--show-config',action='store_true',help='Print effective grouped configuration and source; no cookies/network/output writes')
-    parser.add_argument('--runtime-enabled',type=_parse_bool)
-    parser.add_argument('--runtime-dir')
-    parser.add_argument('--keep-recent-runs',dest='log_keep_recent_runs',type=int)
-    parser.add_argument('--clean-temp-after-success',dest='cleanup_temp_after_success',type=_parse_bool)
-    parser.add_argument('--original-backup-policy',choices=('always','converted-only','never'))
-    parser.add_argument('--compact-manifests',action='store_true',help='Offline metadata-only manifest compaction; no image reads or HTTP')
-    parser.add_argument('--cleanup-superseded-images',type=_parse_bool)
-    parser.add_argument('--legacy-cleanup-policy',choices=('report','duplicates','verified','complete'))
-    parser.add_argument('--cleanup-log-examples',type=int)
-    parser.add_argument('--legacy-cleanup-audit',metavar='CSV',
-                        help='Reviewed page hashes for --cleanup-existing --gallery-id; use --dry-run first')
-    parser.add_argument('--cleanup-existing',action='store_true',help='Offline full validation and manifest-owned temporary cleanup')
-    parser.add_argument('--gallery-id',action='append',help='Limit offline cleanup to these gallery IDs')
-    parser.add_argument('--dry-run',action='store_true',help='Preview cleanup; no gallery/image/cache writes')
+        option('--'+key,type=int)
+    option('--background-precheck-enabled',type=_parse_bool,default=_def['background_precheck_enabled'])
+    option('--background-precheck-lookahead',type=int,default=_def['background_precheck_lookahead'])
+    option('--background-precheck-log',default=_def.get('background_precheck_log'))
+    option('--sequential-galleries',type=_parse_bool,default=_def['sequential_galleries'])
+    option('--replay-log')
+    option('--batch-progress',action='store_true')
+    option('--batch-result-file')
+    option('--verify-originals', type=_parse_bool, default=_def['verify_originals'])
+    option('--gallery-name', default=_def['gallery_name'])
+    option('--gallery-name-conflict', choices=('error','suffix-id'), default=_def['gallery_name_conflict'])
+    option('--name-list-separator', default=_def['name_list_separator'])
+    option('--name-max-values', type=int, default=_def['name_max_values'])
+    option('--name-aliases-file', default=_def.get('name_aliases_file'))
+    option('--name-truncate', type=_parse_bool, default=_def['name_truncate'])
+    option('--name-truncate-mode', choices=('prefix','keep-id'), default=_def['name_truncate_mode'])
+    option('--dir-name-max-utf8-bytes', type=int, default=_def['dir_name_max_utf8_bytes'])
+    option('--smb-dir-name-max-utf8-bytes', type=lambda s: None if s.lower()=='none' else int(s),
+                        default=_def['smb_dir_name_max_utf8_bytes'])
+    option('--directory-name-auto-retry', type=_parse_bool, default=_def['directory_name_auto_retry'])
+    option('--file-name-max-utf8-bytes', type=int, default=_def['file_name_max_utf8_bytes'])
+    option('--path-max-utf16-units', type=int, default=_def['path_max_utf16_units'])
+    option('--preview-names', action='store_true')
+    option('--config',dest='config_file')
+    option('--show-config',action='store_true')
+    option('--runtime-enabled',type=_parse_bool)
+    option('--runtime-dir')
+    option('--keep-recent-runs',dest='log_keep_recent_runs',type=int)
+    option('--clean-temp-after-success',dest='cleanup_temp_after_success',type=_parse_bool)
+    option('--original-backup-policy',choices=('always','converted-only','never'))
+    option('--compact-manifests',action='store_true')
+    option('--cleanup-superseded-images',type=_parse_bool)
+    option('--legacy-cleanup-policy',choices=('report','duplicates','verified','complete'))
+    option('--cleanup-log-examples',type=int)
+    option('--legacy-cleanup-audit',metavar='CSV')
+    option('--cleanup-existing',action='store_true')
+    option('--gallery-id',action='append')
+    option('--dry-run',action='store_true')
     parser.add_argument('--prepare-launcher',metavar='BRIDGE',help=argparse.SUPPRESS)
     parser.add_argument('--finish-launcher',metavar='RUN_DIR',help=argparse.SUPPRESS)
     parser.add_argument('--run-directory',help=argparse.SUPPRESS)
     parser.add_argument('--run-exit-code',type=int,default=0,help=argparse.SUPPRESS)
     parser.set_defaults(**_def)
+    return parser
+
+
+def parse_opt(profile=None):
+    preliminary, defaults, origins, selected = profile or startup_profile()
+    parser = build_parser(defaults)
     if any(arg.split('=',1)[0] in ('-p','--proxy') for arg in sys.argv[1:]):parser.set_defaults(proxy=[])
     args = parser.parse_args()
     args.config_file=selected
