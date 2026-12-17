@@ -3,7 +3,6 @@
 # Contributor:
 #      fffonion        <fffonion@gmail.com>
 
-from __future__ import absolute_import
 import os
 import re
 import sys
@@ -22,10 +21,7 @@ from .util import logger
 from .const import *
 from .version import display
 from .worker import *
-if PY3K:
-    from queue import Queue, Empty
-else:
-    from Queue import Queue, Empty
+from queue import Queue, Empty
 
 from . import configuration as config_loader
 from .errors import PageError, SiteStopped, report_internal, diagnostic
@@ -33,8 +29,6 @@ from .errors import PageError, SiteStopped, report_internal, diagnostic
 class xeHentai(object):
     def __init__(self, configuration=None):
         self.verstr = display()
-        if VERSION_UPDATE:
-            self.verstr = "%s-%s(%s)" % (self.verstr, VERSION_UPDATE[:7], VERSION_UPDATE_LOADER)
         self.logger = logger.Logger()
         self._exit = False
         self._user_cancelled = False
@@ -97,7 +91,7 @@ class xeHentai(object):
         if cfg_dict.get('dir') and not os.path.exists(cfg_dict['dir']):
             try:
                 os.makedirs(cfg_dict['dir'])
-            except OSError as ex:  # Python >2.5
+            except OSError as ex:
                 self.logger.error(i18n.ERR_CANNOT_CREATE_DIR % cfg_dict['dir'])
         if not self.rpc and self.cfg['rpc_port'] and self.cfg['rpc_interface']:
             self.rpc = RPCServer(self, (self.cfg['rpc_interface'], int(self.cfg['rpc_port'])),
@@ -263,10 +257,6 @@ class xeHentai(object):
                 mon = Monitor(req, self.proxy, task.logger, task, ignored_errors=task.config['ignored_errors'],
                     exit_check=lambda unused:self._exit >= XEH_STATE_FULL_EXIT)
                 _ = ['down-%d' % (i + 1) for i in range(task.config['download_thread_cnt'])]
-                # if we jumpstart from a saved session to DOQNLOAD
-                # there will be no scan_thread
-                # if task.state >= TASK_STATE_SCAN_PAGE:
-                #    _ += ['list-1']
                 if task.state >= TASK_STATE_SCAN_IMG:
                     _ += ['scan-%d' % (i + 1) for i in range(task.config['scan_thread_cnt'])]
                 mon.set_vote_ns(_)
@@ -327,23 +317,7 @@ class xeHentai(object):
                     task.state = TASK_STATE_FAILED
                     break
 
-            # elif task.state == TASK_STATE_GET_HATHDL: # download hathdl
-            #     r = req.request("GET",
-            #         "%s/hathdler.php?gid=%s&t=%s" % (task.base_url(), task.gid, task.sethash),
-            #         filters.flt_hathdl,
-            #         lambda x:(task.meta.update(x),
-            #             task.guess_ori(),
-            #             task.scan_downloaded()),
-            #                 #task.meta['has_ori'] and task.config['download_ori'])),
-            #         lambda x:task.set_fail(x),)
-            #     self.logger.info(i18n.TASK_WILL_DOWNLOAD_CNT % (
-            #         task_guid, task.meta['total'] - len(task._flist_done),
-            #         task.meta['total']))
             elif task.state == TASK_STATE_SCAN_PAGE:
-                # if task.config['fast_scan'] and not task.has_ori:
-                #     self.logger.info(i18n.TASK_FAST_SCAN % task.guid)
-                #     for p in task.meta['filelist']:
-                #         task.queue_wrapper(task.page_q.put, pichash = p)
                 # else:
                 # scan by our own, should not be here currently
                 # start backup thread
@@ -400,7 +374,6 @@ class xeHentai(object):
                         None, task.logger)
                         # we don't need proxy_image in the scan thread
                         # we use default timeout in the scan thread
-                    # _._exit = lambda t: t._finish_queue()
                     self._all_threads[TASK_STATE_SCAN_IMG].append(_)
                     _.start()
                 # A scan worker may already have committed the last local
@@ -634,14 +607,8 @@ class xeHentai(object):
         for task in list(self._all_tasks.values()):
             if hasattr(task, '_verifier'):
                 task._verifier.close()
-        # let's send a request to rpc server to unblock it
         if self.rpc:
-            self.rpc._exit = lambda x:True
-            import requests
-            try:
-                requests.get("http://%s:%s/" % (self.cfg['rpc_interface'], self.cfg['rpc_port']))
-            except:
-                pass
+            self.rpc._exit = lambda _: True
             self.rpc.join()
         self._verification_runtime.close()
         self.logger.clear_download(self.site_gate)
@@ -769,7 +736,3 @@ class xeHentai(object):
         if 'ipb_member_id' in self.cookies and 'ipb_pass_hash' in self.cookies:
             self.has_login = True
         return ERR_NO_ERROR, None
-
-
-if __name__ == '__main__':
-    pass

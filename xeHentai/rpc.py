@@ -10,26 +10,19 @@ import zipfile
 import traceback
 from hashlib import md5
 from threading import Thread
-import zlib
-import requests
-import pickle
+from contextlib import nullcontext
+from hmac import compare_digest
+from . import webui
 from .const import *
 from .const import __version__
 from .i18n import i18n
-if PY3K:
-    from socketserver import ThreadingMixIn
-    from http.server import HTTPServer, BaseHTTPRequestHandler
-    from io import BytesIO as StringIO
-    from urllib.parse import urlparse
-else:
-    from SocketServer import ThreadingMixIn
-    from BaseHTTPServer import HTTPServer, BaseHTTPRequestHandler
-    from cStringIO import StringIO 
-    from urlparse import urlparse
+from socketserver import ThreadingMixIn
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from io import BytesIO as StringIO
+from urllib.parse import urlparse
 
 cmdre = re.compile("([a-z])([A-Z])")
-pathre = re.compile("/(?:jsonrpc|img/|zip/|static/|ui/$)")
-staticre = re.compile("/static/")
+pathre = re.compile(r"^/(?:jsonrpc/?$|img/|zip/|ui/(?:app\.js)?$)")
 imgpathre = re.compile("/img/")
 zippathre = re.compile("/zip/")
 
@@ -53,33 +46,27 @@ class RPCServer(Thread):
         except Exception as ex:
             self.logger.error(i18n.RPC_CANNOT_BIND % traceback.format_exc())
         else:
-            self.logger.info(i18n.RPC_STARTED % (self.bind_addr[0], self.bind_addr[1]))
-            url = "http://%s:%s/ui/#host=%s,port=%s,https=no" % (
-                self.bind_addr[0], self.bind_addr[1],
-                self.bind_addr[0], self.bind_addr[1]
-            )
-            if self.secret:
-                url = url + ",token=" + self.secret
+            port = self.server.server_port
+            host = self.bind_addr[0]
+            self.logger.info(i18n.RPC_STARTED % (host, port))
+            url = "http://%s:%s/ui/" % ('127.0.0.1' if host in ('0.0.0.0','') else host, port)
             if self.open_browser:
                 import webbrowser
                 webbrowser.open(url)
             else:
                 self.logger.info(i18n.RPC_WEBUI_PATH % url)
-            while not self._exit("rpc"):
-                self.server.handle_request()
+            # Periodically check for cancellation without sending a wake-up HTTP request.
+            self.server.timeout = 0.25
+            with self.server:
+                while not self._exit("rpc"):
+                    self.server.handle_request()
 
 def is_readable_obj(obj):
     return hasattr(obj, "read")
 
-def is_str_obj(obj):
-    if PY3K:
-        return isinstance(obj, str)
-    return isinstance(obj, basestring)
-
 def hash_link(secret, url):
     _ = "%s-xehentai-%s" % (secret if secret else "", url)
-    if PY3K:
-        _ = _.encode('utf-8')
+    _ = _.encode('utf-8')
     return md5(_).hexdigest()[:8]
 
 def gen_thumbnail(fh, args):
@@ -106,7 +93,7 @@ def gen_thumbnail(fh, args):
     
 def jsonrpc_resp(request, ret = None, error_code = None, error_msg = None):
     r = {
-        "id":None if not request["id"] else request["id"],
+        "id":request["id"],
         "jsonrpc":"2.0",
     }
     if error_code:
@@ -120,7 +107,7 @@ def jsonrpc_resp(request, ret = None, error_code = None, error_msg = None):
 
 def path_filter(func):
     def f(self):
-        if not pathre.match(self.path):
+        if not pathre.match(self.path.partition('?')[0]):
             self.send_response(404)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
@@ -129,55 +116,32 @@ def path_filter(func):
         func(self)
     return f
 
-def load_cache():
-    if os.path.exists(STATIC_CACHE_FILE):
-        try:
-            with open(STATIC_CACHE_FILE, "rb") as f:
-                r = zlib.decompress(f.read())
-                r = pickle.loads(r)
-                if 'v' in r or r['v'] == STATIC_CACHE_VERSION:
-                    return r
-        except:
-            pass
-    return { "v": STATIC_CACHE_VERSION }
-
-def save_cache(static_cache):
-    r = pickle.dumps(static_cache)
-    r = zlib.compress(r)
-    with open(STATIC_CACHE_FILE, "wb") as f:
-        f.write(r)
-
-static_cache = load_cache()
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30
 
     def __init__(self, xeH, secret, *args):
         self.secret = secret
         self.args = args
         self.xeH = xeHentaiRPCExtended(xeH, secret)
-        self.http = requests.Session()
         BaseHTTPRequestHandler.__init__(self, *args)
 
     def version_string(self):
         return version_str
     
     def serve_file(self, f):
-        if hasattr(self.xeH, "_monitor"):
-            _task = self.xeH._monitor.task
-            # needed to lock between archiver
-            _task._f_lock.acquire()
-        f.seek(0, os.SEEK_END)
-        size = f.tell()
-        self.xeH.logger.verbose("GET %s 200 %d %s" % (self.path, size, self.client_address[0]))
-        self.send_header("Content-Length", size)
-        f.seek(0, os.SEEK_SET)
-        self.end_headers()
-        while True:
-            buf = f.read(51200)
-            if not buf:
-                break
-            self.wfile.write(buf)
-        if hasattr(self.xeH, "_monitor"):
-            _task._f_lock.release()
+        task = getattr(getattr(self.xeH, '_monitor', None), 'task', None)
+        with task._f_lock if task else nullcontext():
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            self.xeH.logger.verbose("GET %s 200 %d %s" % (self.path, size, self.client_address[0]))
+            self.send_header("Content-Length", size)
+            f.seek(0, os.SEEK_SET)
+            self.end_headers()
+            while True:
+                buf = f.read(51200)
+                if not buf:
+                    break
+                self.wfile.write(buf)
         return size
 
     def do_OPTIONS(self):
@@ -195,6 +159,8 @@ class Handler(BaseHTTPRequestHandler):
         rt = b''
         mime = "text/html"
         path = self.path
+        if path.startswith('/ui/'):
+            path = path.partition('?')[0]
         while True:
             if imgpathre.match(path):
                 args = dict(q.split("=") for q in urlparse(path).query.split("&") if q)
@@ -207,6 +173,9 @@ class Handler(BaseHTTPRequestHandler):
                 if right_hash != _hash:
                     self.xeH.logger.warning("RPC: hash mismatch %s != %s" % (right_hash, _hash))
                     code = 403
+                    break
+                if guid not in self.xeH._all_tasks or not fid.isdecimal():
+                    code = 404
                     break
                 path, f, mime = self.xeH._get_image_path(guid, fid)
                 if not f or not os.path.exists(os.path.join(path, f)):
@@ -230,7 +199,6 @@ class Handler(BaseHTTPRequestHandler):
                 if _error:
                     self.xeH.logger.warning("RPC: PIL needed for generating thumbnail")
             elif zippathre.match(path):
-                # args = urlparse(_).query
                 _ = urlparse(path).path.split("/")
                 if len(_) < 5:
                     code = 400
@@ -249,96 +217,50 @@ class Handler(BaseHTTPRequestHandler):
                     code = 404
                     break
                 rt = open(f, 'rb')
-            elif path == "/ui/" or staticre.match(path):
-                if path == "/ui/":
-                    path = "/"
-                while True:
-                    cache_rt = None
-                    should_clear_cache = False
-                    headers = { "User-Agent":  version_str }
-                    if path in static_cache:
-                        cache_rt, mime, tm, lms = static_cache[path]
-                        if PY3K and not isinstance(cache_rt, bytes):
-                            cache_rt = bytes(cache_rt, 'ascii')
-                        if time.time() - STATIC_CACHE_TTL < tm:
-                            rt = StringIO(cache_rt)
-                            break
-                        should_clear_cache = True
-                        headers['If-Modified-Since'] = lms
-
-                    req_start_tm = time.time()
-                    r = None
-                    try:
-                        r = self.http.get("http://xehentai.yooooo.us%s?_=%d" %(path, time.time()),
-                            headers=headers, timeout=10)
-                    except Exception as ex:
-                        self.xeH.logger.warn("error pulling %s from remote server: %s" % (path, ex))
-                    self.xeH.logger.verbose("%.2fs taken to pull %s from remote server %s bytes" % (
-                                            time.time() - req_start_tm, path, r and len(r.content) or 0))
-                    if r and r.status_code == 200:
-                        rt = StringIO(r.content)
-                        mime = r.headers['Content-type']
-                        if should_clear_cache:
-                            # clear all keys, since the js/css hash may change
-                            static_cache.clear()
-                        static_cache[path] = [r.content, mime, time.time(), r.headers['Last-Modified']]
-                        save_cache(static_cache)
-                    elif r and r.status_code == 304:
-                        # so this is tricky: if we hit /ui/ first and it's not expired
-                        # then all other assets should not expire
-                        if path == "/":
-                            for k in static_cache:
-                                if k != "v":
-                                    static_cache[k][2] = time.time()
-                            save_cache(static_cache)
-                        rt = StringIO(cache_rt)
-                    elif cache_rt:
-                        self.xeH.logger.warn("serving stale cache %s" % (path))
-                        rt = StringIO(cache_rt)
-                    else:
-                        rt = jsonrpc_resp({"id":None}, error_code = ERR_RPC_INVALID_REQUEST)
-                    break
+            elif path in ("/ui/", "/ui/app.js"):
+                script = path.endswith(".js")
+                mime = ("text/javascript" if script else "text/html") + "; charset=utf-8"
+                rt = webui.SCRIPT if script else webui.PAGE
             else:
                 # fallback to rpc request
-                rt = jsonrpc_resp({"id":None}, error_code = ERR_RPC_INVALID_REQUEST)
+                rt = jsonrpc_resp({"id":None}, error_code = ERR_RPC_INVALID_REQUEST).encode()
                 mime = "application/json-rpc"
             break
 
         self.send_response(code)
         self.send_header("Access-Control-Allow-Origin", "*")
+        if path in ("/ui/", "/ui/app.js"):
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", mime)
         
         if is_readable_obj(rt):
-            size = self.serve_file(rt)
-            rt.close()
+            with rt:
+                size = self.serve_file(rt)
         else:
-            self.xeH.logger.verbose("GET %s 200 %d %s" % (self.path, len(rt), self.client_address[0]))
+            self.xeH.logger.verbose("GET %s %d %d %s" % (self.path, code, len(rt), self.client_address[0]))
             self.send_header("Content-Length", len(rt))
             self.end_headers()
             self.wfile.write(rt)
-        self.wfile.write(b'\n')
         return
 
     @path_filter
     def do_POST(self):
-        _get_header = lambda h: self.headers.get_all(h)[0] if PY3K else \
-            self.headers.getheader(h)
-        d = self.rfile.read(int(_get_header('Content-Length')))
+        if self.path.partition('?')[0] not in ('/jsonrpc', '/jsonrpc/'):
+            self.send_error(404)
+            return
         code = 200
-        rt = b''
         while True:
             try:
-                if PY3K:
-                    d = d.decode('utf-8')
-                j = json.loads(d)
-                assert('method' in j and j['method'] != None and 'id' in j)
-            except ValueError:
+                body = self.rfile.read(max(0, int(self.headers.get('Content-Length', 0))))
+                j = json.loads(body.decode('utf8'))
+            except (ValueError, UnicodeError):
                 code = 400
-                rte = jsonrpc_resp({"id":None}, error_code = ERR_RPC_PARSE_ERROR)
+                rt = jsonrpc_resp({"id":None}, error_code=ERR_RPC_PARSE_ERROR)
                 break
-            except AssertionError:
+            if not isinstance(j,dict) or not isinstance(j.get('method'),str) or 'id' not in j:
                 code = 400
-                rt = jsonrpc_resp({"id":None}, error_code = ERR_RPC_INVALID_REQUEST)
+                rt = jsonrpc_resp({"id":None}, error_code=ERR_RPC_INVALID_REQUEST)
                 break
             cmd = re.findall(r"xeH\.(.+)", j['method'])
             if not cmd:
@@ -351,28 +273,20 @@ class Handler(BaseHTTPRequestHandler):
                 code = 404
                 rt = jsonrpc_resp({"id":j['id']}, error_code = ERR_RPC_METHOD_NOT_FOUND)
                 break
-            params = ([], {}) if 'params' not in j else j['params']
-            if self.secret:
-                authorized = False
-                while True:
-                    if len(params[0]) == 0:
-                        break
-                    secret = params[0][0]
-                    if not PY3K and isinstance(secret, unicode):
-                        secret = secret.encode('utf-8')
-                    if is_str_obj(secret) and re.findall("token:%s" % self.secret, secret):
-                        params[0].pop(0)
-                        authorized = True
-                    break
-                if not authorized:
-                    code = 403
-                    rt = jsonrpc_resp({"id":j['id']}, error_code = ERR_RPC_UNAUTHORIZED)
-                    break
-            self.xeH.logger.verbose("RPC from: %s, cmd: %s, params: %s" % (self.client_address[0], cmd, params))
+            params = j.get('params', [[], {}])
+            if (not isinstance(params, list) or len(params) != 2
+                    or not isinstance(params[0], list) or not isinstance(params[1], dict)):
+                code = 400
+                rt = jsonrpc_resp(j, error_code=ERR_RPC_INVALID_PARAMS)
+                break
+            args = params[0]
+            token = args.pop(0) if args and isinstance(args[0], str) and args[0].startswith('token:') else ''
+            if self.secret and not compare_digest(token.encode(), ('token:'+self.secret).encode()):
+                code = 403
+                rt = jsonrpc_resp(j, error_code=ERR_RPC_UNAUTHORIZED)
+                break
+            self.xeH.logger.verbose("RPC from: %s, cmd: %s" % (self.client_address[0], cmd))
             try:
-                # pop out token if extra token is found
-                if len(params[0]) > 0 and 'token:' in params[0][0]:
-                    del params[0][0]
                 cmd_rt = getattr(self.xeH, cmd_r)(*params[0], **params[1])
             except (ValueError, TypeError) as ex:
                 self.xeH.logger.verbose("RPC exec error:\n%s" % traceback.format_exc())
@@ -390,10 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json-rpc")
         self.send_header("Content-Length", len(rt))
         self.end_headers()
-        if PY3K:
-            rt = rt.encode('utf-8')
-        self.wfile.write(rt)
-        self.wfile.write(b'\n')
+        self.wfile.write(rt.encode("utf8"))
         return
 
 
@@ -424,6 +335,15 @@ class xeHentaiRPCExtended(object):
                 ret['queue_finished'] = 0
         return ERR_NO_ERROR, ret
     
+    def task_summary(self):
+        """Only expose the fields used by the bundled task list."""
+        return ERR_NO_ERROR, [
+            dict(guid=t.guid, gid=getattr(t,'gid',None), state=t.state,
+                 title=t.meta.get('title'), total=t.meta.get('total',0),
+                 finished=t.meta.get('finished',0))
+            for t in list(self._all_tasks.values())
+        ]
+
     def get_config(self):
         rt = {k: v for k, v in self.cfg.items() if not k.startswith('rpc_') and k not in ('urls',)}
         return ERR_NO_ERROR, rt
@@ -451,7 +371,7 @@ class xeHentaiRPCExtended(object):
     def _get_image_path(self, guid, fid):
         mime_map = {
             "jpg": "image/jpeg",
-            "jepg": "image/jpeg",
+            "jpeg": "image/jpeg",
             "png": "image/png",
             "gif": "image/gif",
             "bmp": "image/bmp",
@@ -475,7 +395,7 @@ class xeHentaiRPCExtended(object):
     
     def _get_archive_path(self, guid):
         if guid not in self._all_tasks:
-            return None, None
+            return None
         t = self._all_tasks[guid]
         st = time.time()
         pth = t.make_archive(False)
@@ -497,7 +417,7 @@ class xeHentaiRPCExtended(object):
                 start = int(request_range)
             else:
                 start = int(_[0])
-            end = int(_[0]) + 1
+            end = int(_[-1]) + 1
         rt = []
         for fid in range(start, end):
             if fid in t.renamed_map:
@@ -514,5 +434,5 @@ class xeHentaiRPCExtended(object):
         return getattr(self.xeH, k)
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
-    """Handle requests in a separate thread."""
-    pass
+    """Idle browser connections must not block engine shutdown."""
+    daemon_threads = True
