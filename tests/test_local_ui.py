@@ -112,3 +112,39 @@ class LocalUiTests(unittest.TestCase):
                 self.stop.set()
                 self.rpc.join(2)
                 self.assertFalse(self.rpc.is_alive())
+
+    def test_rpc_page_range_folder_thumbnail_and_zip(self):
+        import io
+        from pathlib import Path
+        import tempfile
+        import zipfile
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/'fixture'
+            folder.mkdir()
+            names = {i:'42_%06d_fixture.png' % i for i in range(1,4)}
+            task = SimpleNamespace(guid='job',meta={'total':3},renamed_map=names,
+                                   config={'make_archive':False},get_fpath=lambda:str(folder))
+            self.engine._all_tasks['job'] = task
+            for fid, name in names.items():
+                Image.new('RGB',(16,8),(fid*32,50,100)).save(folder/name)
+            payload = json.dumps(dict(jsonrpc='2.0',id=1,method='xeH.getImage',
+                                      params=[['token:test+secret','job','1,3'],{}]))
+            code, body = self.request('POST','/jsonrpc',payload)
+            self.assertEqual(code,200)
+            links = json.loads(body)['result']
+            self.assertEqual(len(links),3)
+            for fid, link in enumerate(links,1):
+                self.assertEqual(self.request('GET',link),(200,(folder/names[fid]).read_bytes()))
+            code, thumb = self.request('GET',links[1]+'?w=8')
+            self.assertEqual(code,200)
+            with Image.open(io.BytesIO(thumb)) as img:
+                self.assertEqual(img.size,(8,4))
+            name = names[2]
+            data = (folder/name).read_bytes()
+            with zipfile.ZipFile(folder.with_suffix('.zip'),'w') as z:
+                z.writestr(name,data)
+            (folder/name).unlink()
+            self.assertEqual(self.request('GET',links[1])[0],404)
+            task.config['make_archive'] = True
+            self.assertEqual(self.request('GET',links[1]),(200,data))
