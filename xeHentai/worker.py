@@ -9,7 +9,6 @@ from collections import deque
 import time
 import random
 import requests
-from requests.adapters import HTTPAdapter
 import traceback
 from threading import Thread, RLock
 from . import util
@@ -17,14 +16,8 @@ from .errors import request_kind, SiteStopped, transport_error, diagnostic, tran
 from .const import *
 from .i18n import i18n
 from .proxy import PoolException, LowSpeedException
-if PY3K:
-    from queue import Queue, Empty
-    from urllib.parse import urlparse, urlunparse
-else:
-    from Queue import Queue, Empty
-    from urlparse import urlparse, urlunparse
-
-# pinfo = {'http':'socks5://127.0.0.1:16963', 'https':'socks5://127.0.0.1:16963'}
+from queue import Queue, Empty
+from urllib.parse import urljoin, urlparse
 
 class _FakeResponse(object):
     def __init__(self, url):
@@ -32,41 +25,6 @@ class _FakeResponse(object):
         self.content = None
         self.url = self._real_url = url
         self.headers = {}
-
-class FallbackIpAdapter(HTTPAdapter):
-    def __init__(self, ip_map=FALLBACK_IP_MAP, **kwargs):
-        self.ip_map = ip_map
-        kwargs.update({'max_retries': 1})
-        requests.adapters.HTTPAdapter.__init__(self, **kwargs)
-
-    # override
-    def get_connection(self, url, proxies=None):
-        if not proxies:
-            parsed = urlparse(url)
-            _hostname = parsed.hostname
-            _scheme = parsed.scheme
-            if _hostname in self.ip_map:
-                _parsed = list(parsed)
-                # alter the hostname
-                _hostname = '%s%s' % (random.choice(self.ip_map[_hostname]),
-                                        (":%d" % parsed.port) if parsed.port else "")
-                _scheme = 'https'
-            return self.poolmanager.connection_from_host(_hostname, parsed.port, scheme=_scheme,
-                                                            pool_kwargs={'assert_hostname': parsed.hostname})
-        else:
-            # fallback
-            return requests.adapters.HTTPAdapter.get_connection(self, url, proxies)
-    
-    def add_headers(self, request, **kwargs):
-        if not request.headers.get('Host'):
-            parsed = urlparse(request.url)
-            request.headers['Host'] = parsed.hostname
-    
-    def cert_verify(self, conn, url, verify, cert):
-        # let the super run verify process
-        if url.startswith('http://'):
-            url = "https://%s" % url[7:]
-        return requests.adapters.HTTPAdapter.cert_verify(self, conn, url, verify, cert)
 
 def _buffer_stream_notice(response):
     """Inspect short text in place of an image before taking the shared gate lock."""
@@ -91,13 +49,10 @@ def _buffer_stream_notice(response):
 
 
 class HttpReq(object):
-    def __init__(self, headers = {}, proxy = None, proxy_policy = None, retry = 10, timeout = 20, logger = None, tname = "main"):
+    def __init__(self, headers = None, proxy = None, proxy_policy = None, retry = 10, timeout = 20, logger = None, tname = "main"):
         self.session = requests.Session()
-        self.session.headers = headers
-        for u in ('forums.e-hentai.org', 'e-hentai.org', 'exhentai.org'):
-            self.session.mount('http://%s' % u, FallbackIpAdapter())
-            self.session.mount('https://%s' % u, FallbackIpAdapter())
-        self.session.mount('http://', HTTPAdapter(max_retries=0))
+        self.session.headers = headers if headers is not None else {}
+        # Requests defaults to zero adapter retries. The site gate owns retry timing.
         self.retry = retry
         self.timeout = timeout
         self.proxy = proxy
@@ -118,31 +73,38 @@ class HttpReq(object):
                 gate.release(self)
 
     def _request(self,method,url,_filter,suc,fail,data,stream_cb):
+        gate = getattr(self, "site_gate", None)
         retry = 0
         url_history = [url]
         while retry < self.retry:
             if getattr(self, '_exit', lambda unused:False)(self): return None
             if getattr(self, '_keepalive', None) and self._keepalive(self): return None
             try:
-                headers = {}
-                if getattr(self, '_quality_request', False):
-                    host = urlparse(url).hostname
-                    if host not in ('exhentai.org','e-hentai.org','g.e-hentai.org'):
-                        if not stream_cb:
-                            return _filter(_FakeResponse(url_history[0]), suc, fail)
-                        for field in list(self.session.headers):
-                            if field.lower() in ('cookie','authorization'):
-                                self.session.headers.pop(field)
+                parsed = urlparse(url)
+                site = parsed.hostname in ('exhentai.org', 'e-hentai.org', 'g.e-hentai.org')
+                if getattr(self, '_quality_request', False) and not site and not stream_cb:
+                    return _filter(_FakeResponse(url_history[0]), suc, fail)
+                known_host = site or parsed.hostname == 'forums.e-hentai.org'
+                if known_host and parsed.scheme == 'http' and parsed.port in (None, 80):
+                    url = 'https://' + parsed.hostname + url[len('http://'+parsed.netloc):]
+                    parsed = urlparse(url)
+                trusted = (known_host and parsed.scheme == 'https' and parsed.port in (None, 443)
+                           and parsed.username is None and '\\' not in parsed.netloc)
                 # if proxy_policy is set and match current url, use proxy
                 if self.proxy and self.proxy_policy and self.proxy_policy.match(url):
                     f, __not_good = self.proxy.proxied_request(self.session)
                 else:
                     f = self.session.request
-                gate = getattr(self, 'site_gate', None)
                 if gate:
                     gate.identify(self, urlparse(url).hostname)
                     gate.enter(self,True)
                     self._site_retry = True
+                # Both normal and proxy transports consume session.headers. Never
+                # mutate the engine's shared header dict or drop Range on a CDN hop.
+                original = self.session.headers
+                if not trusted:
+                    self.session.headers = {k:v for k,v in original.items()
+                                            if k.lower() not in ('cookie', 'authorization')}
                 try:
                     r = f(method, url, allow_redirects=False, data=data,
                           timeout=self.timeout, stream=stream_cb is not None)
@@ -163,6 +125,8 @@ class HttpReq(object):
                         if gate.complete(self):
                             continue
                     raise
+                finally:
+                    self.session.headers = original
             except requests.RequestException as ex:
                 if getattr(self,'_quality_request',False) and stream_cb:
                     failure = TransferFailure(transport_kind(ex),transport_error(ex))
@@ -179,7 +143,8 @@ class HttpReq(object):
                 if compact:
                     compact(detail,console_message=message)
                 else:self.logger.warning(message)
-                time.sleep(random.random() + 0.618)
+                if retry + 1 < self.retry:
+                    time.sleep(random.random() + 0.618)
             else:
                 if str(r.headers.get('content-length','')).isdigit():
                     r.content_length = int(r.headers.get('content-length'))
@@ -205,20 +170,30 @@ class HttpReq(object):
                 # if it's a redirect, 3xx
                 if r.status_code > 300 and r.status_code < 400:
                     _new_url = r.headers.get("location")
+                    # Login may return both result cookies on the redirect itself.
+                    cookies = r.headers.get('set-cookie', '')
+                    if (method == 'POST' and trusted and parsed.hostname == 'forums.e-hentai.org'
+                            and 'ipb_member_id=' in cookies and 'ipb_pass_hash=' in cookies):
+                        return _filter(r, suc, fail)
                     if _new_url:
+                        if getattr(r, 'raw', None) is not None:
+                            r.close()
                         url_history.append(url)
                         if len(url_history) > DEFAULT_MAX_REDIRECTS:
                             self.logger.warning("%s-%s %s %s: too many redirects" % (i18n.THREAD, self.tname, method, log_url))
                             return _filter(_FakeResponse(url_history[0]), suc, fail)
-                        from urllib.parse import urljoin
-                        if getattr(self, '_quality_request', False) and getattr(r,'raw',None) is not None:
-                            r.close()
+                        target = urljoin(url, _new_url)
+                        if data is not None:
+                            if r.status_code in (301, 302, 303):
+                                method, data = 'GET', None
+                            elif urlparse(target)[:2] != parsed[:2]:
+                                # Never forward a login form to a different origin.
+                                return _filter(_FakeResponse(url_history[0]), suc, fail)
                         self._site_retry = False  # a normal redirect is not a retry
-                        url = urljoin(url, _new_url)
+                        url = target
                         continue
                 # The shared gate handles temporary bans before dispatch to filters.
                 r.encoding = "utf-8"
-                # r._text_bytes = r.text.encode("utf-8")
                 r.iter_content_cb = stream_cb
                 r._stats_gate = gate
                 r._xeh_debug_path=getattr(self,"debug_path","debug.htm")
@@ -478,11 +453,11 @@ class Monitor(Thread):
         self.transfer = TransferMeter()
         if os.name == "nt":
             self.set_title = lambda s:os.system("TITLE %s" % (
-                s if PY3K else s.encode(CODEPAGE, 'replace')))
+                s))
         elif os.name == 'posix':
             import sys
             self.set_title = lambda s:sys.stdout.write("\033]2;%s\007" % (
-                s if PY3K else s.encode(CODEPAGE, 'replace'))) if sys.stdout.isatty() else None
+                s)) if sys.stdout.isatty() else None
 
     def set_vote_ns(self, tnames):
         t = time.time()
@@ -509,8 +484,6 @@ class Monitor(Thread):
         _ = self.task.meta['finished'] == self.task.meta['total'] or \
             self.task.state in (TASK_STATE_FINISHED, TASK_STATE_FAILED) or \
             self._exit("mon") or _exit
-        # self.logger.verbose("mon#%s %s ask, %s, %s" % (self.task.guid, tname, _,
-        #    self.thread_last_seen))
         if _ or not wrk_thread.is_alive():
             self.dctlock.acquire()
             if tname in self.thread_last_seen:
@@ -524,26 +497,7 @@ class Monitor(Thread):
                 self.thread_ref[tname] = wrk_thread
         return _
 
-    # def _rescan_pages(self):
-    #     # not using
-    #     # throw away existing page urls
-    #     while True:
-    #         try:
-    #             self.task.page_q.get(False)
-    #         except Empty:
-    #             break
-    #     # put page into task.list_q
-    #     [self.task.list_q.put("%s/?p=%d" % (self.task.url, x)
-    #         for x in range(1, 1 + int(math.ceil(self.task.meta['total']/20.0))))
-    #     ]
-    #     print(self.task.list_q.qsize())
-
     def _check_vote(self):
-        # if False and ERR_IMAGE_RESAMPLED in self.vote_result and ERR_IMAGE_RESAMPLED not in self.vote_cleared:
-        #     self.logger.warning(i18n.TASK_START_PAGE_RESCAN % self.task.guid)
-        #     self._rescan_pages()
-        #     self.task.meta['has_ori'] = True
-        #     self.vote_cleared.add(ERR_IMAGE_RESAMPLED)
         if ERR_QUOTA_EXCEEDED in self.vote_result and \
             ERR_QUOTA_EXCEEDED not in self.vote_cleared and \
             self.vote_result[ERR_QUOTA_EXCEEDED] >= len(self.thread_last_seen):
@@ -660,6 +614,3 @@ class Monitor(Thread):
             if not getattr(self.task, '_duplicate_failed', False):
                 self.task.log_error('Task incomplete; rerun to resume missing pages')
         self.task.cleanup()
-
-if __name__ == '__main__':
-    print(HttpReq().request("GET", "https://ipip.tk", lambda x:x, None, None))

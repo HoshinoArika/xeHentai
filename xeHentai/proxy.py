@@ -138,7 +138,7 @@ def http_proxy(addr, trace_proxy):
 def glype_proxy(addr, trace_proxy):
     g_session = {"s":""}
     def handle(session, g_session = g_session):
-        import urllib
+        import urllib.parse
         argname = re.findall(r'[&\?]([a-zA-Z\._]+)=[^\d]*', addr)[0]
         bval = re.findall(r'[&\?]b=(\d*)', addr)
         bval = bval[0] if bval else '4'
@@ -147,7 +147,7 @@ def glype_proxy(addr, trace_proxy):
         def mkurl(url):
             return "%s/%s%s?%s=%s&b=%s&f=norefer" % (
                 server, inst_loc, script, argname,
-                (urllib.parse if PY3K else urllib).quote_plus(url), bval)
+                urllib.parse.quote_plus(url), bval)
         @trace_proxy(addr)
         def f(*args, **kwargs):
             # change url
@@ -177,7 +177,6 @@ def glype_proxy(addr, trace_proxy):
                     kwargs['headers']['Cookie'] = util.make_cookie(_coo_new)
                     if 's' in _coo_new:
                         g_session["s"] = _coo_new['s']
-                        # print(g_session)
                 tried += 1
 
             if rt.headers.get('set-cookie'):
@@ -190,22 +189,14 @@ def glype_proxy(addr, trace_proxy):
             # change url back, only change on text/* mime types
             rt.url = url
             if rt.headers.get('content-type').startswith("text"):
-                if PY3K:
-                    rt._content = rt._content.decode('utf-8')
+                rt._content = rt._content.decode('utf-8')
                 _ = re.match('<div id="error">(.*?)</div>', rt.content)
                 if _:
                     raise PoolException("glype returns: %s" % _[0])
                 # change transformed url back
-                rt._content = urlre.sub(lambda x:(urllib.parse if PY3K else urllib).unquote(x.group(1)), rt._content)
-                if PY3K:
-                    rt._content = rt._content.encode('utf-8')
+                rt._content = urlre.sub(lambda x:urllib.parse.unquote(x.group(1)), rt._content)
+                rt._content = rt._content.encode('utf-8')
             return rt
 
         return f
     return handle
-
-if __name__ == '__main__':
-    import requests
-    p = Pool()
-    p.add_proxy("sock5://127.0.0.1:16961")
-    print(p.proxied_request(requests.Session())("GET", "http://ipip.tk", headers = {}, timeout = 2).headers)

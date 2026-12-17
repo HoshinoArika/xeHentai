@@ -333,3 +333,125 @@ class AddressTests(unittest.TestCase):
         self.assertEqual(seen,['modern'])
         self.assertEqual(result['counts']['upgraded'],1)
         self.assertEqual((f.folder/f.pages()['1']['file']).read_bytes(),data)
+
+    def test_real_interrupted_socket_resumes_via_fresh_request(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        from PIL import Image
+        f = self.prepare()
+        buf = io.BytesIO()
+        Image.new('RGB', (192, 192), 'blue').save(buf, format='PNG', compress_level=0)
+        data = f.full[1] = buf.getvalue()
+        offset = 32768
+        seen = []
+
+        class Origin(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append((self.headers.get('Range'), self.headers.get('If-Range'),
+                             self.headers.get('Accept-Encoding'), self.headers.get('Cookie')))
+                start = offset if self.headers.get('Range') else 0
+                self.send_response(206 if start else 200)
+                self.send_header('Content-Type', 'image/png')
+                self.send_header('Content-Length', str(len(data)-start))
+                self.send_header('ETag', '"1122334455667788"')
+                if start:
+                    self.send_header('Content-Range', 'bytes %d-%d/%d' % (start,len(data)-1,len(data)))
+                self.end_headers()
+                # First response ends on a chunk boundary, before Content-Length.
+                self.wfile.write(data[:offset] if len(seen)==1 else data[start:])
+
+        real = requests.Session.request
+        def route(session, method, url, **kw):
+            if '/raw/' not in url:
+                reply = f.respond(method, url, **kw)
+                if '/s/' in url:
+                    reply._content = reply.content.replace(b'64 x 64', b'192 x 192')
+                return reply
+            session.trust_env = False
+            return real(session, method, 'http://127.0.0.1:%d/raw/1' % server.server_port, **kw)
+
+        with HTTPServer(('127.0.0.1',0), Origin) as server:
+            thread = Thread(target=server.serve_forever, args=(.05,), daemon=True)
+            thread.start()
+            try:
+                result = f.execute(request=route)
+            finally:
+                server.shutdown()
+                thread.join(3)
+        self.assertEqual(seen, [(None,None,'identity',None),
+                                ('bytes=32768-','"1122334455667788"','identity',None)])
+        self.assertEqual(result['counts']['upgraded'], 1)
+        self.assertEqual((f.folder/f.pages()['1']['file']).read_bytes(), data)
+
+
+class RequestBoundaryTests(unittest.TestCase):
+    def test_retry_count_and_proxy_are_explicit(self):
+        import re
+        from xeHentai.proxy import Pool
+        pool = Pool()
+        address = 'http://proxy.example.test:8080'
+        pool.add_proxy(address)
+        req = HttpReq(proxy=pool, proxy_policy=re.compile('https:'), retry=3, logger=Mock())
+        req.session.trust_env = False
+        with req.session, patch.object(requests.adapters.HTTPAdapter, 'send',
+                                       side_effect=requests.ConnectionError('offline')) as send, \
+                patch('xeHentai.worker.time.sleep') as sleep:
+            result = req.request('GET', 'https://exhentai.org/', lambda r,*_:r.status_code, None, None)
+        self.assertEqual(result,600)
+        self.assertEqual(send.call_count,3)
+        self.assertEqual(sleep.call_count,2)
+        for call in send.call_args_list:
+            self.assertEqual(call.kwargs['proxies']['https'],address)
+
+    def test_redirect_headers_only_follow_trusted_hops(self):
+        headers = {'Cookie':'fixture=1', 'Authorization':'fixture', 'Range':'bytes=12-'}
+        for quality in (False,True):
+            with self.subTest(quality=quality):
+                req = HttpReq(dict(headers), logger=Mock())
+                req._quality_request = quality
+                req.session.trust_env = False
+                hops = []
+                def send(request, **kw):
+                    hops.append(dict(request.headers))
+                    r = requests.Response()
+                    r.url, r.request, r._content = request.url, request, b''
+                    r.status_code = 302 if len(hops)<3 else 200
+                    if r.status_code==302:
+                        r.headers['Location'] = ('https://images.example.test/file' if len(hops)==1
+                                                 else 'https://exhentai.org/again')
+                    return r
+                with req.session, patch.object(requests.adapters.HTTPAdapter,'send',side_effect=send):
+                    req.request('GET','https://exhentai.org/',lambda r,*_:None,None,None,stream_cb=Mock())
+                self.assertEqual(hops,[headers,{'Range':'bytes=12-'},headers])
+                self.assertEqual(req.session.headers,headers)
+
+    def test_login_redirect_preserves_result_and_never_forwards_form(self):
+        from xeHentai import filters
+        req = HttpReq(logger=Mock())
+        form = {'field':'fixture'}
+        for status in (302,307):
+            redirect = response(status)
+            redirect.headers['Location'] = 'https://other.example.test/'
+            if status==302:
+                redirect.headers['set-cookie'] = 'ipb_member_id=fixture; ipb_pass_hash=fixture;'
+            success, failure = Mock(), Mock()
+            with patch.object(req.session,'request',side_effect=[redirect,response()]) as send:
+                req.request('POST','https://forums.e-hentai.org/index.php',
+                            filters.login_exhentai,success,failure,data=form)
+            if status==302:
+                success.assert_called_once()
+                failure.assert_not_called()
+            else:
+                failure.assert_called_once()
+                success.assert_not_called()
+            self.assertEqual(send.call_count,1)
+        req.session.close()
+
+    def test_legacy_site_http_uses_secure_transport(self):
+        req = HttpReq({'Cookie':'fixture=1'},logger=Mock())
+        with req.session, patch.object(req.session, 'request',return_value=response()) as send:
+            req.request('GET','http://e-hentai.org/',lambda *_:None,None,None)
+            self.assertEqual(send.call_args.args[1],'https://e-hentai.org/')

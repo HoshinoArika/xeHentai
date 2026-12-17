@@ -16,11 +16,11 @@ def login_exhentai(r, suc, fail):
     # input login response
     # add cookies if suc; log error fail
     try:
-        coo = r.headers.get('set-cookie')
+        coo = r.headers.get('set-cookie') or ''
         cooid = re.findall('ipb_member_id=(.*?);', coo)[0]
         coopw = re.findall('ipb_pass_hash=(.*?);', coo)[0]
     except (IndexError, ) as ex:
-        errmsg = re.findall('<span class="postcolor">([^<]+)</span>', r.text)
+        errmsg = re.findall('<span class="postcolor">([^<]+)</span>', getattr(r, 'text', ''))
         if errmsg:
             fail(errmsg[0])
         else:
@@ -54,16 +54,12 @@ def flt_metadata(r, suc, fail):
     if not re.search(r'id=["\x27]gn["\x27]', r.text):
         raise PageError('页面缺少画廊标题，请检查登录、网站提示或页面结构')
     meta = {}
-    # sample_hash = re.findall('<a href="%s/./([a-f0-9]{10})/\d+\-\d+"><img' % RESTR_SITE, r.text)
-    # meta['sample_hash'] = sample_hash
-    # meta['resampled'] = {}
     meta['gjname'] = util.htmlescape((re.findall('="gj">(.*?)</h1>', r.text, re.S) or [''])[0])
     title = re.search(r'id=["\x27]gn["\x27][^>]*>(.*?)</h1>',r.text,re.S)
     if not title or not re.search(r'Length:</td><td class="gdt2">\d+\s+page',r.text) or not re.search(r'Showing \d+ - \d+ of [\d,]+ images',r.text):
         raise PageError('画廊结构不完整，缺少标题、页数或索引')
     meta['gnname'] = util.htmlescape(title[1])
     # don't assign title now, select gj/gn based on cfg['jpn_title']
-    # meta['title'] = meta['gjname'] if meta['gjname'] else meta['gnname']
     meta['total'] = int(re.findall(r'Length:</td><td class="gdt2">(\d+)\s+page', r.text)[0])
     meta['finished'] = 0
     from .naming import parse_page_metadata
@@ -84,40 +80,8 @@ def flt_metadata(r, suc, fail):
         meta['use_multipage_viewer'] = False
 
     suc(meta)
-    # _ = re.findall(
-    #    '%s/[^/]+/(\d+)/[^/]+/\?p=\d*" onclick="return false"(.*?)</a>' % RESTR_SITE,
-    #    r.text)
-    # meta['pagecount'] = 1 if len(_) <= 1 else int(pagecount[-2])
 
 
-# def flt_hathdl(r, suc, fail):
-#     # input hathdl response
-#     # add gallery meta if suc; return errorcode if fail
-#     if r.status_code == 404:
-#         fail(ERR_HATHDL_NOTFOUND)
-#         return ERR_HATHDL_NOTFOUND
-#     try:
-#         meta = {
-#             'name': util.htmlescape(re.findall('TITLE (.+)', r.text)[0]),
-#             #'gid': int(re.findall('GID (.+)', r.text)[0]),
-#             'total': int(re.findall('FILES (.+)', r.text)[0]),
-#             'finished': 0,
-#             'title': re.findall('Title:\s+(.+)', r.text)[0],
-#             #'upload_time': re.findall('Upload Time:\s+(.+)', r.text)[0], # invisible
-#             #'upload_by': re.findall('Uploaded By:\s+(.+)', r.text)[0], # invisible
-#             #'downloaded': re.findall('Downloaded:\s+(.+)', r.text)[0], # invisible
-#             'tags': re.findall('Tags:\s+(.+)', r.text)[0].split(', '),
-#         }
-#         listtmp = re.findall('FILELIST\n(.+)\n+\nINFORMATION', r.text, re.DOTALL)[0].split('\n')
-#         meta['filelist'] = {}
-#         for l in listtmp:
-#             # hash(full): id, hash_10, length, width, height, format, name
-#             _ = re.findall('(\d+) ([a-z0-9]+)-(\d+)-(\d+)-(\d+)-([a-z]+) (.+)', l)[0]
-#             meta['filelist'][_[1][:10]] = list(_)
-#     except (IndexError, ValueError) as ex:
-#         fail(ERR_MALFORMED_HATHDL)
-#         return ERR_MALFORMED_HATHDL
-#     suc(meta)
 
 def flt_pageurl(r, suc, fail):
     # input gallery response
@@ -209,7 +173,6 @@ def flt_imgurl_wrapper(ori):
             if not _:
                 break
             fmt = _[0]
-            # http://exhentai.org/fullimg.php?gid=577354&page=2&key=af594b7cf3
             _ = re.findall(r'.+/(\d+)-(\d*)', r._real_url)
             if not _:
                 break

@@ -115,9 +115,11 @@ class QualityTests(unittest.TestCase):
             return r
         raise AssertionError('real HTTP forbidden')
 
-    def execute(self):
+    def execute(self, *, request=None):
         self.calls.clear()
-        with patch.object(requests.sessions.Session, 'request', side_effect=self.respond):
+        def simulated(session, method, url, **kwargs):
+            return self.respond(method, url, **kwargs)
+        with patch.object(requests.sessions.Session, 'request', new=request or simulated):
             engine = xeHentai(self.opts)
             engine.has_login=not getattr(self,'no_login',False)
             self.addCleanup(engine._verification_runtime.close)

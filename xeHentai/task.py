@@ -16,10 +16,7 @@ from . import util
 from .const import *
 from .const import __version__
 from .util.logger import safestr
-if PY3K:
-    from queue import Queue, Empty
-else:
-    from Queue import Queue, Empty
+from queue import Queue, Empty
 
 class Task(object):
     def __init__(self, url, cfgdict, logger):
@@ -53,7 +50,6 @@ class Task(object):
             if 'delete_task_files' in self.config and self.config['delete_task_files'] and \
                 'title' in self.meta: # maybe it's a error task and meta is empty
                 fpath = self.get_fpath()
-                # TODO: ascii can't decode? locale not enus, also check save_file
                 if os.path.exists(fpath):
                     shutil.rmtree(fpath)
                 zippath = "%s.zip" % fpath
@@ -66,10 +62,6 @@ class Task(object):
             self.duplicate_map = {}
             self._duplicate_failed = False
         
-            # if 'filelist' in self.meta:
-            #     del self.meta['filelist']
-            # if 'resampled' in self.meta:
-            #     del self.meta['resampled']
 
     def log_stage(self,code,title):
         with self._f_lock:
@@ -136,27 +128,8 @@ class Task(object):
             if heading:heading(self.meta['title'],gid=getattr(self,'gid',''),category=category+' ('+CATEGORIES.get(category,category)+')' if category else '',language='、'.join(tags.get('language',[])),total=self.meta['total'],url=self.url)
 
 
-    # def guess_ori(self):
-    #     # guess if this gallery has resampled files depending on some sample hashes
-    #     # return True if it's ori
-    #     if 'sample_hash' not in self.meta:
-    #         return
-    #     all_keys = map(lambda x:x[:10], self.meta['filelist'].keys())
-    #     for h in self.meta['sample_hash']:
-    #         if h not in all_keys:
-    #             self.has_ori = True
-    #             break
-    #     del self.meta['sample_hash']
-
     def base_url(self):
         return re.findall(RESTR_SITE, self.url)[0]
-
-    # def get_picpage_url(self, pichash):
-    #     # if file resized, this url not works
-    #     # http://%s.org/s/hash_s/gid-picid'
-    #     return "%s/s/%s/%s-%s" % (
-    #         self.base_url(), pichash[:10], self.gid, self.meta['filelist'][pichash][0]
-    #     )
 
     def reset_pending_images(self):
         """A fresh page scan must not wait on a previous worker's source."""
@@ -307,17 +280,7 @@ class Task(object):
             self.state = TASK_STATE_FINISHED
 
     def put_page_queue(self, url):
-        # if url is not finished, call callback to put into queue
-        # type 1: normal file; type 2: resampled url
-        # if pichash:
-        #     fid = int(self.meta['filelist'][pichash][0])
-        #     if fid not in self._flist_done:
-        #         callback(self.get_picpage_url(pichash))
-        # elif url:
         fhash, fid = RE_GALLERY.findall(url)[0]
-        # if fhash not in self.meta['filelist']:
-        #     self.meta['resampled'][fhash] = int(fid)
-        #     self.has_ori = True]
         if int(fid) not in self._flist_done:
             self.page_q.put(url)
 
