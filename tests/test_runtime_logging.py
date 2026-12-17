@@ -139,8 +139,10 @@ class RuntimeLoggingTests(unittest.TestCase):
 
 
 class ProxyRuntimeTests(unittest.TestCase):
+    SOCKS_PROXY = 'socks5h://127.0.0.1:1080'
+
     def pool(self):
-        pool=proxy.Pool();pool.add_proxy('socks5h://127.0.0.1:1080');return pool
+        pool=proxy.Pool();pool.add_proxy(self.SOCKS_PROXY);return pool
 
     def test_wrapped_target_read_timeout_does_not_disable_proxy(self):
         pool=self.pool();error=ConnectionError(MaxRetryError(None,'https://example.test/',ReadTimeoutError(None,'/','read timeout')))
@@ -149,7 +151,7 @@ class ProxyRuntimeTests(unittest.TestCase):
         for unused in range(8):
             with self.assertRaises(ConnectionError):request('GET','https://example.test/')
         self.assertTrue(pool.has_available_proxies())
-        self.assertEqual(pool.proxies['socks5h://127.0.0.1:1080'][2],0)
+        self.assertEqual(pool.proxies[self.SOCKS_PROXY][2],0)
 
     def test_direct_read_timeout_also_keeps_proxy(self):
         pool=self.pool();session=Mock();session.request.side_effect=ReadTimeout('target stalled')
@@ -179,8 +181,8 @@ class ProxyRuntimeTests(unittest.TestCase):
         self.assertTrue(pool.has_available_proxies())
 
     def test_explicit_ban_is_not_overridden_by_cooldown(self):
-        pool=self.pool();address='socks5h://127.0.0.1:1080'
-        with patch.object(proxy.time,'time',return_value=100):pool.not_good(address)(expire=120)
+        pool=self.pool()
+        with patch.object(proxy.time,'time',return_value=100):pool.not_good(self.SOCKS_PROXY)(expire=120)
         with patch.object(proxy.time,'time',return_value=131):self.assertFalse(pool.has_available_proxies())
         with patch.object(proxy.time,'time',return_value=221):self.assertTrue(pool.has_available_proxies())
 
